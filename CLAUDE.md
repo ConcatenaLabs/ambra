@@ -123,9 +123,15 @@ away whenever the encrypted mode is used, so a store in another mode loses what 
 `app/test/secure_store_test.dart` fails on any of it.
 
 `kSecureStorage` writes nothing in a session whose encrypted store did not open, nor from the
-background job's engine (`SecureSession`, decided once at start by `WalletRepository.load`). A resume
-takes `byPerson`: an automatic one stays off in a degraded session, the person's own runs wherever the
-store can be written. The verdict reads the plugin's own file
+background job's engine (`SecureSession`, decided once at start by `WalletRepository.load`), and never
+writes or deletes a value whose read was refused in the session (`SecureSession.unreadable`). A resume
+takes `byPerson` and `onlyId`: an automatic one stays off in a degraded session, the person's own runs
+wherever the store can be written and drives only the record opened.
+
+Every preference the secure layer keeps outside the store starts with a prefix in
+`kSecureLayerPrefixes`, and `clearSecureLayerPrefs` clears them all when the wallet is set up again; a
+test runs the layer's flows and fails on a key outside them. Whose a kept trade record is, is written in
+the record (`wfp`); no other state may decide it. The verdict reads the plugin's own file
 (`StoreFile`): `app/test/store_file_test.dart` fails when a plugin upgrade changes the file name or the
 key prefix, so recheck `StoreFile` against the new plugin source before upgrading it.
 

@@ -47,24 +47,53 @@ class SecureStore {
 
   AndroidOptions get aOptions => _plugin.aOptions;
 
-  Future<String?> read({required String key}) => _plugin.read(key: key);
+  /// A read the plugin refuses marks [key] unreadable for the session ([SecureSession.unreadable]).
+  Future<String?> read({required String key}) async {
+    try {
+      final v = await _plugin.read(key: key);
+      // Read now: it is known again, so a write computed from it loses nothing.
+      SecureSession.unreadable.remove(key);
+      return v;
+    } catch (_) {
+      SecureSession.unreadable.add(key);
+      throw SecureStoreUnavailable(key, unreadable: true);
+    }
+  }
+
   Future<bool> containsKey({required String key}) => _plugin.containsKey(key: key);
   Future<Map<String, String>> readAll() => _plugin.readAll();
 
   Future<void> write({required String key, required String? value}) async {
-    _refuseIfNotOpened(key);
+    _refuse(key);
     await _plugin.write(key: key, value: value);
   }
 
   Future<void> delete({required String key}) async {
-    _refuseIfNotOpened(key);
+    _refuse(key);
     await _plugin.delete(key: key);
   }
 
-  static void _refuseIfNotOpened(String key) {
+  /// Nothing is written where the store did not open, nor from the background job; and a value that
+  /// could not be read this session is never written over or deleted.
+  static void _refuse(String key) {
     if (!SecureSession.canWrite) throw SecureStoreUnavailable(key);
+    if (SecureSession.unreadable.contains(key)) throw SecureStoreUnavailable(key, unreadable: true);
+  }
+
+  /// The way out for one value that stays unreadable ([UnreadableLists.useSavedCopy]): the plugin's
+  /// file is copied aside first (kept), then that one entry is removed from the store.
+  Future<void> setAsideUnreadable(String key) async {
+    if (!SecureSession.canWrite) throw SecureStoreUnavailable(key);
+    final path = await StoreFile.path();
+    if (path != null && File(path).existsSync()) {
+      File(path).copySync('$path.kept-$key-${utcStamp()}');
+    }
+    await _plugin.delete(key: key);
   }
 }
+
+/// A UTC time stamp for file names.
+String utcStamp() => DateTime.now().toUtc().toIso8601String().replaceAll(RegExp(r'[^0-9T]'), '');
 
 /// What the plugin's own file says about this session, read once at start (Android; elsewhere
 /// unknown). The plugin keeps both of its modes in one preferences file
@@ -192,6 +221,70 @@ const kSecureStoreUnavailableMessage =
 /// Set (in SharedPreferences) once the one-mode upgrade's check value has read back at a start.
 const kOneModeUpgradedKey = 'ambra.storage.oneModeDone';
 
+/// Every preference the secure layer keeps outside the store starts with one of these, and
+/// [clearSecureLayerPrefs] clears them all (a test fails on a key outside them).
+const kSecureLayerPrefixes = ['ambra.storage.', 'ambra.secureHas.'];
+
+/// Clears everything the secure layer keeps outside the store: the wallet marker, the upgrade's
+/// flags, the failure ledger, the presence markers.
+Future<void> clearSecureLayerPrefs() async {
+  final prefs = await SharedPreferences.getInstance();
+  for (final k in prefs.getKeys().toList()) {
+    if (kSecureLayerPrefixes.any(k.startsWith)) await prefs.remove(k);
+  }
+}
+
+/// Failures that persist across starts, by name (`store`, or `list:<key>`). A way out that cannot be
+/// undone is earned only by failures that span a phone restart: the kernel's boot id
+/// (`/proc/sys/kernel/random/boot_id`) is new at every boot and nothing an app does changes it, so
+/// closing and reopening Ambra cannot fake one.
+class FailureLedger {
+  FailureLedger._();
+
+  /// This boot's id, or, where it cannot be read, the boot time from the uptime (`boot@<seconds>`).
+  static Future<String?> Function() bootMarker = _bootMarker;
+
+  static Future<String?> _bootMarker() async {
+    try {
+      final id = File('/proc/sys/kernel/random/boot_id').readAsStringSync().trim();
+      if (id.isNotEmpty) return id;
+    } catch (_) {}
+    try {
+      final up = double.parse(File('/proc/uptime').readAsStringSync().split(' ').first);
+      return 'boot@${DateTime.now().millisecondsSinceEpoch ~/ 1000 - up.round()}';
+    } catch (_) {}
+    return null;
+  }
+
+  static String _key(String name) => 'ambra.storage.failures.$name';
+
+  static bool _sameBoot(String a, String b) {
+    if (a.startsWith('boot@') && b.startsWith('boot@')) {
+      return (int.parse(a.substring(5)) - int.parse(b.substring(5))).abs() < 120;
+    }
+    return a == b;
+  }
+
+  /// Notes a failure of [name] at this start; returns whether the way out is now earned.
+  static Future<bool> failed(String name) async {
+    final prefs = await SharedPreferences.getInstance();
+    final boots = prefs.getStringList(_key(name)) ?? const <String>[];
+    final boot = await bootMarker() ?? 'unknown';
+    final next = [...boots, boot];
+    await prefs.setStringList(_key(name), next.length > 10 ? next.sublist(next.length - 10) : next);
+    return _earned(next);
+  }
+
+  static Future<bool> earned(String name) async =>
+      _earned((await SharedPreferences.getInstance()).getStringList(_key(name)) ?? const []);
+
+  /// At least two failed starts, one of them after a phone restart later than the first failure.
+  static bool _earned(List<String> boots) =>
+      boots.length >= 2 && boots.skip(1).any((b) => b != 'unknown' && boots.first != 'unknown' && !_sameBoot(b, boots.first));
+
+  static Future<void> cleared(String name) async => (await SharedPreferences.getInstance()).remove(_key(name));
+}
+
 /// Set (in SharedPreferences) at a first start of this app on a phone where nothing was kept before:
 /// there is nothing an earlier version left to sort out.
 const kOneModeFromStartKey = 'ambra.storage.oneModeFromStart';
@@ -227,6 +320,13 @@ class SecureSession {
   /// The background job's engine, which never decides its store: it may read, never write.
   static bool backgroundReadOnly = false;
 
+  /// Keys whose read the plugin refused, until a read of them succeeds: never written or deleted
+  /// meanwhile, and their trade lists are not driven.
+  static final Set<String> unreadable = {};
+
+  /// The open wallet's fingerprint (a hash of its phrase), stamped into every trade record it writes.
+  static String? walletFp;
+
   /// No automatic resume runs in a degraded session. Where the store opened (a value refused, or the
   /// upgrade failed), the person's own Resume, claim and refund still run, and write.
   static bool get degraded => state != SecureState.healthy || upgradeFailed;
@@ -250,6 +350,8 @@ class SecureSession {
     state = SecureState.healthy;
     upgradeFailed = false;
     backgroundReadOnly = false;
+    unreadable.clear();
+    walletFp = null;
   }
 }
 
@@ -262,11 +364,19 @@ const kAutoResumePausedMessage =
 /// An empty read of a store whose marker says it holds something: the secure store could not be
 /// opened. Nothing may be computed from that read.
 class SecureStoreUnavailable implements Exception {
-  const SecureStoreUnavailable(this.key);
+  const SecureStoreUnavailable(this.key, {this.unreadable = false});
   final String key;
+
+  /// The value itself could not be read this session (the store opened).
+  final bool unreadable;
   @override
-  String toString() => kSecureStoreUnavailableMessage;
+  String toString() => unreadable ? kTradeUnreadableMessage : kSecureStoreUnavailableMessage;
 }
+
+/// What the person is told when a trade's saved record cannot be read in this session.
+const kTradeUnreadableMessage =
+    'Ambra cannot read this trade right now, so it changes nothing about it. Close Ambra and open it '
+    'again; if this keeps happening, restart the phone.';
 
 /// Markers, kept in SharedPreferences (outside the secure store), that a secure-store key holds
 /// something. They hold no secret: only that a value exists.

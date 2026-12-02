@@ -18,10 +18,11 @@ void main() {
     expect(manifest, contains('android:fullBackupContent="@xml/backup_rules"'));
   });
 
-  test('Android 12 and later: every domain excluded from cloud backup and from device transfer', () {
+  test('Android 12 and later: every domain excluded from cloud backup, device transfer and transfer to an iPhone', () {
     final rules = File('android/app/src/main/res/xml/data_extraction_rules.xml').readAsStringSync();
-    for (final section in ['cloud-backup', 'device-transfer']) {
-      final body = RegExp('<$section>(.*?)</$section>', dotAll: true).firstMatch(rules)!.group(1)!;
+    for (final section in ['cloud-backup', 'device-transfer', 'cross-platform-transfer platform="ios"']) {
+      final close = section.split(' ').first;
+      final body = RegExp('<$section>(.*?)</$close>', dotAll: true).firstMatch(rules)!.group(1)!;
       expect(body, isNot(contains('<include')), reason: section);
       for (final d in [..._domains, ..._deviceDomains]) {
         expect(body, contains('<exclude domain="$d" path="." />'), reason: '$section: $d');

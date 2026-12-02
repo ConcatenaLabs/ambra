@@ -1706,7 +1706,7 @@ class SubswapService {
   /// call this; the [_driving] guard short-circuits the second so the SAME record is never settled/claimed/
   /// refunded twice concurrently. The internal D0->C handoff calls [_resumeInner] directly (already inside the
   /// guard) so the re-entrant continuation is not itself short-circuited.
-  static Future<void> resume({void Function(String)? onStep, bool byPerson = false}) async {
+  static Future<void> resume({void Function(String)? onStep, bool byPerson = false, String? onlyId}) async {
     // A session that cannot read its secure store drives nothing (SecureSession).
     if (!SecureSession.mayResume(byPerson: byPerson)) {
       storeLog('subswap: resume skipped - secure store not readable this session');
@@ -1727,7 +1727,8 @@ class SubswapService {
     storeLog('subswap resume: ${recs.length} record(s)'
         '${recs.isEmpty ? '' : ' [${recs.map((r) => '${r.id}:${r.state.name}').join(', ')}]'}');
     await Future.wait([
-      for (final r in recs) _resumeOne(r, onStep: onStep).catchError((Object _) {}),
+      for (final r in recs)
+        if (onlyId == null || r.id == onlyId) _resumeOne(r, onStep: onStep).catchError((Object _) {}),
     ]);
   }
 

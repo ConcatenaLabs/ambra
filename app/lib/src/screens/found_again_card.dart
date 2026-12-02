@@ -5,6 +5,7 @@ import '../data/lsp_bridge_service.dart';
 import '../data/subasset_buy_service.dart';
 import '../data/subasset_sell_service.dart';
 import '../data/subswap_service.dart';
+import '../data/secure_store.dart' show kTradeUnreadableMessage;
 import '../data/trade_slots.dart';
 import '../data/xr_swap_service.dart';
 import '../theme/theme.dart';
@@ -15,13 +16,19 @@ class FoundAgainWords {
   FoundAgainWords._();
   static const title = 'Found again after the update';
   static const intro =
-      'Ambra kept these aside: an earlier version of Ambra saved them, or they were copies Ambra could not '
-      'match to the trades it lists. Ambra can\'t tell whether they finished, so it leaves each one alone '
-      'until you choose: Resume picks it up where it was, if you believe it may still be in progress; '
-      'Dismiss forgets it.';
-  static const otherWalletNote =
-      'This belongs to another wallet that was on this phone. Restore that wallet\'s recovery phrase to '
-      'finish it; this wallet cannot.';
+      'Ambra kept these aside: an earlier version of Ambra saved them, they were copies Ambra could not '
+      'match to the trades it lists, or they were kept when Ambra was set up again. Ambra can\'t tell '
+      'whether they finished, so it leaves each one alone until you choose: Resume picks it up where it '
+      'was, if you believe it may still be in progress; Dismiss forgets it.';
+  static const unreadableTitle = 'Trades Ambra cannot read right now';
+  static const restartFirst =
+      'Restart the phone, then open Ambra again. If these still cannot be read after that, you can use '
+      'their saved copy instead.';
+  static const useSavedCopy = 'Use the saved copy';
+  static const useSavedCopyBody =
+      'Ambra moves the value it cannot read aside, where it is kept but no longer used, and lists this '
+      'kind of trade\'s saved copy here, to be resumed by you if it belongs to this wallet. The saved copy '
+      'may be one step behind the value that cannot be read.';
   static const resume = 'Resume';
   static const dismiss = 'Dismiss';
   static const dismissTitle = 'Dismiss this record?';
@@ -55,15 +62,17 @@ class FoundAgainWords {
   }
 }
 
-/// The resume of each list: the normal one, run on the tap for the record just put back. A
-/// Lightning trade has none (it locks nothing on the phone): its row offers Remove instead.
-Future<void> Function()? resumeFor(String listKey) => switch (listKey) {
-      'ambra.subswaps' => () => SubswapService.resume(byPerson: true),
-      'ambra.subasset.buys' => () => SubassetBuyService.resume(byPerson: true),
-      'ambra.subasset.sells' => () => SubassetSellService.resume(byPerson: true),
-      'ambra.xrswaps' => () async => XrSwapService.resume(byPerson: true),
-      'ambra.bridges' => () async => LspBridgeService.resume(byPerson: true),
-      'ambra.ln.channelMoves' => () => ChannelMoveService.resume(byPerson: true),
+/// The resume of each list, run on the tap for the one record just put back (and only that one). A
+/// resting order is only put back (it shows under My orders); a Lightning trade has none (it locks
+/// nothing on the phone): its row offers Remove instead.
+Future<void> Function(String id)? resumeFor(String listKey) => switch (listKey) {
+      'ambra.subswaps' => (id) => SubswapService.resume(byPerson: true, onlyId: id),
+      'ambra.subasset.buys' => (id) => SubassetBuyService.resume(byPerson: true, onlyId: id),
+      'ambra.subasset.sells' => (id) => SubassetSellService.resume(byPerson: true, onlyId: id),
+      'ambra.xrswaps' => (id) async => XrSwapService.resume(byPerson: true, onlyId: id),
+      'ambra.bridges' => (id) async => LspBridgeService.resume(byPerson: true, onlyId: id),
+      'ambra.ln.channelMoves' => (id) => ChannelMoveService.resume(byPerson: true, onlyId: id),
+      'ambra.dex.placed' => (id) async {},
       _ => null,
     };
 
@@ -81,6 +90,7 @@ class FoundAgainCard extends StatefulWidget {
 
 class _FoundAgainCardState extends State<FoundAgainCard> {
   List<FoundAgain> _items = const [];
+  List<({String listKey, bool earned})> _unreadable = const [];
   String? _busy;
 
   @override
@@ -92,7 +102,13 @@ class _FoundAgainCardState extends State<FoundAgainCard> {
   Future<void> _refresh() async {
     try {
       final items = await widget.load();
-      if (mounted) setState(() => _items = items);
+      final unreadable = await UnreadableLists.current();
+      if (mounted) {
+        setState(() {
+          _items = items;
+          _unreadable = unreadable;
+        });
+      }
     } catch (_) {}
   }
 
@@ -106,7 +122,7 @@ class _FoundAgainCardState extends State<FoundAgainCard> {
       await FoundAgainStore.restore(f);
       _snack(FoundAgainWords.resuming(FoundAgainWords.kind(f.listKey)));
       final run = resumeFor(f.listKey);
-      if (run != null) await run().catchError((Object _) {});
+      if (run != null) await run(f.id).catchError((Object _) {});
     } catch (e) {
       _snack('$e');
     } finally {
@@ -116,7 +132,9 @@ class _FoundAgainCardState extends State<FoundAgainCard> {
   }
 
   Future<void> _dismiss(FoundAgain f) async {
-    if (resumeFor(f.listKey) == null) {
+    // Only a Lightning trade of the open wallet goes without a word: it locked nothing. Anything else,
+    // and everything of another wallet, warns first.
+    if (f.owned && resumeFor(f.listKey) == null) {
       await FoundAgainStore.dismiss(f);
       await _refresh();
       return;
@@ -141,23 +159,67 @@ class _FoundAgainCardState extends State<FoundAgainCard> {
     await _refresh();
   }
 
+  Future<void> _useSavedCopy(String listKey) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        backgroundColor: AmbraColors.panel,
+        title: const Text(FoundAgainWords.useSavedCopy, style: AmbraText.title),
+        content: const Text(FoundAgainWords.useSavedCopyBody, style: AmbraText.muted),
+        actions: [
+          GhostButton(label: 'Cancel', onPressed: () => Navigator.pop(context, false)),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text(FoundAgainWords.useSavedCopy, style: TextStyle(color: AmbraColors.amber2, fontWeight: FontWeight.w700)),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await UnreadableLists.useSavedCopy(listKey);
+    } catch (e) {
+      _snack('$e');
+    }
+    await _refresh();
+  }
+
   @override
   Widget build(BuildContext context) {
-    if (_items.isEmpty) return const SizedBox.shrink();
+    if (_items.isEmpty && _unreadable.isEmpty) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.only(bottom: 14),
       child: AmbraCard(
         key: const ValueKey('foundAgain'),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          const Text(FoundAgainWords.title, style: AmbraText.title),
-          const SizedBox(height: 6),
-          const Text(FoundAgainWords.intro, style: AmbraText.sub),
+          if (_unreadable.isNotEmpty) ...[
+            const Text(FoundAgainWords.unreadableTitle, key: ValueKey('unreadableLists'), style: AmbraText.title),
+            const SizedBox(height: 6),
+            for (final u in _unreadable) ...[
+              Text('${FoundAgainWords.kind(u.listKey)}: $kTradeUnreadableMessage', style: AmbraText.sub),
+              const SizedBox(height: 6),
+              if (u.earned)
+                SecondaryButton(
+                  key: ValueKey('useSavedCopy-${u.listKey}'),
+                  label: FoundAgainWords.useSavedCopy,
+                  onPressed: () => _useSavedCopy(u.listKey),
+                )
+              else
+                const Text(FoundAgainWords.restartFirst, style: AmbraText.sub),
+              const SizedBox(height: 10),
+            ],
+          ],
+          if (_items.isNotEmpty) ...[
+            const Text(FoundAgainWords.title, style: AmbraText.title),
+            const SizedBox(height: 6),
+            const Text(FoundAgainWords.intro, style: AmbraText.sub),
+          ],
           for (final f in _items) ...[
             const SizedBox(height: 12),
             Text(FoundAgainWords.row(FoundAgainWords.kind(f.listKey), f.when), style: AmbraText.body),
             const SizedBox(height: 6),
-            if (f.otherWallet || resumeFor(f.listKey) == null) ...[
-              Text(f.otherWallet ? FoundAgainWords.otherWalletNote : FoundAgainWords.lightningNote, style: AmbraText.sub),
+            if (!f.owned || resumeFor(f.listKey) == null) ...[
+              Text(resumeFor(f.listKey) == null ? FoundAgainWords.lightningNote : kNotThisWalletsRecord, style: AmbraText.sub),
               const SizedBox(height: 6),
               GhostButton(
                 key: ValueKey('foundAgainDismiss-${f.id}'),

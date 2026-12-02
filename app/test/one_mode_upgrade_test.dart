@@ -6,6 +6,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:ambra/src/data/hidden_assets.dart';
 import 'package:ambra/src/data/ln_take_service.dart';
 import 'package:ambra/src/data/lsp_bridge_service.dart';
 import 'package:ambra/src/data/node_config.dart';
@@ -152,10 +153,13 @@ void main() {
 
     test('Resume puts one record back in its live list; Dismiss forgets it', () async {
       releasedAppState();
+      // The records belong to this wallet (on a phone, a key in each derives from its phrase).
+      final fp = HiddenAssets.fingerprintOf('test phrase');
+      sim.enc['ambra.subswaps'] = jsonEncode([for (final r in jsonDecode(sim.enc['ambra.subswaps']!) as List) {...r as Map, 'wfp': fp}]);
       await oneModeUpgrade();
-      final found = await FoundAgainStore.all();
+      final found = await FoundAgainStore.all(phrase: 'test phrase');
       final r1 = found.firstWhere((f) => f.id == 'r1');
-      await FoundAgainStore.restore(r1);
+      await FoundAgainStore.restore(r1, phrase: 'test phrase');
       expect((await SubswapStore.loadAll()).map((r) => r.id), ['r1']);
       final rest = await FoundAgainStore.all();
       expect(rest.map((f) => f.id), ['legacy-ambra.subswap.active']);

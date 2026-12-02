@@ -52,29 +52,41 @@ also offers a restore from the recovery phrase, warning that it replaces the wal
 Where the store opened and holds no phrase, there is no wallet, and the welcome screen offers Create.
 
 A store whose key is gone (a lost keystore key, an install carried to another phone) never opens
-again. From the second start in a row that shows the storage screen, it offers "Set up again from your
-recovery phrase": that moves only the plugin's file aside (it is renamed, not deleted), keeps the trade
-records' file copies and everything else, and closes the app. The next start finds a new, empty store,
-as on a fresh phone; the wallet restored from its phrase takes its trade copies back, and copies kept
-from another phrase are set aside as that wallet's and never resumed. Without the recovery phrase,
-nothing on the phone can open the old wallet again.
+again. The storage screen first asks the person to restart the phone; once the store has still failed
+after a restart (the kernel's boot id has changed since the first failure, which closing the app cannot
+fake), it offers "Set up again from your recovery phrase". That sets aside every trade record's file
+copy, moves the plugin's file aside (renamed, not deleted), clears everything the secure layer keeps
+outside the store, and closes the app. The next start finds a new, empty store, as on a fresh phone,
+and the person restores their wallet from its phrase. Nothing set aside comes back by itself: each kept
+record is listed on the Swap tab and resumed only by the person's tap, and only into the wallet it
+belongs to. A trade record carries its wallet's fingerprint from the moment it is written; a record
+written before that is the wallet's when a key in it derives from the wallet's phrase. A cross-chain
+swap in progress and a move into Lightning in progress have no copy and do not come back. Without the
+recovery phrase, nothing on the phone can open the old wallet again.
 
-Where the store opened but a value could not be read, or the one-time upgrade below failed, the app
-does not pick trades up by itself in that session and says so once; the person's own Resume, claim and
-refund still work. Nothing of the app's data leaves the phone by cloud backup or by a phone-to-phone
-transfer (`allowBackup="false"`, and `dataExtractionRules` / `fullBackupContent` excluding every
-domain): a wallet moves to another phone by its recovery phrase only.
+A value the plugin cannot read is never written over or deleted in that session, and its trade list is
+not driven, by the person or by anything automatic; the person is told to close and reopen Ambra.
+Lists that read are unaffected. When a list still cannot be read after a phone restart, the person can
+use its saved copy: the unreadable value is moved aside (a copy of the plugin's file is kept) and the
+list's file copy is set aside, as above. Where the one-time upgrade below failed, the app does not pick
+trades up by itself in that session and says so once; the person's own Resume drives only the trade
+they opened. Nothing of the app's data leaves the phone by cloud backup or by a transfer to another
+phone, Android or iPhone (`allowBackup="false"`, and `dataExtractionRules` / `fullBackupContent`
+excluding every domain from every mode): a wallet moves to another phone by its recovery phrase only.
 
 A placed covenant order is recorded before its coins move: the order is stored, and read back from
 both of its copies, before the covenant is funded, and the funding is refused if that fails. A record
 whose funding never reaches the chain clears itself after an hour. A Move to Lightning is recorded
 the same way before its deposit is sent, refused in a session that could not read part of its store,
-and its record clears itself when the deposit never reached the node.
+and keeps its deposit's transaction id (from signing for Bitcoin, from the broadcast for a Sequentia
+asset); the record clears only when that transaction is unknown to the network a day later.
 
 Every trade record carries a revision that grows at each write. Where the two copies of a list hold two
-versions of one record, the higher revision is the live one and the lower is dropped: a trade record
-gains values as it moves on and loses none (a sub-asset buy clears a dead Lightning job's id before it
-re-issues it, which its resume repeats if an older version is kept).
+versions of one record, the higher revision is the live one and the lower is dropped. Without
+revisions (records written before them), the fuller version is kept. Most trade records only gain
+values as they move on; a sub-asset buy clears a dead Lightning job's id and its count of empty scans,
+and a submarine sell clears its broadcast marks before broadcasting again; keeping the fuller, older
+version of either is harmless, since its resume clears or repeats those again.
 
 **Records an earlier version left.** An app that ran with two modes left entries in the encrypted
 copy under their old names, including some it had finished or deleted, since its deletes reached only

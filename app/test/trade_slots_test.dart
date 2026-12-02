@@ -16,6 +16,7 @@
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
+import 'package:ambra/src/data/secure_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:ambra/src/data/ln_take_service.dart';
@@ -175,6 +176,7 @@ void main() {
   late _FakeMirror mirror;
 
   setUp(() async {
+    SecureSession.reset(); // a refused read marks its key for the session: each test is a new session
     fake = _FakeSecureStorage()..install();
     mirror = _FakeMirror();
     TradeListStore.mirror = mirror;
@@ -387,18 +389,22 @@ void main() {
           reason: 'adopted records are written back to secure storage');
     });
 
-    test('a secure-storage read THROW falls back to the mirror', () async {
+    test('a secure-storage read THROW is never answered from the mirror, and nothing is written over it', () async {
+      // A value that could not be read is left alone this session: its older copy is not served or
+      // written back over it, and the list is not driven.
       mirror.files['test.mirror.list'] = jsonEncode([
         {'id': 'a2', 'state': 'claiming'},
       ]);
+      fake.data['test.mirror.list'] = 'the value that cannot be read';
       fake.throwOnRead = true;
-      final read = await mk().readAll();
-      expect(read.entries.single['id'], 'a2');
+      await expectLater(mk().readAll(), throwsA(isA<SecureStoreUnavailable>()));
+      await expectLater(mk().upsert({'id': 'n', 'state': 'starting'}), throwsA(isA<SecureStoreUnavailable>()));
+      expect(fake.data['test.mirror.list'], 'the value that cannot be read');
     });
 
     test('a secure-storage read THROW with NO mirror copy still propagates (fail-safe unchanged)', () async {
       fake.throwOnRead = true;
-      expect(mk().readAll(), throwsA(isA<PlatformException>()));
+      expect(mk().readAll(), throwsA(isA<SecureStoreUnavailable>()));
     });
 
     test('the mirror is NEVER adopted while secure storage HAS entries', () async {

@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:ambra/src/data/channel_move_service.dart';
+import 'package:ambra/src/data/hidden_assets.dart';
 import 'package:ambra/src/data/secure_store.dart';
 import 'package:ambra/src/data/subswap_service.dart';
 import 'package:ambra/src/data/trade_slots.dart';
@@ -39,7 +40,9 @@ Future<void> start() async {
   SecureSession.reset();
   await WalletRepository.instance.load();
   try {
+    await UnreadableLists.checkAtStart();
     await oneModeUpgrade();
+    await stampOwners();
   } catch (_) {
     SecureSession.upgradeFailed = true;
   }
@@ -85,7 +88,7 @@ void main() {
     // Reconciled record by record: the newer version (it holds the preimage) live, the older dropped.
     expect((await SubswapStore.loadAll()).single.state, SubState.claiming);
     expect(await FoundAgainStore.all(), isEmpty);
-    expect(jsonDecode(mirror.files['ambra.subswaps']!), [newer]);
+    expect((jsonDecode(mirror.files['ambra.subswaps']!) as List).single['preimageHex'], newer['preimageHex']);
   });
 
   test('reconcile: a record only the file copy holds is set aside, never made live', () async {
@@ -108,7 +111,7 @@ void main() {
 
   test('channel moves an earlier version kept are set aside, and the cold-start drive reads none', () async {
     sim.enc[kChannelMovesKey] = jsonEncode([
-      {'id': 'move:n1', 'chain': 'btc', 'ticker': 'BTC', 'amountAtoms': '1000', 'nodeKey': 'n1', 'startedMs': 1},
+      {'id': 'move:n1', 'chain': 'btc', 'ticker': 'BTC', 'amountAtoms': '1000', 'nodeKey': 'n1', 'startedMs': 1, 'wfp': HiddenAssets.fingerprintOf('test phrase')},
     ]);
     await start();
     expect(sim.enc.containsKey(kChannelMovesKey), isFalse);

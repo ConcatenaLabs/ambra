@@ -712,7 +712,7 @@ class SubassetBuyService {
   /// settle once the asset is held, or refund the BTC once past T_btc. Fire-and-forget from the shell;
   /// each record is driven INDEPENDENTLY (concurrently) so one stuck counterparty never blocks
   /// another's settle/refund (the web resumeBuy over activeBuys, Promise.all).
-  static Future<void> resume({bool byPerson = false}) async {
+  static Future<void> resume({bool byPerson = false, String? onlyId}) async {
     // A session that cannot read its secure store drives nothing (SecureSession).
     if (!SecureSession.mayResume(byPerson: byPerson)) {
       storeLog('subasset_buy: resume skipped - secure store not readable this session');
@@ -729,7 +729,7 @@ class SubassetBuyService {
         '${recs.isEmpty ? '' : ' [${recs.map((r) => '${r.id}:${r.step.name}').join(', ')}]'}');
     await Future.wait([
       for (final r in recs)
-        if (r.inFlight && r.preimage.isNotEmpty) _resumeOne(r).catchError((Object _) {}),
+        if (r.inFlight && r.preimage.isNotEmpty && (onlyId == null || r.id == onlyId)) _resumeOne(r).catchError((Object _) {}),
     ]);
   }
 

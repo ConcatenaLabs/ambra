@@ -45,8 +45,6 @@ import '../data/registry_service.dart';
 import '../data/seqln_keys.dart' as lnkeys;
 import '../data/site_link.dart' show SiteLinkWords;
 import '../data/placed_orders.dart' show PlacedOrders;
-import '../data/store_log.dart' show storeLog;
-import '../data/trade_slots.dart' show settleKeptCopies;
 import '../data/secure_store.dart' show SecureSession, SecureStoreUnavailable, kAutoResumePausedMessage;
 import '../data/site_service.dart';
 import '../data/stakes.dart';
@@ -169,12 +167,6 @@ class _ShellState extends State<Shell> {
     // of hasSubswapInFlight (swap.js): the guard is authoritative before the Swap tab is interactive, so a
     // fresh _start / _dispatchSubmarine can never fail open and clobber a live record. Fails safe (assumes
     // in-flight) on any read error, so priming never leaves the guard open.
-    // A wallet restored after being set up again takes back the trade copies it kept, before any resume.
-    try {
-      await settleKeptCopies();
-    } catch (e) {
-      storeLog('set up again: kept copies not settled this session ($e)');
-    }
     await SubswapStore.primeInFlight();
     // A placed order written before its funding whose funding was never learned: find it, or clear it.
     unawaited(PlacedOrders.resolveUnfunded().catchError((Object _) {}));
@@ -1664,13 +1656,14 @@ void _showCloseDialog(BuildContext context, _Leg leg, List<Map> channels, VoidCa
 /// accepts it, else in the accepted asset whose largest coin covers the most fees, never tSEQ by
 /// default.
 ///
-/// Builds and signs the deposit, and returns the call that broadcasts it, so the move's record is
-/// written between the two.
-Future<Future<void> Function()> _prepareChannelDeposit(String mnemonic, _Leg leg, BigInt atoms, String address) async {
+/// Builds and signs the deposit, and returns its transaction id where signing gives it (Bitcoin) and
+/// the call that broadcasts it (returning the id), so the move's record is written between the two.
+Future<({String txid, Future<String> Function() broadcast})> _prepareChannelDeposit(
+    String mnemonic, _Leg leg, BigInt atoms, String address) async {
   if (leg.chain == 'btc') {
     final tx = await core.btcPrepare(
         mnemonic: mnemonic, t4Api: Backend.testnet4, address: address, amountSats: atoms, feeRate: 0);
-    return () => core.btcBroadcast(t4Api: Backend.testnet4, txHex: tx.hex);
+    return (txid: tx.txid, broadcast: () => core.btcBroadcast(t4Api: Backend.testnet4, txHex: tx.hex));
   }
   final asset = leg.asset!;
   final feeAsset = await walletFeeParam(mnemonic, moved: asset, movedAtoms: atoms);
@@ -1681,7 +1674,8 @@ Future<Future<void> Function()> _prepareChannelDeposit(String mnemonic, _Leg leg
     feeAsset: feeAsset,
   );
   final signed = await core.signPset(mnemonic: mnemonic, pset: pset);
-  return () => core.finalizeAndBroadcast(mnemonic: mnemonic, esploraUrl: Backend.esplora, pset: signed);
+  // A Sequentia transaction's id is known only once finalized, which the core does at the broadcast.
+  return (txid: '', broadcast: () => core.finalizeAndBroadcast(mnemonic: mnemonic, esploraUrl: Backend.esplora, pset: signed));
 }
 
 /// Modal: choose an amount, then run the non-custodial Move-to-Lightning flow (provision the user's
@@ -1771,9 +1765,9 @@ class _MoveSheetState extends State<_MoveSheet> {
         throw Exception('the move could not be saved on this phone, so nothing was sent');
       }
       _say('Signing and sending the on-chain deposit…');
-      final Future<void> Function() broadcast;
+      final ({String txid, Future<String> Function() broadcast}) deposit;
       try {
-        broadcast = await _prepareChannelDeposit(m, leg, atoms, addr);
+        deposit = await _prepareChannelDeposit(m, leg, atoms, addr);
       } catch (_) {
         // Nothing was sent: put back what was there.
         if (prior != null) {
@@ -1783,8 +1777,14 @@ class _MoveSheetState extends State<_MoveSheet> {
         }
         rethrow;
       }
-      await broadcast();
-      final sentRec = rec.markSent();
+      var withTx = rec;
+      if (deposit.txid.isNotEmpty) {
+        // Signed: its id is kept before it is sent, so the record can tell later whether it went out.
+        withTx = rec.withDeposit(deposit.txid);
+        await ChannelMoveStore.put(withTx);
+      }
+      final sentTxid = await deposit.broadcast();
+      final sentRec = (withTx.depositTxid.isEmpty ? withTx.withDeposit(sentTxid) : withTx).markSent();
       await ChannelMoveStore.put(sentRec);
       if (mounted) setState(() => _leaveable = true);
       // The poll now lives in the service, on the server's own timescale. It used to run here for

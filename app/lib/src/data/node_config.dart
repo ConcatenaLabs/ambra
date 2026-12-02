@@ -16,7 +16,7 @@ const kNodeKeys = ['ambra.node.origin', 'ambra.node.token', 'ambra.node.user', '
 
 /// Set (in SharedPreferences) when the one-mode upgrade dropped a node choice an earlier version had
 /// kept; the More screen's node row says so once.
-const kNodeResetByUpdateKey = 'ambra.node.resetByUpdate';
+const kNodeResetByUpdateKey = 'ambra.storage.nodeResetByUpdate';
 
 /// What the node row says after the upgrade dropped a node choice.
 const kNodeResetByUpdateNotice = 'Your custom node setting was reset by this update. Set it again here.';

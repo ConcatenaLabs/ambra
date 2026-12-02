@@ -15,7 +15,7 @@ import 'src/data/price_service.dart';
 import 'src/data/registry_service.dart';
 import 'src/data/secure_store.dart' show SecureSession;
 import 'src/data/site_service.dart';
-import 'src/data/trade_slots.dart' show oneModeUpgrade, settleKeptCopies;
+import 'src/data/trade_slots.dart' show oneModeUpgrade, stampOwners, UnreadableLists;
 import 'src/data/wallet_repository.dart';
 import 'src/rust/api.dart' as core;
 import 'src/rust/frb_generated.dart';
@@ -57,9 +57,11 @@ Future<void> main() async {
   // 2. Once, at the first start of a version with one secure-storage mode: set aside what an earlier
   //    version had finished, and drop a node choice it may have reset (trade_slots.dart).
   try {
-    // A wallet set up again takes back the trade copies it kept, before anything reads them.
-    await settleKeptCopies();
+    // Which trade lists cannot be read this session, before anything drives one.
+    await UnreadableLists.checkAtStart();
     await oneModeUpgrade();
+    // Records written before owners were recorded become the open wallet's.
+    await stampOwners();
   } catch (e) {
     SecureSession.upgradeFailed = true;
     ErrorLog.instance.note(e);

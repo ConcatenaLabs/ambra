@@ -14,7 +14,8 @@
          phone-to-phone transfer would (a) copy that material off the device and (b) bring the secure
          store to a phone whose keystore cannot open it. allowBackup=false stops cloud backup; on some
          phones with Android 12 and later it does not stop a phone-to-phone transfer, so dataExtractionRules excludes
-         every domain from both (res/xml/data_extraction_rules.xml), and fullBackupContent does so on
+         every domain from every mode it names: cloud backup, transfer to another Android phone and
+         transfer to an iPhone (res/xml/data_extraction_rules.xml); fullBackupContent does so on
          Android 11 and lower. Some makers' transfers cannot be stopped at all: a store that then never
          opens has "Set up again from your recovery phrase" on its storage screen. -->
     <application

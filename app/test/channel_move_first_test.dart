@@ -47,13 +47,25 @@ void main() {
     expect((await ChannelMoveStore.list()).single.sent, isTrue);
   });
 
-  test('never sent: kept while young, cleared after an hour once the node shows none of it', () async {
+  test('with its deposit\'s id: sent once the network knows it; cleared only when it is known gone', () async {
+    final signed = move().withDeposit('d1' * 32);
+    await ChannelMoveStore.put(signed);
+    expect((await ChannelMoveService.settleUnsent(signed, txKnown: (_) async => true))!.sent, isTrue);
+    await ChannelMoveStore.put(signed);
+    final later = ChannelMoveService.goneAfter.inMilliseconds + 1;
+    expect(await ChannelMoveService.settleUnsent(signed, nowMs: 1000, txKnown: (_) async => false), isNull);
+    expect(await ChannelMoveService.settleUnsent(signed, nowMs: later, txKnown: (_) async => null), isNull);
+    expect(await ChannelMoveStore.list(), hasLength(1), reason: 'young, or no answer: kept');
+    expect(await ChannelMoveService.settleUnsent(signed, nowMs: later, txKnown: (_) async => false), isNull);
+    expect(await ChannelMoveStore.list(), isEmpty, reason: 'unknown to the network a day on: gone');
+  });
+
+  test('without an id (killed between a Sequentia broadcast and its record): never cleared by age', () async {
     await ChannelMoveStore.put(move());
-    expect(await ChannelMoveService.settleUnsent(move(), nowMs: 1000, onchain: (_) async => node(0)), isNull);
-    expect(await ChannelMoveStore.list(), hasLength(1));
-    final later = ChannelMoveService.unsentTtl.inMilliseconds + 1;
+    final later = ChannelMoveService.goneAfter.inMilliseconds * 10;
     expect(await ChannelMoveService.settleUnsent(move(), nowMs: later, onchain: (_) async => node(0)), isNull);
-    expect(await ChannelMoveStore.list(), isEmpty);
+    expect(await ChannelMoveStore.list(), hasLength(1));
+    expect((await ChannelMoveService.settleUnsent(move(), onchain: (_) async => node(5000)))!.sent, isTrue);
   });
 
   test('the move sheet refuses in a degraded session, and records before it sends', () {
@@ -62,8 +74,10 @@ void main() {
     final refuse = fn.indexOf('if (SecureSession.degraded) {');
     final record = fn.indexOf('await ChannelMoveStore.put(rec);');
     final readBack = fn.indexOf('(await ChannelMoveStore.list()).any((r) => r.id == rec.id && !r.sent)');
-    final build = fn.indexOf('await _prepareChannelDeposit(');
-    final send = fn.indexOf('await broadcast();');
+    final build = fn.indexOf('deposit = await _prepareChannelDeposit(');
+    final keepTxid = fn.indexOf('withTx = rec.withDeposit(deposit.txid);');
+    final send = fn.indexOf('await deposit.broadcast();');
+    expect(keepTxid > build && keepTxid < send, isTrue, reason: 'the signed id is kept before the send');
     expect([refuse, record, readBack, build, send].every((i) => i > 0), isTrue);
     expect(refuse < record && record < readBack && readBack < build && build < send, isTrue);
   });
