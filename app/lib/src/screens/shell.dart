@@ -45,6 +45,7 @@ import '../data/registry_service.dart';
 import '../data/seqln_keys.dart' as lnkeys;
 import '../data/site_link.dart' show SiteLinkWords;
 import '../data/placed_orders.dart' show PlacedOrders;
+import '../data/store_log.dart' show storeLog;
 import '../data/trade_slots.dart' show settleKeptCopies;
 import '../data/secure_store.dart' show SecureSession, SecureStoreUnavailable, kAutoResumePausedMessage;
 import '../data/site_service.dart';
@@ -171,7 +172,9 @@ class _ShellState extends State<Shell> {
     // A wallet restored after being set up again takes back the trade copies it kept, before any resume.
     try {
       await settleKeptCopies();
-    } catch (_) {}
+    } catch (e) {
+      storeLog('set up again: kept copies not settled this session ($e)');
+    }
     await SubswapStore.primeInFlight();
     // A placed order written before its funding whose funding was never learned: find it, or clear it.
     unawaited(PlacedOrders.resolveUnfunded().catchError((Object _) {}));

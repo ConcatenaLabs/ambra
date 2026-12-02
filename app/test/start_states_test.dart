@@ -405,8 +405,7 @@ void main() {
       expect(SecureSession.state, SecureState.healthy);
       // Restore from the same phrase: the kept trade is this wallet's again, live in the new store
       // (written there, not only served from the file copy), before anything reads it.
-      await WalletRepository.instance.persistNewWallet('test phrase');
-      await settleKeptCopies();
+      await WalletRepository.instance.persistNewWallet('test phrase'); // settles the kept copies itself
       expect(sim.enc['ambra.subswaps'], contains('"id":"live"'));
       await start();
       await start();
@@ -427,8 +426,7 @@ void main() {
       sim.plain.clear();
       sim.restartEngine();
       await start();
-      await WalletRepository.instance.persistNewWallet('another phrase');
-      await settleKeptCopies();
+      await WalletRepository.instance.persistNewWallet('another phrase'); // settles the kept copies itself
       expect(await SubswapStore.loadAll(), isEmpty);
       final f = (await FoundAgainStore.all()).singleWhere((x) => x.id == 'live');
       expect(f.otherWallet, isTrue);

@@ -717,9 +717,16 @@ Future<void> _markCrossChainCameBack() async {
 Future<void> settleKeptCopies() async {
   final prefs = await SharedPreferences.getInstance();
   final owner = prefs.getString(kKeptCopiesOfKey);
-  if (owner == null || !SecureSession.canWrite) return;
+  if (owner == null) return;
+  if (!SecureSession.canWrite) {
+    storeLog('set up again: kept copies wait - the secure store cannot be written this session');
+    return;
+  }
   final phrase = await WalletRepository.instance.readMnemonic();
-  if (phrase == null || phrase.isEmpty) return; // no wallet yet: settled once one is restored
+  if (phrase == null || phrase.isEmpty) {
+    storeLog('set up again: kept copies wait for a restored wallet');
+    return;
+  }
   final same = HiddenAssets.fingerprintOf(phrase) == owner;
   for (final k in [for (final l in kTradeLists) l.list, kPlacedOrdersKey]) {
     final raw = await TradeListStore.mirror.read(k);

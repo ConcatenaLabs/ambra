@@ -6,6 +6,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'hidden_assets.dart' show HiddenAssets;
 import 'secure_store.dart';
+import 'store_log.dart';
+import 'trade_slots.dart' show settleKeptCopies;
 
 /// A marker, outside the secure store, that this phone holds a wallet: written `true` when a wallet
 /// is read or saved, `false` when it is removed. With it, a session in which the secure store cannot
@@ -206,6 +208,13 @@ class WalletRepository extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(kWalletPresentKey, true);
     await prefs.setString(kWalletFingerprintKey, HiddenAssets.fingerprintOf(mnemonic));
+    // A wallet restored after being set up again takes back the trade copies it kept (or sets another
+    // wallet's aside) here, before the app shows anything that could resume them.
+    try {
+      await settleKeptCopies();
+    } catch (e) {
+      storeLog('set up again: kept copies not settled at the restore ($e)');
+    }
     storageUnavailable = false;
     hasWallet = true;
     unlocked = true;
