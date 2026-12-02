@@ -25,7 +25,7 @@ class StakeWords {
   static const whereTitle = 'Where your stake makes blocks';
   static const where =
       'A phone cannot make blocks itself, so your stake makes them through a pool you choose. The pool '
-      'never holds your tSEQ and can never spend it; you can leave it, or move to another, at any time.';
+      'never holds your stake and can never spend it; you can leave it, or move to another, without asking anyone.';
 
   // What it costs.
   static const costTitle = 'What it costs';
@@ -72,9 +72,36 @@ class StakeWords {
   static String joinTitle(String pool) => 'Join $pool?';
   static String moveTitle(String pool) => 'Move to $pool?';
   static const joinBody =
-      'Your stake makes blocks through this pool. Your tSEQ does not move, and the pool can never spend '
-      'it. You can leave at any time, at once, without asking anyone. What you trust the pool with is '
-      'paying you what it promised.';
+      'Your stake makes blocks through this pool. Your stake does not move, and the pool can never spend '
+      'it. You can leave without asking anyone. What you trust the pool with is paying you what it promised.';
+  static const moveBody =
+      'Your stake makes blocks through the new pool instead. Your stake does not move, and neither pool can '
+      'spend it.';
+
+  // The rows of a join's, a move's and a leave's confirmation (the web wallet's rows).
+  static const rowKept = 'Kept with the pool';
+  static const rowUses = 'Uses';
+  static const rowFee = 'Network fee';
+  static const rowFees = 'Network fees';
+  static const rowBack = 'Comes back to your wallet';
+  static const rowStake = 'Your stake';
+  static const rowStakeValue = 'does not move; the pool can never spend it';
+  static const rowStakeStays = 'stays staked';
+  static String joinKeeps(String amount) =>
+      '$amount tSEQ is kept with the pool while you are in it, and comes back when you leave, less the network '
+      'fee of leaving';
+  static String joinUses(String amount) => '$amount tSEQ set aside by an earlier join is used, so nothing more is paid';
+  static String joinFeeFromCoin(String amount) => 'about $amount tSEQ, taken from what it uses';
+  static String joinFees(String amount) => '$amount tSEQ to make the membership, and the payment\'s own small fee';
+  static String joinSkipsSmall(String amount) =>
+      '$amount tSEQ set aside by an earlier join is too small to make a membership at today\'s network fees, so '
+      'this join pays afresh. It stays yours and counted in your balance.';
+  static const joinCoinGone =
+      'What an earlier join set aside is no longer waiting, so nothing was sent. Try again: the join then shows '
+      'what it pays.';
+  static String moveFee(String amount) => '$amount tSEQ, from what is kept with the pool';
+  static String keptAfter(String amount) => '$amount tSEQ';
+  static String leaveBack(String amount) => '$amount tSEQ kept with the pool comes back to your wallet';
   static const leaveTitle = 'Leave this pool?';
   static const leaveBody =
       'Your stake stops making blocks through this pool. This does not take your stake back: your tSEQ '
@@ -87,31 +114,70 @@ class StakeWords {
   static const noStakeYet = 'Stake first: a pool makes blocks with your stake.';
   static String unfinishedJoin(String amount) =>
       'Joining a pool did not finish. The $amount tSEQ set aside for it is still yours and counted in your '
-      'balance; joining a pool uses it.';
+      'balance; joining a pool uses it, and nothing more is paid.';
   static String unfinishedJoinInPool(String amount) =>
       'An earlier join did not finish. The $amount tSEQ set aside for it is still yours and counted in your '
       'balance; it is used if you leave this pool and join one again.';
+  static String waitingTooSmall(String amount) =>
+      '$amount tSEQ set aside by an earlier join is too small to make a membership at today\'s network fees. It '
+      'stays yours and counted in your balance; a join pays afresh.';
+  static String waitingNotUsed(String amount) =>
+      '$amount tSEQ more, set aside by earlier joins, stays yours and counted in your balance; the next join does '
+      'not use it.';
+  static String waitingUnsized(String amount) =>
+      '$amount tSEQ set aside by an earlier join is still yours and counted in your balance.';
 
-  // A stake in no pool (asked once per stake).
+  // A stake in no pool (asked once per stake): the web wallet's IDLE_WORDS.
   static const idleTitle = 'Your stake is not making blocks';
   static String idleBody(String amount) =>
-      'Your $amount tSEQ stake is in no pool, so it makes no blocks and earns nothing: a phone cannot make '
+      'Your $amount tSEQ stake is in no pool, so it makes no blocks and earns nothing: this wallet cannot make '
       'blocks itself. What would you like to do with it?';
+  static const idleJoinHead = 'Join a pool';
   static const idleJoinIntro =
-      'Join a pool. These pools are producing blocks, the smallest first: spreading stake keeps any one pool '
-      'from holding too much of it.';
+      'The pool makes blocks with your stake. Your stake does not move, the pool can never spend it, and you can '
+      'leave without asking anyone. Pools producing their share come first, then the smallest; none holding a '
+      'third of all stake is offered.';
   static const idleJoinPick = 'Choose a pool above to join it.';
-  static const idleNoPool = 'No pool is producing blocks right now, so there is none to join yet.';
-  static String idleTakeBack(String amount) => 'Take back $amount tSEQ';
-  static const idleTakeBackWhy =
-      'It stops counting as stake, and is ready to return to your wallet about two weeks later.';
-  static const idleTakeBackOne = 'This takes back one stake; any other stays as it is.';
-  static String idleLocked(String amount, String date) =>
-      '$amount tSEQ can be taken back from about $date, and its coins are free about two weeks after that.';
-  static String idleLockedUndated(String amount) =>
-      '$amount tSEQ is still locked. Its unlock date could not be read just now; the Stake screen shows it.';
+  static const idleJoin = 'Join';
+  static const idleNoPool = 'No pool is making blocks right now, so there is none to join yet.';
+  static const idleNoPoolOffered =
+      'No pool can be suggested right now. The pools making blocks are either too large already or have not '
+      'committed to paying their members. You can still choose one yourself on the Stake screen.';
+  static const idleTakeBackHead = 'Take it back';
+  static const idleTakeBackNow =
+      'It stops counting as stake once this confirms, and is ready to return to your wallet about two weeks later.';
+  static String idleTakeBackLater(String date) =>
+      'It is locked until about $date. When the lock has passed, this wallet shows you that step to confirm, the '
+      'next time you open it; about two weeks after that, it is back in your wallet.';
+  static const idleTakeBackLaterUndated =
+      'It is still locked, and its unlock date could not be read just now. When the lock has passed, this wallet '
+      'shows you that step to confirm, the next time you open it; about two weeks after that, it is back in your '
+      'wallet.';
+  static String idleTakeBackWhich(String amount) =>
+      'This takes back your $amount tSEQ stake. Your other stakes stay as they are, and are asked about next time.';
+  static const idleTakeBack = 'Take back';
+  static const idleTakeBackLaterButton = 'Take back when it unlocks';
   static const idleNotNow = 'Not now';
-  static const idleNotNowWhy = 'You can choose a pool on the Stake screen whenever you like.';
+  static const idleSet = 'When its lock has passed, this wallet shows you that step to confirm.';
+
+  // A stake set to be taken back, on its line, and its buttons.
+  static const reminderSet = 'you chose to take it back: when its lock has passed, you are asked to confirm';
+  static const reminderDue = 'its lock has passed, and you chose to take it back';
+  static const takeBackNow = 'Take back now';
+  static const keepStaked = 'Keep staked';
+
+  // A choice made at start-up that the Stake screen could not carry out.
+  static const choiceUnread = 'Could not check whether this wallet is in a pool. Nothing was done; try again in a moment.';
+  static const choiceInPool = 'This wallet is already in a pool, joined from another device. Nothing was done.';
+  static const choiceStale =
+      'That stake can no longer be taken back from here: the list of your stakes shows where it stands. Nothing was '
+      'done.';
+  static const choiceLocked = 'Your choice was not carried out because the wallet locked first. Choose again below.';
+  static const choiceTitle = 'Nothing was done';
+  static const ok = 'OK';
+
+  // A move or a leave refused before its confirmation.
+  static const refusedTitle = 'Not possible right now';
   static const joinMovesOut =
       'Your tSEQ for this is in the Ark, so what joining needs is moved out to your wallet first, with its own '
       'small network fee.';
@@ -190,18 +256,55 @@ class StakeWords {
         noStakeYet,
         unfinishedJoin('0.001005'),
         unfinishedJoinInPool('0.001005'),
+        waitingTooSmall('0.00002563'),
+        waitingNotUsed('0.001'),
+        waitingUnsized('0.001'),
+        moveBody,
+        rowKept,
+        rowUses,
+        rowFee,
+        rowFees,
+        rowBack,
+        rowStake,
+        rowStakeValue,
+        rowStakeStays,
+        joinKeeps('0.001'),
+        joinUses('0.001'),
+        joinFeeFromCoin('0.00000738'),
+        joinFees('0.0000074'),
+        joinSkipsSmall('0.00002563'),
+        moveFee('0.00000826'),
+        joinCoinGone,
+        keptAfter('0.001'),
+        leaveBack('0.001'),
         idleTitle,
         idleBody('40,000'),
+        idleJoinHead,
         idleJoinIntro,
         idleJoinPick,
+        idleJoin,
         idleNoPool,
-        idleTakeBack('40,000'),
-        idleTakeBackWhy,
-        idleTakeBackOne,
-        idleLocked('40,000', '1 Jan 2027'),
-        idleLockedUndated('40,000'),
+        idleNoPoolOffered,
+        idleTakeBackHead,
+        idleTakeBackNow,
+        idleTakeBackLater('1 Jan 2027'),
+        idleTakeBackLaterUndated,
+        idleTakeBackWhich('40,000'),
+        idleTakeBack,
+        idleTakeBackLaterButton,
         idleNotNow,
-        idleNotNowWhy,
+        idleSet,
+        reminderSet,
+        reminderDue,
+        takeBackNow,
+        keepStaked,
+        choiceUnread,
+        choiceInPool,
+        choiceStale,
+        choiceLocked,
+        choiceTitle,
+        ok,
+        refusedTitle,
         joinMovesOut,
         poolName('0000aaaa'),
         producing,
@@ -238,6 +341,25 @@ String poolVerdict({double? reliability, required bool eligible, required BigInt
   if (r >= 0.9) return StakeWords.producing;
   if (r >= 0.6) return StakeWords.missingSome;
   return StakeWords.mostlyOffline;
+}
+
+/// What a pool pays, in plain words: from the payout policy in force when the board gives it
+/// (`policy_in_force`: its `mode` and `commission_bp`), else from the board's sentence.
+String poolPayoutWords(Map? policyInForce, String board) {
+  final mode = policyInForce?['mode'];
+  if (mode is String) {
+    final bp = policyInForce?['commission_bp'];
+    final commission = bp is num ? 'a ${_pct(bp / 100)} commission' : 'its commission';
+    switch (mode) {
+      case 'split':
+        return StakeWords.paySplit(commission);
+      case 'lottery':
+        return StakeWords.payLottery(commission);
+      case 'direct':
+        return StakeWords.payFixed;
+    }
+  }
+  return poolPayout(board);
 }
 
 /// What a pool pays, in plain words, from the board's description of its payout policy.

@@ -46,6 +46,7 @@ import '../data/seqln_keys.dart' as lnkeys;
 import '../data/site_link.dart' show SiteLinkWords;
 import '../data/site_service.dart';
 import '../data/idle_stake.dart';
+import '../data/stake_words.dart';
 import '../data/stakes.dart';
 import '../data/subasset_buy_service.dart';
 import '../data/subasset_sell_service.dart';
@@ -276,17 +277,22 @@ class _BalanceTabState extends State<BalanceTab> {
     if (_idleAskedThisRun || h.readAt == null || h.error != null || h.stakes.isEmpty) return;
     _idleAskedThisRun = true;
     try {
+      final reminders = await PrefsIdleAnswers.reminders();
       final flow = IdleFlow(
         read: () => readIdleLive(m),
         store: await PrefsIdleAnswers.open(),
-        canAsk: () =>
-            mounted && widget.isActive && WalletRepository.instance.unlocked && (ModalRoute.of(context)?.isCurrent ?? false),
+        canAsk: idleCanAskIn(this, active: () => widget.isActive),
         ask: (idle, offered, r) => askAboutIdleStake(context, idle: idle, offered: offered, reading: r),
         join: (pool) => _carryOut(IdleChoice.join(pool)),
         takeBack: (stake) => _carryOut(IdleChoice.takeBack(stake)),
+        reminders: reminders,
+        remind: (step) => _carryOutReminder(step),
       );
       final outcome = await flow.run();
       debugPrint('[balance] the question about a stake in no pool at start-up: ${outcome.name}');
+      if (outcome == IdleOutcome.remindLater && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(ambraSnack(StakeWords.idleSet));
+      }
       // Not asked (locked, or another screen in front): it may be asked again later this run. A
       // reading that failed is not retried until the next opening.
       if (outcome == IdleOutcome.notAsked) _idleAskedThisRun = false;
@@ -299,6 +305,14 @@ class _BalanceTabState extends State<BalanceTab> {
   Future<bool> _carryOut(IdleChoice choice) async {
     if (!mounted) return false;
     unawaited(Navigator.of(context).push(MaterialPageRoute(builder: (_) => StakeScreen(then: choice))));
+    return false;
+  }
+
+  /// Open the Stake screen on a reminder that is due: that step's confirmation shows there, on the
+  /// stake's own line, once per opening of the app.
+  Future<bool> _carryOutReminder(ReminderStep step) async {
+    if (!mounted) return false;
+    unawaited(Navigator.of(context).push(MaterialPageRoute(builder: (_) => StakeScreen(remind: step))));
     return false;
   }
 

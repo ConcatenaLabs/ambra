@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../rust/api.dart' as core;
 import 'config.dart';
+import 'fee_asset_rule.dart';
 import 'pretty_error.dart';
 
 /// The Sequence token this wallet holds at its staking key (m/2/0): each bonded stake
@@ -29,7 +30,8 @@ class StakeHoldings extends ChangeNotifier {
 
   List<core.StakeEntry> _stakes = const [];
   core.DelegationRecord? _delegation;
-  BigInt _waitingJoin = BigInt.zero;
+  List<core.WaitingJoinCoin> _waitingCoins = const [];
+  BigInt? _leastJoinCoin;
   DateTime? _readAt;
   String? _error;
   Future<void>? _inFlight;
@@ -37,15 +39,25 @@ class StakeHoldings extends ChangeNotifier {
   List<core.StakeEntry> get stakes => _stakes;
   core.DelegationRecord? get delegation => _delegation;
 
-  /// The tSEQ a join paid the staking key that no record has spent: a join whose record
+  /// The tSEQ joins paid the staking key that no record has spent: a join whose record
   /// never went out, or was not mined before the staking key's statement in it expired.
-  /// The next join finishes from it.
-  BigInt get waitingJoin => _waitingJoin;
+  /// All of it is counted; which coin, if any, the next join finishes from is [waitingSplit].
+  BigInt get waitingJoin => _waitingCoins.fold(BigInt.zero, (t, c) => t + c.value);
+
+  /// Each coin earlier joins left waiting at the staking key.
+  List<core.WaitingJoinCoin> get waitingCoins => _waitingCoins;
+
+  /// The least such a coin must hold for a join to use it, at the rate last read; null when the
+  /// rate could not be read.
+  BigInt? get leastJoinCoin => _leastJoinCoin;
+
+  /// What the next join does with the waiting coins, by the core's own rule.
+  WaitingSplit get waitingSplit => splitWaiting(_waitingCoins, _leastJoinCoin);
   DateTime? get readAt => _readAt;
   String? get error => _error;
 
   /// Every atom of the Sequence token at the staking key.
-  BigInt get stakedAtoms => stakedTotal(_stakes.map((s) => s.value), _delegation?.value) + _waitingJoin;
+  BigInt get stakedAtoms => stakedTotal(_stakes.map((s) => s.value), _delegation?.value) + waitingJoin;
 
   /// Read the stakes, and the delegation record unless [readDelegation] is false (the
   /// stake screen reads that itself with the pool board's signers as probes, then
@@ -61,7 +73,14 @@ class StakeHoldings extends ChangeNotifier {
       final s = await core.listStakes(
           mnemonic: mnemonic, esploraUrl: Backend.esplora, anchorUrl: Backend.anchorBase);
       _stakes = s;
-      _waitingJoin = await core.waitingJoinAtoms(mnemonic: mnemonic, esploraUrl: Backend.esplora);
+      _waitingCoins = await core.waitingJoinCoins(mnemonic: mnemonic, esploraUrl: Backend.esplora);
+      if (_waitingCoins.isNotEmpty) {
+        try {
+          _leastJoinCoin = (await core.poolThresholds(fee: await poolFeeParam())).leastJoinCoin;
+        } catch (_) {
+          _leastJoinCoin = null; // unsized: the lines say only that the coins are the wallet's
+        }
+      }
       if (readDelegation) {
         _delegation = await core.findDelegation(
             mnemonic: mnemonic, esploraUrl: Backend.esplora, probeSigners: await _hints());
@@ -82,11 +101,24 @@ class StakeHoldings extends ChangeNotifier {
   }
 
   @visibleForTesting
-  void debugSet(List<core.StakeEntry> stakes, {core.DelegationRecord? delegation, BigInt? waitingJoin}) {
+  void debugSet(List<core.StakeEntry> stakes,
+      {core.DelegationRecord? delegation, BigInt? waitingJoin, List<core.WaitingJoinCoin>? coins, BigInt? leastJoinCoin}) {
     _stakes = stakes;
     _delegation = delegation;
-    _waitingJoin = waitingJoin ?? BigInt.zero;
+    _waitingCoins = coins ??
+        (waitingJoin == null || waitingJoin == BigInt.zero
+            ? const []
+            : [core.WaitingJoinCoin(txid: 'aa' * 32, vout: 0, value: waitingJoin)]);
+    _leastJoinCoin = leastJoinCoin ?? (coins == null && waitingJoin != null ? BigInt.one : null);
     _readAt = DateTime.now();
+    _error = null;
+    notifyListeners();
+  }
+
+  /// A reading that failed, as the explorer being away gives one.
+  @visibleForTesting
+  void debugFail(String e) {
+    _error = e;
     notifyListeners();
   }
 
@@ -94,7 +126,8 @@ class StakeHoldings extends ChangeNotifier {
   void clear() {
     _stakes = const [];
     _delegation = null;
-    _waitingJoin = BigInt.zero;
+    _waitingCoins = const [];
+    _leastJoinCoin = null;
     _readAt = null;
     _error = null;
     notifyListeners();
@@ -191,4 +224,41 @@ String stakeStatusText(core.StakeEntry s, {int? tip, int blockSeconds = 60, Date
       return 'Unbonded: ready to return to your wallet';
   }
   return s.state;
+}
+
+/// What the next join does with the coins earlier joins left waiting ([splitWaiting]).
+class WaitingSplit {
+  const WaitingSplit({this.uses, required this.tooSmall, required this.notUsed, required this.sized});
+
+  /// The coin the next join finishes from: the largest that makes a membership at today's fees.
+  final core.WaitingJoinCoin? uses;
+
+  /// What the coins too small to make a membership at today's fees hold: the wallet's, counted, unused.
+  final BigInt tooSmall;
+
+  /// What the other coins large enough hold: the next join uses only one.
+  final BigInt notUsed;
+
+  /// False when the least a join needs could not be read: then nothing is said about use.
+  final bool sized;
+}
+
+/// The core's rule (`staking::join_coin_to_use`): the next join uses the largest coin holding at
+/// least [least]; every other coin stays where it is, counted.
+WaitingSplit splitWaiting(List<core.WaitingJoinCoin> coins, BigInt? least) {
+  if (least == null) return WaitingSplit(tooSmall: BigInt.zero, notUsed: BigInt.zero, sized: false);
+  core.WaitingJoinCoin? uses;
+  for (final c in coins) {
+    if (c.value >= least && (uses == null || c.value > uses.value)) uses = c;
+  }
+  var tooSmall = BigInt.zero, notUsed = BigInt.zero;
+  for (final c in coins) {
+    if (identical(c, uses)) continue;
+    if (c.value < least) {
+      tooSmall += c.value;
+    } else {
+      notUsed += c.value;
+    }
+  }
+  return WaitingSplit(uses: uses, tooSmall: tooSmall, notUsed: notUsed, sized: true);
 }

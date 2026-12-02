@@ -42,8 +42,15 @@
 //! less than the dust floor and the fee of one move at the rate in force
 //! ([`PoolCosts::least_record`]); a join makes it with ten moves more, or 0.001
 //! tSEQ if that is more ([`PoolCosts::join_record`]); and a join or move that
-//! would leave less is refused before the staking key signs. A leave costs less
-//! than a move, so a membership that cannot move can still be left.
+//! would leave less is refused before the staking key signs. Every one of these
+//! thresholds is priced from the sizes the web wallet uses too ([`CREATE_VB`],
+//! [`MOVE_VB`], [`LEAVE_VB`]), so a phrase's membership is judged alike in both.
+//!
+//! A leave pays the wallet's rate when the record holds enough, and otherwise
+//! all it holds above the dust floor that comes back, down to the network's
+//! minimum ([`NETWORK_FLOOR_KVB`]). Only a record that cannot pay even that is
+//! refused: the record's value is fixed and the network's fees are not, so no
+//! rule can promise a leave at every rate.
 //!
 //! # Fees
 //!
@@ -103,21 +110,62 @@ pub fn refusal(text: &str) -> anyhow::Error {
     anyhow!("{REFUSAL_MARK}{text}")
 }
 
-/// A move that would leave a membership unable to pay for one more step.
-pub const MOVE_UNAFFORDABLE: &str = "This pool membership no longer holds enough to pay for a move at today's network fees. \
-Leave this pool, which returns what the membership holds to your wallet, then join the other one.";
+/// A move that would leave a membership unable to pay for one more move. It
+/// promises nothing about leaving: a leave can be refused too, below the
+/// network's minimum.
+pub const MOVE_UNAFFORDABLE: &str = "Moving now would leave too little with this pool to pay for a move after it. \
+Leave this pool, then join the other one.";
 
-/// A leave the membership cannot pay for at the rate in force.
+/// A leave the membership cannot pay for even at the network's minimum.
 pub const LEAVE_UNAFFORDABLE: &str = "At today's network fees, leaving this pool costs more than the membership holds. \
 Your stake is not affected and can still be taken back; the membership can be left once fees are lower.";
 
 /// Coins set aside for a join that no longer cover a membership.
 pub const JOIN_COIN_SHORT: &str = "The coins set aside for joining a pool do not cover a membership at today's network fees. \
-Try again once fees are lower.";
+Nothing was sent; try again once fees are lower.";
 
 /// The rate the wallet pays every Sequentia transaction at, in reference atoms
 /// per 1000 vbytes, as [`crate::api`] applies it to a payment it builds.
 pub const WALLET_REFERENCE_RATE_KVB: u64 = 2_000;
+
+/// The network's minimum, in reference atoms per 1000 vbytes: the node's default
+/// relay floor (`DEFAULT_MIN_RELAY_TX_FEE`). A leave pays down to it when the
+/// membership cannot pay the wallet's rate.
+pub const NETWORK_FLOOR_KVB: u64 = 100;
+
+/// The sizes every threshold is priced from, in vbytes: a record's creation
+/// from a key coin (369 or 370 as its signature's length falls, about half each,
+/// so 370), a move (the new record and its statement, whose expiry takes three
+/// bytes at the testnet's heights) and a leave, as measured at the testnet's
+/// heights. The web wallet carries the same three (its `VBYTES`), so a
+/// phrase's membership is judged alike in both wallets. The fee a transaction
+/// pays is still set from its own size once built ([`settle_fee`]).
+pub const CREATE_VB: u64 = 370;
+pub const MOVE_VB: u64 = 413;
+pub const LEAVE_VB: u64 = 235;
+
+/// The size the node counts a `P2WPKH` coin by when it judges it dust: the
+/// explicit output (33 + 9 + 1 + 23 bytes) and the input that later spends it
+/// (32 + 4 + 1 + 26 + 4), as `GetDustThreshold` counts a witness program.
+pub const P2WPKH_DUST_VB: u64 = 133;
+
+/// What a leave sends back to the wallet at the least: the dust floor, or the
+/// node's dust threshold for that coin at the Sequence token's rate if that is
+/// more (`DUST_RELAY_TX_FEE`, 100 reference atoms per 1000 bytes, the same as
+/// the network's minimum, converted at the rate, rounded up). The threshold
+/// passes 1,000 atoms only when the token's rate falls below about 1.4 million.
+pub fn least_back(sequence_rate: u64) -> u64 {
+    let dust = StakeFee {
+        reference_kvb: NETWORK_FLOOR_KVB,
+        sequence_rate,
+    }
+    .atoms(P2WPKH_DUST_VB);
+    DUST_FLOOR.max(dust)
+}
+
+/// Added to a measured size before its fee is set: a rebuilt transaction's
+/// signature can be a byte longer than the one measured.
+pub const SIZE_MARGIN: u64 = 1;
 
 /// What a staking transaction pays: its size at `reference_kvb` reference atoms
 /// per 1000 vbytes, in atoms of the Sequence token at `sequence_rate`, the
@@ -142,7 +190,7 @@ impl StakeFee {
         if sequence_rate == 0 {
             return Err(refusal(
                 "The network is not taking tSEQ for fees right now, and joining, moving or leaving a pool, \
-                 or taking a stake back, pays its fee in tSEQ. Try again later.",
+                 taking a stake back or returning it to your wallet pays its fee in tSEQ. Try again later.",
             ));
         }
         if reference_kvb == 0 {
@@ -174,23 +222,38 @@ pub fn vsize_of(raw_hex: &str) -> Result<u64> {
     Ok(tx.vsize() as u64)
 }
 
-/// Build a transaction whose fee is its own size at `fee`: once with no fee to
-/// measure its real shape, then again at the fee that size needs, with one vbyte
-/// to spare because a signature over different bytes can be a byte longer.
-/// Checked against the size of what is returned.
+/// Build a transaction whose fee covers its own size at `fee`, starting as the
+/// web wallet does (`feeAtMeasuredSize`): first at `first` atoms (the shared
+/// size's fee, [`StakeFee::atoms`] of [`CREATE_VB`] and the like). What is built
+/// is accepted when its fee covers its own measured size; otherwise it is built
+/// again at the measured size and [`SIZE_MARGIN`] (the new signature can be a
+/// byte longer), at most three builds in all.
+fn settle_fee(
+    fee: &StakeFee,
+    first: u64,
+    mut build: impl FnMut(u64) -> Result<(String, Txid)>,
+) -> Result<(String, Txid)> {
+    let mut fee_atoms = first;
+    for _ in 0..3 {
+        let (raw, id) = build(fee_atoms)?;
+        let vsize = vsize_of(&raw)?;
+        if fee_atoms >= fee.atoms(vsize) {
+            return Ok((raw, id));
+        }
+        fee_atoms = fee.atoms(vsize + SIZE_MARGIN);
+    }
+    Err(anyhow!("could not settle this transaction's fee against its size"))
+}
+
+/// [`settle_fee`] starting from the fee of measuring the shape at no fee: for a
+/// transaction no shared size is kept for (an unbond, a claim).
 fn sized_to_fee(
     fee: &StakeFee,
     mut build: impl FnMut(u64) -> Result<(String, Txid)>,
 ) -> Result<(String, Txid)> {
-    let (mut raw, mut id) = build(0)?;
-    for _ in 0..3 {
-        let fee_atoms = fee.atoms(vsize_of(&raw)? + 1);
-        (raw, id) = build(fee_atoms)?;
-        if fee_atoms >= fee.atoms(vsize_of(&raw)?) {
-            return Ok((raw, id));
-        }
-    }
-    Err(anyhow!("could not settle this transaction's fee against its size"))
+    let (raw, _) = build(0)?;
+    let first = fee.atoms(vsize_of(&raw)? + SIZE_MARGIN);
+    settle_fee(fee, first, build)
 }
 
 /// The fee a raw transaction pays, in atoms of its explicit fee output.
@@ -207,21 +270,37 @@ pub fn fee_paid(raw_hex: &str) -> Result<u64> {
 }
 
 /// What a membership's transactions cost at a rate, in atoms of the Sequence
-/// token, measured from their real shapes signed for the block after a tip:
-/// the record's creation (no change), a move (the record, its statement, the
-/// fee) and a leave (the coins back to a `P2WPKH`, the fee).
+/// token, priced from the shared sizes: the record's creation from a key coin
+/// ([`CREATE_VB`]), a move ([`MOVE_VB`]) and a leave ([`LEAVE_VB`]), all at the
+/// rate in force, and a leave at the network's minimum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PoolCosts {
     pub create: u64,
     pub move_: u64,
     pub leave: u64,
+    /// A leave at the network's minimum ([`NETWORK_FLOOR_KVB`]): the least a
+    /// leave may pay.
+    pub floor_leave: u64,
 }
 
 impl PoolCosts {
+    /// The costs at `fee`, from the shared sizes.
+    pub fn at(fee: &StakeFee) -> PoolCosts {
+        let floor = StakeFee {
+            reference_kvb: NETWORK_FLOOR_KVB,
+            sequence_rate: fee.sequence_rate,
+        };
+        PoolCosts {
+            create: fee.atoms(CREATE_VB),
+            move_: fee.atoms(MOVE_VB),
+            leave: fee.atoms(LEAVE_VB),
+            floor_leave: floor.atoms(LEAVE_VB),
+        }
+    }
+
     /// The least a record may hold after a join or a move: the dust floor and
-    /// the fee of one move, so that it can always pay for its next step (the
-    /// node wallet's `MinDelegationRecordAmount`). A leave costs less than a
-    /// move, so a record holding this can always be left.
+    /// the fee of one move, so that it can always pay for its next step at the
+    /// rate it was made at (the node wallet's `MinDelegationRecordAmount`).
     pub fn least_record(&self) -> u64 {
         DUST_FLOOR + self.move_
     }
@@ -232,9 +311,16 @@ impl PoolCosts {
         (self.least_record() + RECORD_MOVES * self.move_).max(DELEGATION_RECORD_ATOMS)
     }
 
+    /// The fee a join's own payment leaves for the record's creation: the
+    /// shared size, which covers either length of its signature, so that the
+    /// record it makes holds exactly [`PoolCosts::join_record`].
+    pub fn join_create_fee(&self, _fee: &StakeFee) -> u64 {
+        self.create
+    }
+
     /// What a join pays the staking key: the record and the fee of creating it.
-    pub fn join_payment(&self) -> u64 {
-        self.join_record() + self.create
+    pub fn join_payment(&self, fee: &StakeFee) -> u64 {
+        self.join_record() + self.join_create_fee(fee)
     }
 
     /// The least a coin at the staking key must hold to make a record from it.
@@ -243,61 +329,60 @@ impl PoolCosts {
     }
 }
 
-/// [`PoolCosts`] at `fee` for the block after `tip`, measured by building each
-/// shape with keys and coins of no one's.
-pub fn pool_costs(chain: &StakeChain, tip: u32, fee: &StakeFee) -> Result<PoolCosts> {
+/// [`PoolCosts`] at `fee`.
+pub fn pool_costs(fee: &StakeFee) -> PoolCosts {
+    PoolCosts::at(fee)
+}
+
+/// The sizes of a membership's three transactions as built for the block after
+/// `tip` with keys and coins of no one's, in vbytes: (create, move, leave). The
+/// shared sizes must cover them (a unit test holds them to it).
+pub fn measured_sizes(chain: &StakeChain, tip: u32) -> Result<(u64, u64, u64)> {
     let key = |b: u8| SecretKey::from_slice(&[b; 32]).expect("a valid key");
     let (controller, pool_a, pool_b) = (key(1), public_bytes(&key(2)), public_bytes(&key(3)));
     let big = 1_000_000_000u64;
+    let f = 10_000u64;
     let txid = delegation_txid_from_hex(&"07".repeat(32)).map_err(|e| anyhow!("{e:?}"))?;
     let expiry_height = chain.statement_expiry(tip)?;
     let signing = chain.signing_after(tip)?;
-    let (create_raw, _) = sized_to_fee(fee, |f| {
-        build_delegation_create_tx(&DelegationCreatePlan {
-            coin_txid: txid,
-            coin_vout: 0,
-            coin_value: big,
+    let (create_raw, _) = build_delegation_create_tx(&DelegationCreatePlan {
+        coin_txid: txid,
+        coin_vout: 0,
+        coin_value: big,
+        asset: chain.asset(),
+        controller_secret: controller,
+        signer: pool_a.clone(),
+        record_value: big - f,
+        change_spk: Script::new(),
+        fee_atoms: f,
+        dust_floor: DUST_FLOOR,
+        locktime: tip,
+        genesis_hash: chain.genesis(),
+        expiry_height,
+    })
+    .map_err(|e| anyhow!("{e:?}"))?;
+    let spend = |rotate_to: Option<Vec<u8>>| {
+        build_delegation_spend_tx(&DelegationSpendPlan {
+            record_txid: txid,
+            record_vout: 0,
+            record_value: big,
             asset: chain.asset(),
+            current_signer: pool_a.clone(),
             controller_secret: controller,
-            signer: pool_a.clone(),
-            record_value: big - f,
-            change_spk: Script::new(),
+            rotate_to,
+            reclaim_spk: p2wpkh_script_pubkey(&pool_b),
             fee_atoms: f,
             dust_floor: DUST_FLOOR,
             locktime: tip,
+            signing,
             genesis_hash: chain.genesis(),
             expiry_height,
         })
         .map_err(|e| anyhow!("{e:?}"))
-    })?;
-    let spend = |rotate_to: Option<Vec<u8>>| {
-        sized_to_fee(fee, |f| {
-            build_delegation_spend_tx(&DelegationSpendPlan {
-                record_txid: txid,
-                record_vout: 0,
-                record_value: big,
-                asset: chain.asset(),
-                current_signer: pool_a.clone(),
-                controller_secret: controller,
-                rotate_to: rotate_to.clone(),
-                reclaim_spk: p2wpkh_script_pubkey(&pool_b),
-                fee_atoms: f,
-                dust_floor: DUST_FLOOR,
-                locktime: tip,
-                signing,
-                genesis_hash: chain.genesis(),
-                expiry_height,
-            })
-            .map_err(|e| anyhow!("{e:?}"))
-        })
     };
     let (move_raw, _) = spend(Some(pool_b.clone()))?;
     let (leave_raw, _) = spend(None)?;
-    Ok(PoolCosts {
-        create: fee_paid(&create_raw)?,
-        move_: fee_paid(&move_raw)?,
-        leave: fee_paid(&leave_raw)?,
-    })
+    Ok((vsize_of(&create_raw)?, vsize_of(&move_raw)?, vsize_of(&leave_raw)?))
 }
 
 /// The chain a staking operation is for.
@@ -428,9 +513,11 @@ pub struct KeyCoin {
 /// with the staking key's statement over it, valid for the
 /// [`StakeChain::statement_blocks`] blocks after `tip`. Returns `(raw_hex, txid)`.
 ///
-/// The fee is the transaction's size at `fee`. The record keeps the rest of the
-/// coin; a coin holding more than [`PoolCosts::join_record`] and a relayable
-/// amount besides sends the excess to `change_spk`. A coin that would leave the
+/// The whole coin goes into the record, less the fee: the transaction has no
+/// change. The fee starts at `first` atoms (the join's own payment leaves
+/// [`PoolCosts::join_create_fee`] for it; a coin left by an earlier join starts
+/// at the shared size's fee, [`PoolCosts::create`]) and covers the built
+/// transaction's own size at `fee` ([`settle_fee`]). A coin that would leave the
 /// record less than [`PoolCosts::least_record`] is refused before anything is
 /// signed with the staking key.
 pub fn build_delegation_create(
@@ -438,30 +525,23 @@ pub fn build_delegation_create(
     coin: &KeyCoin,
     controller_secret: &SecretKey,
     signer: &[u8],
-    change_spk: Script,
     tip: u32,
     fee: &StakeFee,
+    first: u64,
 ) -> Result<(String, Txid)> {
     let controller = public_bytes(controller_secret);
     check_signer(&controller, signer)?;
     let expiry_height = chain.statement_expiry(tip)?;
-    let costs = pool_costs(chain, tip, fee)?;
+    let costs = pool_costs(fee);
     if coin.value < costs.least_join_coin() {
         return Err(refusal(JOIN_COIN_SHORT));
     }
-    let target = costs.join_record();
-    // Change or not is decided once, from the measured cost of the shape without
-    // it, so that every build has the same shape and its fee is its own size.
-    let with_change = coin.value >= target + costs.create + 2 * DUST_FLOOR;
-    sized_to_fee(fee, |fee_atoms| {
-        let spare = coin
+    settle_fee(fee, first, |fee_atoms| {
+        let record_value = coin
             .value
             .checked_sub(fee_atoms)
+            .filter(|r| *r >= costs.least_record())
             .ok_or_else(|| refusal(JOIN_COIN_SHORT))?;
-        let record_value = if with_change { target } else { spare };
-        if record_value < costs.least_record() {
-            return Err(refusal(JOIN_COIN_SHORT));
-        }
         build_delegation_create_tx(&DelegationCreatePlan {
             coin_txid: coin.txid,
             coin_vout: coin.vout,
@@ -470,7 +550,7 @@ pub fn build_delegation_create(
             controller_secret: *controller_secret,
             signer: signer.to_vec(),
             record_value,
-            change_spk: change_spk.clone(),
+            change_spk: Script::new(),
             fee_atoms,
             dust_floor: DUST_FLOOR,
             locktime: tip,
@@ -514,18 +594,25 @@ pub fn join_with_signed(
     authorization: &Transaction,
     controller_secret: &SecretKey,
     signer: &[u8],
-    change_spk: Script,
     fee: &StakeFee,
 ) -> Result<String> {
     let coin = authorization_coin(chain, authorization, &public_bytes(controller_secret))?;
+    let costs = pool_costs(fee);
+    // The payment left the record's creation its fee: start there, so that the
+    // record holds what the join's confirmation said. A payment made at another
+    // rate starts within the shared size's bounds and settles as usual.
+    let first = coin
+        .value
+        .saturating_sub(costs.join_record())
+        .clamp(costs.create, costs.join_create_fee(fee));
     let (create_hex, create_id) = build_delegation_create(
         chain,
         &coin,
         controller_secret,
         signer,
-        change_spk,
         tip_height(esplora_url),
         fee,
+        first,
     )?;
     let auth_hex = lwk_wollet::elements::encode::serialize_hex(authorization);
     broadcast(esplora_url, &auth_hex)?;
@@ -538,46 +625,55 @@ pub fn join_with_signed(
     Ok(sent)
 }
 
+/// The coin a join finishes from, among `coins` (this wallet's [`join_coins`]):
+/// the largest holding at least [`PoolCosts::least_join_coin`] at the rate in
+/// force, or `None` when none does and the join pays afresh. The app reads the
+/// same rule ([`crate::api::join_plan`]), so what it says a join uses is what
+/// the join uses.
+pub fn join_coin_to_use(coins: &[KeyCoin], costs: &PoolCosts) -> Option<KeyCoin> {
+    coins
+        .iter()
+        .filter(|c| c.value >= costs.least_join_coin())
+        .max_by_key(|c| c.value)
+        .cloned()
+}
+
 /// Finish a join whose record never went out, or was never mined before its
-/// statement expired: create the record from a coin that join paid the staking
-/// key ([`join_coins`]) holding at least [`PoolCosts::least_join_coin`] at the
-/// rate in force, the largest such, with a statement signed now. Returns the
-/// record transaction's id, or `None` when there is no such coin and the join
-/// starts with a payment.
+/// statement expired: create the record from the coin [`join_coin_to_use`]
+/// picks among the coins that join paid the staking key ([`join_coins`]), the
+/// whole coin less the fee, with a statement signed now. Returns the record
+/// transaction's id, or `None` when there is no such coin and the join starts
+/// with a payment.
 ///
 /// `sent` names the transactions this wallet sent. Other coins at that key (a
 /// split pool's payouts, a block's reward, anyone's payment) are left alone:
 /// they are not what the user asked to spend, and a reward can still be
-/// waiting out its maturity.
+/// waiting out its maturity. A coin of this wallet's too small at today's fees
+/// is left where it is, still the wallet's and still counted.
 pub fn join_with_key_coin(
     chain: &StakeChain,
     esplora_url: &str,
     controller_secret: &SecretKey,
     signer: &[u8],
-    change_spk: Script,
     fee: &StakeFee,
     sent: &std::collections::HashSet<Txid>,
 ) -> Result<Option<String>> {
     let controller = public_bytes(controller_secret);
     check_signer(&controller, signer)?;
     let tip = tip_height(esplora_url);
-    let least = pool_costs(chain, tip, fee)?.least_join_coin();
-    let coin = match join_coins(chain, esplora_url, &controller, sent)?
-        .into_iter()
-        .filter(|c| c.value >= least)
-        .max_by_key(|c| c.value)
-    {
-        Some(c) => c,
-        None => return Ok(None),
+    let costs = pool_costs(fee);
+    let Some(coin) = join_coin_to_use(&join_coins(chain, esplora_url, &controller, sent)?, &costs)
+    else {
+        return Ok(None);
     };
     let (hex, _) = build_delegation_create(
         chain,
         &coin,
         controller_secret,
         signer,
-        change_spk,
         tip,
         fee,
+        costs.create,
     )?;
     Ok(Some(broadcast(esplora_url, &hex)?))
 }
@@ -895,23 +991,11 @@ pub fn build_delegation_spend(
     let signing = chain.signing_after(tip)?;
     let expiry_height = chain.statement_expiry(tip)?;
     let record_txid = delegation_txid_from_hex(&rec.txid).map_err(|e| anyhow!("{e:?}"))?;
-    // Checked before the staking key signs anything: a move must leave a record
-    // that can pay for its own next step; a leave must leave a relayable amount.
-    let costs = pool_costs(chain, tip, fee)?;
-    let moving = rotate_to.is_some();
-    if moving && rec.value < costs.move_ + costs.least_record() {
-        return Err(refusal(MOVE_UNAFFORDABLE));
-    }
-    if !moving && rec.value < costs.leave + DUST_FLOOR {
-        return Err(refusal(LEAVE_UNAFFORDABLE));
-    }
-    sized_to_fee(fee, |fee_atoms| {
-        if moving && rec.value.saturating_sub(fee_atoms) < costs.least_record() {
-            return Err(refusal(MOVE_UNAFFORDABLE));
-        }
-        if !moving && rec.value.saturating_sub(fee_atoms) < DUST_FLOOR {
-            return Err(refusal(LEAVE_UNAFFORDABLE));
-        }
+    // Checked before the staking key signs anything, against the shared sizes:
+    // a move must leave a record that can pay for its own next step; a leave
+    // must leave the dust floor and pay at least the network's minimum.
+    let costs = pool_costs(fee);
+    let plan = |fee_atoms: u64| {
         build_delegation_spend_tx(&DelegationSpendPlan {
             record_txid,
             record_vout: rec.vout,
@@ -929,7 +1013,55 @@ pub fn build_delegation_spend(
             expiry_height,
         })
         .map_err(|e| anyhow!("{e:?}"))
-    })
+    };
+    if rotate_to.is_some() {
+        if rec.value < costs.move_ + costs.least_record() {
+            return Err(refusal(MOVE_UNAFFORDABLE));
+        }
+        return settle_fee(fee, costs.move_, |fee_atoms| {
+            if rec.value.saturating_sub(fee_atoms) < costs.least_record() {
+                return Err(refusal(MOVE_UNAFFORDABLE));
+            }
+            plan(fee_atoms)
+        });
+    }
+    leave_settled(rec.value, fee, &costs, plan)
+}
+
+/// A leave's fee: the wallet's rate on the leave's own size when the record
+/// holds that and what must come back besides ([`least_back`]); otherwise all
+/// it holds above that, as long as that pays the network's minimum on the
+/// leave's own size.
+/// Refused before anything is built below the minimum at the shared size, and
+/// after building when the built leave is larger than that.
+fn leave_settled(
+    record: u64,
+    fee: &StakeFee,
+    costs: &PoolCosts,
+    mut build: impl FnMut(u64) -> Result<(String, Txid)>,
+) -> Result<(String, Txid)> {
+    let floor = StakeFee {
+        reference_kvb: NETWORK_FLOOR_KVB,
+        sequence_rate: fee.sequence_rate,
+    };
+    // The most the fee may take: what comes back must still be relayable.
+    let cap = record.saturating_sub(least_back(fee.sequence_rate));
+    if cap < costs.floor_leave {
+        return Err(refusal(LEAVE_UNAFFORDABLE));
+    }
+    let mut fee_atoms = costs.leave.min(cap);
+    for _ in 0..3 {
+        let (raw, id) = build(fee_atoms)?;
+        let vsize = vsize_of(&raw)?;
+        if fee_atoms < floor.atoms(vsize) {
+            return Err(refusal(LEAVE_UNAFFORDABLE));
+        }
+        if fee_atoms >= fee.atoms(vsize).min(cap) {
+            return Ok((raw, id));
+        }
+        fee_atoms = fee.atoms(vsize + SIZE_MARGIN).min(cap);
+    }
+    Err(anyhow!("could not settle this transaction's fee against its size"))
 }
 
 // --- Stakes -------------------------------------------------------------------
@@ -1576,13 +1708,13 @@ mod tests {
         for rate in SEQUENCE_RATES {
             for reference in [RELAY_FLOOR_KVB, WALLET_REFERENCE_RATE_KVB] {
                 let fee = StakeFee::new(reference, rate).unwrap();
-                let costs = pool_costs(&chain, tip, &fee).unwrap();
+                let costs = pool_costs(&fee);
                 let coin = KeyCoin {
                     txid: Txid::from_slice(&[3u8; 32]).unwrap(),
                     vout: 1,
-                    value: costs.join_payment(),
+                    value: costs.join_payment(&fee),
                 };
-                let join = build_delegation_create(&chain, &coin, &sk, &pool, Script::new(), tip, &fee);
+                let join = build_delegation_create(&chain, &coin, &sk, &pool, tip, &fee, costs.join_create_fee(&fee));
                 let mv = build_delegation_spend(
                     &chain,
                     &record(costs.join_record(), &pool),
@@ -1603,10 +1735,10 @@ mod tests {
                         "{what}: {paid} atoms for {vsize} vB at rate {rate} is below the floor"
                     );
                     assert!(paid >= fee.atoms(vsize), "{what}: {paid} below its own rate");
-                    // The fee is sized on the first build plus a vbyte, and the
-                    // final signature can be a byte shorter than that build's.
+                    // The fee starts at the shared size (a join's at one vbyte
+                    // more) and is raised to the measured size plus a vbyte.
                     assert!(
-                        paid <= fee.atoms(vsize + 2),
+                        paid <= fee.atoms(vsize.max(CREATE_VB) + 2),
                         "{what}: {paid} pays for more than two vbytes beyond its size"
                     );
                     assert_statement(&raw, &chain, &me, tip + RECORD_STATEMENT_EXPIRY_BLOCKS);
@@ -1626,14 +1758,16 @@ mod tests {
         let pool = public_bytes(&SecretKey::from_slice(&[8u8; 32]).unwrap());
         for rate in [17_469_477, 100_000_000, 100_000_000_000] {
             let fee = StakeFee::at_node_rate(rate).unwrap();
-            let costs = pool_costs(&chain, 9, &fee).unwrap();
+            let costs = pool_costs(&fee);
+            // The join's own payment: the record is exactly what its
+            // confirmation said, whichever byte the signature ends on.
             let coin = KeyCoin {
                 txid: Txid::from_slice(&[3u8; 32]).unwrap(),
                 vout: 1,
-                value: costs.join_payment(),
+                value: costs.join_payment(&fee),
             };
-            let (raw, _) =
-                build_delegation_create(&chain, &coin, &sk, &pool, Script::new(), 9, &fee).unwrap();
+            let (raw, _) = build_delegation_create(&chain, &coin, &sk, &pool, 9, &fee, costs.join_create_fee(&fee))
+                .unwrap();
             let tx: Transaction = lwk_wollet::elements::encode::deserialize(
                 &Vec::<u8>::from_hex(&raw).unwrap(),
             )
@@ -1641,8 +1775,92 @@ mod tests {
             assert_eq!(tx.output.len(), 3, "record, statement, fee: no change");
             let record = tx.output[0].value.explicit().unwrap();
             assert_eq!(record + fee_of(&raw), coin.value, "rate {rate}");
-            assert!(record >= costs.least_record() + RECORD_MOVES * costs.move_ - costs.move_, "rate {rate}");
-            assert!(record >= DELEGATION_RECORD_ATOMS - costs.move_, "rate {rate}");
+            assert_eq!(record, costs.join_record(), "rate {rate}");
+        }
+    }
+
+    /// A coin an earlier join left at the staking key, whatever it holds above
+    /// the least a join needs, goes wholly into the record: never a change
+    /// output, so never change below what the network relays (RV155 R2). Every
+    /// excess in the band that used to leave sub-dust change is built.
+    #[test]
+    fn a_waiting_coin_goes_wholly_into_the_record() {
+        let chain = StakeChain::testnet();
+        let sk = SecretKey::from_slice(&[7u8; 32]).unwrap();
+        let pool = public_bytes(&SecretKey::from_slice(&[8u8; 32]).unwrap());
+        for rate in [13_000_000, 10_000_000, 17_469_477] {
+            let fee = StakeFee::at_node_rate(rate).unwrap();
+            let costs = pool_costs(&fee);
+            let base = costs.join_record() + costs.create;
+            for extra in [0, 1, 999, 2_000, 2_500, 3_000, 50_000] {
+                let coin = KeyCoin {
+                    txid: Txid::from_slice(&[3u8; 32]).unwrap(),
+                    vout: 1,
+                    value: base + extra,
+                };
+                let (raw, _) = build_delegation_create(&chain, &coin, &sk, &pool, 9, &fee, costs.create)
+                    .unwrap_or_else(|e| panic!("rate {rate}, {extra} over: {e}"));
+                let tx: Transaction = lwk_wollet::elements::encode::deserialize(
+                    &Vec::<u8>::from_hex(&raw).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(tx.output.len(), 3, "rate {rate}, {extra} over: no change");
+                assert_eq!(value_out(&raw) + fee_of(&raw), coin.value);
+                assert!(fee_of(&raw) >= fee.atoms(vsize_of(&raw).unwrap()));
+            }
+        }
+    }
+
+    /// The coin a join finishes from: the largest that makes a membership at
+    /// today's fees; a coin too small is never used, so the join pays afresh.
+    #[test]
+    fn a_join_uses_the_largest_coin_that_makes_a_membership() {
+        let costs = pool_costs(&StakeFee::new(2_000, 100_000_000).unwrap());
+        let c = |n: u8, value: u64| KeyCoin { txid: Txid::from_slice(&[n; 32]).unwrap(), vout: 0, value };
+        let least = costs.least_join_coin();
+        assert_eq!(join_coin_to_use(&[c(1, least - 1)], &costs), None);
+        assert_eq!(join_coin_to_use(&[c(1, least)], &costs), Some(c(1, least)));
+        assert_eq!(
+            join_coin_to_use(&[c(1, least - 1), c(2, 5_000), c(3, 100_740)], &costs),
+            Some(c(3, 100_740))
+        );
+        assert_eq!(join_coin_to_use(&[], &costs), None);
+    }
+
+    /// The thresholds, priced from the sizes the web wallet carries (create 370,
+    /// move 413, leave 235 vB): at 2,000 per 1000 vB and tSEQ at par, the web
+    /// wallet's own pinned numbers; at the testnet's rate, today's.
+    #[test]
+    fn thresholds_come_from_the_shared_sizes() {
+        assert_eq!((CREATE_VB, MOVE_VB, LEAVE_VB), (370, 413, 235));
+        let par = pool_costs(&StakeFee::new(2_000, 100_000_000).unwrap());
+        assert_eq!(par.move_, 826, "a move");
+        assert_eq!(par.least_record(), 1_826, "the least a membership keeps");
+        assert_eq!(par.join_record(), 100_000, "what a join puts in");
+        assert_eq!(par.least_join_coin(), 2_566, "the least coin a join finishes from");
+        assert_eq!(par.floor_leave, 24, "a leave at the network's minimum");
+        let fee = StakeFee::at_node_rate(17_469_477).unwrap();
+        let today = pool_costs(&fee);
+        assert_eq!(
+            (today.create, today.move_, today.leave, today.floor_leave),
+            (4_236, 4_729, 2_691, 138)
+        );
+        assert_eq!(
+            (today.least_record(), today.join_record(), today.least_join_coin(), today.join_payment(&fee)),
+            (5_729, 100_000, 9_965, 104_236)
+        );
+    }
+
+    /// The shared sizes cover the shapes this wallet builds at the testnet's
+    /// heights, to within the two vbytes a signature's length moves them by.
+    #[test]
+    fn the_shared_sizes_are_the_measured_ones() {
+        let chain = StakeChain::testnet();
+        for tip in [200_000, 1_000_000] {
+            let (create, mv, leave) = measured_sizes(&chain, tip).unwrap();
+            for (what, got, shared) in [("create", create, CREATE_VB), ("move", mv, MOVE_VB), ("leave", leave, LEAVE_VB)] {
+                assert!(got <= shared && got + 2 >= shared, "{what}: measured {got}, shared {shared}");
+            }
         }
     }
 
@@ -1670,17 +1888,17 @@ mod tests {
         let tip = 200_000;
         for rate in D1_RATES {
             let fee = StakeFee::at_node_rate(rate).unwrap();
-            let costs = pool_costs(&chain, tip, &fee).unwrap();
+            let costs = pool_costs(&fee);
             assert!(costs.leave < costs.move_, "a leave costs less than a move");
             assert!(costs.join_record() >= DUST_FLOOR + 11 * costs.move_);
             assert!(costs.join_record() >= DELEGATION_RECORD_ATOMS);
             let coin = KeyCoin {
                 txid: Txid::from_slice(&[3u8; 32]).unwrap(),
                 vout: 1,
-                value: costs.join_payment(),
+                value: costs.join_payment(&fee),
             };
-            let (raw, _) =
-                build_delegation_create(&chain, &coin, &sk, &pools[0], Script::new(), tip, &fee).unwrap();
+            let (raw, _) = build_delegation_create(&chain, &coin, &sk, &pools[0], tip, &fee, costs.join_create_fee(&fee))
+                .unwrap();
             let mut value = value_out(&raw);
             assert!(value >= costs.least_record(), "rate {rate}: joined with {value}");
             let mut moves = 0;
@@ -1700,10 +1918,9 @@ mod tests {
                 }
                 assert!(moves < 10_000);
             }
-            // Ten moves beyond the one kept in hand, as the node wallet sizes it;
-            // the real signatures can run a vbyte over the measured shape, so
-            // the tenth can fall just short.
-            assert!(moves >= RECORD_MOVES as usize - 1, "rate {rate}: only {moves} moves");
+            // Ten moves beyond the one kept in hand, as the node wallet sizes it:
+            // each pays the shared size, which covers the measured one.
+            assert!(moves >= RECORD_MOVES as usize, "rate {rate}: only {moves} moves");
             let at = &pools[moves % 2];
             let (raw, _) = build_delegation_spend(
                 &chain,
@@ -1720,27 +1937,72 @@ mod tests {
         }
     }
 
-    /// The first build is sized from the transaction's own shape: a leave the
-    /// chain would take (its fee and a relayable remainder) is built, where a
-    /// first build at a 400 vB fee refused it.
+    /// A leave pays the wallet's rate when the membership holds it; otherwise
+    /// all it holds above the dust floor that comes back, down to the network's
+    /// minimum on its own size; only below that is it refused, in plain words,
+    /// before anything is sent (KR218 F1, RV155 R6). A move from such a record
+    /// is refused.
     #[test]
-    fn a_small_record_can_still_be_left() {
+    fn a_leave_pays_down_to_the_network_minimum() {
         let chain = StakeChain::testnet();
         let sk = SecretKey::from_slice(&[7u8; 32]).unwrap();
         let pool = public_bytes(&SecretKey::from_slice(&[8u8; 32]).unwrap());
+        let other = public_bytes(&SecretKey::from_slice(&[9u8; 32]).unwrap());
+        let leave = |value: u64, fee: &StakeFee| {
+            build_delegation_spend(&chain, &record(value, &pool), &sk, None, p2wpkh_script_pubkey(&pool), 200_000, fee)
+        };
         for rate in D1_RATES {
             let fee = StakeFee::at_node_rate(rate).unwrap();
-            let costs = pool_costs(&chain, 200_000, &fee).unwrap();
-            let value = costs.leave + DUST_FLOOR + fee.atoms(2);
-            assert!(value < fee.atoms(400) + DUST_FLOOR, "a 400 vB first build would refuse it");
-            build_delegation_spend(&chain, &record(value, &pool), &sk, None, p2wpkh_script_pubkey(&pool), 200_000, &fee)
-                .unwrap_or_else(|e| panic!("rate {rate}: {e}"));
-            let other = public_bytes(&SecretKey::from_slice(&[9u8; 32]).unwrap());
-            let e = build_delegation_spend(&chain, &record(value, &pool), &sk, Some(other), Script::new(), 200_000, &fee)
+            let floor = StakeFee::new(NETWORK_FLOOR_KVB, rate).unwrap();
+            let costs = pool_costs(&fee);
+            // Enough for the wallet's rate: it pays that, on its own size.
+            let (raw, _) = leave(DUST_FLOOR + costs.leave + fee.atoms(3), &fee).unwrap();
+            let v = vsize_of(&raw).unwrap();
+            assert!(fee_of(&raw) >= fee.atoms(v) && fee_of(&raw) <= fee.atoms(v + 2), "rate {rate}: the wallet's rate");
+            // Less than the wallet's rate: all above the dust floor, at least the minimum.
+            for value in [DUST_FLOOR + costs.leave - 1, DUST_FLOOR + (costs.leave + costs.floor_leave) / 2, DUST_FLOOR + costs.floor_leave + floor.atoms(1)] {
+                let (raw, _) = leave(value, &fee).unwrap_or_else(|e| panic!("rate {rate}, {value}: {e}"));
+                let v = vsize_of(&raw).unwrap();
+                assert_eq!(value_out(&raw), DUST_FLOOR, "rate {rate}, {value}: all above the floor is the fee");
+                assert!(fee_of(&raw) >= floor.atoms(v), "rate {rate}: at least the network's minimum");
+                assert!(clears_floor(fee_of(&raw), rate, v), "rate {rate}: the node takes it");
+            }
+            // Below the minimum: refused, nothing built.
+            let e = leave(DUST_FLOOR + costs.floor_leave - 1, &fee).unwrap_err().to_string();
+            assert_eq!(e, format!("{REFUSAL_MARK}{LEAVE_UNAFFORDABLE}"), "rate {rate}");
+            assert_eq!(least_back(rate), DUST_FLOOR, "rate {rate}: 1,000 atoms are not dust");
+            // A rate rise of KR218's size (halving the token's rate) on a
+            // record that could no longer pay the wallet's rate: still left.
+            let low = StakeFee::at_node_rate(rate / 2).unwrap();
+            let value = DUST_FLOOR + pool_costs(&low).leave - 1;
+            leave(value, &low).unwrap_or_else(|e| panic!("rate {}: {e}", rate / 2));
+            let e = build_delegation_spend(&chain, &record(value, &pool), &sk, Some(other.clone()), Script::new(), 200_000, &fee)
                 .unwrap_err()
                 .to_string();
             assert_eq!(e, format!("{REFUSAL_MARK}{MOVE_UNAFFORDABLE}"), "a move from it is refused");
         }
+    }
+
+    /// Far below today's rate, 1,000 atoms are dust to the node: what a leave
+    /// sends back is then the node's own dust threshold for that coin, so the
+    /// leave it builds is one the node relays.
+    #[test]
+    fn what_comes_back_is_never_dust() {
+        assert_eq!(least_back(17_469_477), DUST_FLOOR);
+        assert_eq!(least_back(1_400_000), DUST_FLOOR);
+        assert_eq!(least_back(100_000), 14_000, "14 reference atoms at 0.001");
+        let chain = StakeChain::testnet();
+        let sk = SecretKey::from_slice(&[7u8; 32]).unwrap();
+        let pool = public_bytes(&SecretKey::from_slice(&[8u8; 32]).unwrap());
+        let fee = StakeFee::at_node_rate(100_000).unwrap();
+        let (raw, _) = build_delegation_spend(&chain, &record(100_000, &pool), &sk, None, p2wpkh_script_pubkey(&pool), 200_000, &fee)
+            .unwrap();
+        assert_eq!(value_out(&raw), 14_000);
+        assert!(clears_floor(fee_of(&raw), 100_000, vsize_of(&raw).unwrap()));
+        let e = build_delegation_spend(&chain, &record(37_000, &pool), &sk, None, p2wpkh_script_pubkey(&pool), 200_000, &fee)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(e, format!("{REFUSAL_MARK}{LEAVE_UNAFFORDABLE}"), "23,000 above the dust: under the 24,000 minimum");
     }
 
     /// A coin too small to leave a record able to pay for a move is refused
@@ -1752,13 +2014,13 @@ mod tests {
         let pool = public_bytes(&SecretKey::from_slice(&[8u8; 32]).unwrap());
         for rate in D1_RATES {
             let fee = StakeFee::at_node_rate(rate).unwrap();
-            let costs = pool_costs(&chain, 200_000, &fee).unwrap();
+            let costs = pool_costs(&fee);
             let coin = KeyCoin {
                 txid: Txid::from_slice(&[3u8; 32]).unwrap(),
                 vout: 1,
                 value: costs.least_join_coin() - 1,
             };
-            let e = build_delegation_create(&chain, &coin, &sk, &pool, Script::new(), 200_000, &fee)
+            let e = build_delegation_create(&chain, &coin, &sk, &pool, 200_000, &fee, costs.create)
                 .unwrap_err()
                 .to_string();
             assert_eq!(e, format!("{REFUSAL_MARK}{JOIN_COIN_SHORT}"));
@@ -1811,7 +2073,7 @@ mod tests {
             value: 1_000_000,
         };
         let fee = StakeFee::at_node_rate(100_000_000).unwrap();
-        let e = build_delegation_create(&StakeChain::testnet(), &coin, &sk, &me, Script::new(), 5, &fee)
+        let e = build_delegation_create(&StakeChain::testnet(), &coin, &sk, &me, 5, &fee, 738)
             .unwrap_err()
             .to_string();
         assert!(e.contains("this wallet's own key"), "{e}");
@@ -1830,7 +2092,7 @@ mod tests {
         // join, leaving less than the dust floor for the record.
         let fee = StakeFee::at_node_rate(100_000_000).unwrap();
         let e =
-            build_delegation_create(&StakeChain::testnet(), &coin, &sk, &pool, Script::new(), 5, &fee)
+            build_delegation_create(&StakeChain::testnet(), &coin, &sk, &pool, 5, &fee, 738)
                 .unwrap_err()
                 .to_string();
         assert_eq!(e, format!("{REFUSAL_MARK}{JOIN_COIN_SHORT}"));

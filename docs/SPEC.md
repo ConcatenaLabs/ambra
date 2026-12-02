@@ -202,18 +202,27 @@ Generated bindings live in `app/lib/src/rust/`; the Rust source of truth is
 - Staking pools (chain-independent logic in `ambra_core/src/staking.rs`):
   `join_cost` (what a join pays its staking key m/2/0 at the rate in force: a record
   of the dust floor plus eleven move fees, or 0.001 tSEQ if that is more, and the fee
-  of creating it), `build_delegate_tx` (that payment) then `broadcast_delegation`
-  (creates the record from that coin and broadcasts both), `delegate_with_key_coin`
-  (finishes a join whose record never went out, or was not mined before its statement
-  expired, from a coin at the staking key that a transaction this wallet sent paid and
-  that still covers a record), `waiting_join_atoms` (such coins, counted in what is
-  staked; never a coinbase, a payout or another wallet's coin), `find_delegation` (an
-  explorer answer it could not read is an error, never "no delegation"),
-  `build_delegation_spend` (move or leave, signed the way the next block's height
-  requires; refuses when the chain tip cannot be read, and refuses, before signing, a
-  move that would leave the record less than the dust floor and one move's fee, or a
-  leave it cannot pay). Every cost is measured from the transaction's real shape
-  (`staking::pool_costs`); a refusal the person can act on carries the mark
+  of creating it), `pool_thresholds` (every threshold at a rate, reading nothing),
+  `join_plan` (what a join would do now: every coin earlier joins of this wallet left at
+  the staking key, the one it finishes from, or else its payment; read from a fresh scan
+  of the wallet), `build_delegate_tx` (that payment) then `broadcast_delegation`
+  (creates the record from that coin and broadcasts both; whatever happens, the next
+  scan reads the wallet afresh), `delegate_with_key_coin` (finishes a join whose record
+  never went out, or was not mined before its statement expired, from the largest coin
+  at the staking key that a transaction this wallet sent paid and that makes a record at
+  today's fees, putting the whole coin into the record less its fee, with no change),
+  `waiting_join_coins` / `waiting_join_atoms` (every such coin, counted in what is
+  staked whether or not a join uses it; never a coinbase, a payout or another wallet's
+  coin), `find_delegation` (an explorer answer it could not read is an error, never "no
+  delegation"), `build_delegation_spend` (move or leave, signed the way the next block's
+  height requires; refuses when the chain tip cannot be read, and refuses, before
+  signing, a move that would leave the record less than the dust floor and one move's
+  fee; a leave pays the wallet's rate when the record holds it, else all above the dust
+  floor down to the network's minimum, 100 reference atoms per 1000 vbytes, and is
+  refused only below that), `stake_tx_fee` (what a built staking transaction pays).
+  Every threshold is priced from the sizes both Sequentia wallets share
+  (`staking::CREATE_VB` 370, `MOVE_VB` 413, `LEAVE_VB` 235); each fee starts there and
+  is then set from the built transaction's own size. A refusal the person can act on carries the mark
   `[refusal] ` and plain words, and the app shows it as written. Every transaction that creates a record (a join, a move) carries the
   staking key's statement over it: an `OP_RETURN` signed (BIP340) over the chain's
   genesis, the record's script, the transaction's first input and an expiry 144 blocks

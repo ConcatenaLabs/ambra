@@ -22,7 +22,8 @@ core.StakeEntry stake(String id, String state, {int? maturesAtTime, int? matures
       maturesAtHeight: maturesAtHeight,
     );
 
-PoolChoice pool(String id, int weight, double? reliability, {bool eligible = true, bool declared = true}) =>
+PoolChoice pool(String id, int weight, double? reliability,
+        {bool eligible = true, bool declared = true, String? mode = 'split'}) =>
     PoolChoice(
         signer: id * 33,
         weight: BigInt.from(weight),
@@ -30,7 +31,8 @@ PoolChoice pool(String id, int weight, double? reliability, {bool eligible = tru
         eligible: eligible,
         declared: declared,
         payout: 'pays every delegator its share (split), commission 5%',
-        delegators: 3);
+        delegators: 3,
+        policyInForce: mode == null ? null : {'activation': 90000, 'mode': mode, 'commission_bp': 500});
 
 core.DelegationRecord record(String signer) =>
     core.DelegationRecord(txid: 'ee' * 32, vout: 0, value: BigInt.from(100000), signer: signer, confirmed: true);
@@ -39,9 +41,16 @@ core.DelegationRecord record(String signer) =>
 Map<String, dynamic> board(List<PoolChoice> pools) => {
       'pools': [
         for (final p in pools)
-          {'signer': p.signer, 'weight': '${p.weight}', 'reliability': p.reliability, 'eligible': p.eligible, 'declared': p.declared},
+          {
+            'signer': p.signer,
+            'weight': '${p.weight}',
+            'reliability': p.reliability,
+            'eligible': p.eligible,
+            'declared': p.declared,
+            'policy_in_force': ?p.policyInForce,
+          },
       ],
-      'network_weight': '1000',
+      'network_weight': '100000',
       'block_seconds': 60,
     };
 
@@ -198,7 +207,7 @@ void main() {
       expect(await h.flow().run(), IdleOutcome.notDone);
       expect(h.store.read(), isEmpty);
       final l = Harness(stakes: [bonded], answer: (i, o) => IdleChoice.takeBack(bonded));
-      expect(await l.flow().run(), IdleOutcome.notDone);
+      expect(await l.flow().run(), IdleOutcome.stale, reason: 'still locked by the fresh reading');
       expect(l.tookBack, isEmpty);
     });
 
@@ -212,7 +221,7 @@ void main() {
   });
 
   test('the pools offered: policy in force, producing, those at 0.9 first, the smallest first, at most three', () {
-    final offered = offeredPools([
+    final offered = offeredPools(networkWeight: BigInt.from(100000), [
       pool('aa', 900, 0.95),
       pool('bb', 100, 0.92),
       pool('cc', 50, 0.7),
@@ -223,7 +232,8 @@ void main() {
       pool('11', 20, 0.5),
     ]);
     expect(offered.map((p) => p.signer.substring(0, 2)), ['bb', '00', 'aa']);
-    expect(offeredPools([pool('cc', 50, 0.7), pool('11', 20, 0.5)]).map((p) => p.signer.substring(0, 2)), ['11', 'cc'],
+    expect(offeredPools([pool('cc', 50, 0.7), pool('11', 20, 0.5), pool('99', 1000, 0.95)]).map((p) => p.signer.substring(0, 2)),
+        ['11', 'cc'],
         reason: 'only the lower tier, still the smallest first');
   });
 
@@ -257,9 +267,9 @@ void main() {
 
     test('never as a connection fault', () {
       expect(friendlyError(PoolRefusal(noPoolFeeMessage)), noPoolFeeMessage);
-      const core1 = 'AnyhowException([refusal] This pool membership no longer holds enough to pay for a move at '
-          "today's network fees. Leave this pool, which returns what the membership holds to your wallet, then join the other one.)";
-      expect(friendlyError(core1), startsWith('This pool membership no longer holds enough'));
+      const core1 = 'AnyhowException([refusal] Moving now would leave too little with this pool to pay for a move '
+          'after it. Leave this pool, then join the other one.)';
+      expect(friendlyError(core1), startsWith('Moving now would leave too little'));
       expect(friendlyError(core1), endsWith('then join the other one.'));
       expect(friendlyError('below the 1000 the network will relay'), isNot(contains("Couldn't reach")));
       expect(friendlyError('error sending request: dns error'), contains("Couldn't reach the network"));
@@ -312,13 +322,13 @@ void main() {
       for (final p in offered) {
         expect(find.byKey(ValueKey('idlePool-${p.signer.substring(0, 8)}')), findsOneWidget);
       }
-      expect(find.textContaining('of all stake'), findsNWidgets(3));
+      expect(find.textContaining('% of all stake'), findsNWidgets(3));
       expect(find.textContaining('Pays each member its share'), findsNWidgets(3));
       final pick = find.byKey(ValueKey('idlePool-${offered[1].signer.substring(0, 8)}'));
       await tester.ensureVisible(pick);
       await tester.tap(pick);
       await tester.pumpAndSettle();
-      expect(find.text(StakeWords.join), findsOneWidget, reason: 'the join button names the step once a pool is picked');
+      expect(find.byKey(const ValueKey('idleJoinPick')), findsNothing, reason: 'the hint goes once a pool is picked');
       await tester.ensureVisible(find.byKey(const ValueKey('idleJoin')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('idleJoin')));
@@ -327,25 +337,24 @@ void main() {
     expect(a?.pool, offered[1].signer);
   });
 
-  testWidgets('a locked stake: its date and when its coins are free; no take-back offered', (tester) async {
+  testWidgets('a locked stake: its date, and a reminder for when it unlocks, never a signature', (tester) async {
     final locked = stake('11', 'bonded', maturesAtTime: 1798761600); // 1 Jan 2027
     final a = await ask(tester, [locked], const [], () async {
       expect(find.text(StakeWords.idleNoPool), findsOneWidget);
-      expect(find.byKey(const ValueKey('idleJoin')), findsNothing);
-      expect(find.byKey(const ValueKey('idleTakeBack')), findsNothing);
-      expect(find.textContaining('can be taken back from about'), findsOneWidget);
-      expect(find.textContaining('free about two weeks after that'), findsOneWidget);
-      await tester.ensureVisible(find.byKey(const ValueKey('idleNotNow')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('idleNotNow')));
+      expect(tester.widget<TextButton>(find.byKey(const ValueKey('idleJoin'))).onPressed, isNull, reason: 'no pool to join');
+      expect(find.text(StakeWords.idleTakeBackLater(formatDay(DateTime.fromMillisecondsSinceEpoch(1798761600 * 1000)))),
+          findsOneWidget);
+      expect(find.text(StakeWords.idleTakeBackLaterButton), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('idleTakeBack')));
     });
-    expect(a?.answer, IdleAnswer.notNow);
+    expect(a?.answer, IdleAnswer.takeBackLater);
+    expect(a?.stake, locked);
   });
 
   testWidgets('taking back names one stake and its amount', (tester) async {
     final a = await ask(tester, [ready, ready2], [pool('bb', 100, 0.95)], () async {
-      expect(find.text(StakeWords.idleTakeBack('40,000')), findsOneWidget);
-      expect(find.textContaining(StakeWords.idleTakeBackOne), findsOneWidget);
+      expect(find.text(StakeWords.idleTakeBack), findsOneWidget);
+      expect(find.text(StakeWords.idleTakeBackWhich('40,000')), findsOneWidget);
       await tester.ensureVisible(find.byKey(const ValueKey('idleTakeBack')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('idleTakeBack')));

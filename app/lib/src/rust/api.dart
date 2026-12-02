@@ -6,8 +6,8 @@
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_fee_and_finish`, `base64_encode`, `btc_params`, `clear_scan_marks`, `controller_and_signer`, `covenant_display_ids`, `ct_str`, `ct_u64`, `derive_maker_payout`, `derive_maker_secret`, `enclave_prevout_to_txout`, `enclave_prevouts_to_txouts`, `enclave_sighash_inner`, `err`, `esplora_client`, `fetch_utxo`, `find_own_stakes`, `fresh_unblinded_spk`, `hexbytes`, `hexstr_bytes`, `last_scan`, `maker_identity_priv`, `mark_scanned`, `openamp_keypair`, `order_from_terms`, `own_stake`, `parse_openamp_tx`, `policy_native_rate`, `priv32`, `recoverable_signature`, `rerr`, `rev_hex`, `scan_into`, `scanned_recently`, `select_taker_inputs`, `seq_addr_params`, `sequence_fee`, `tohex`, `with_synced_wollet`, `wollet_cache`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `fmt`, `fmt`, `from`
+// These functions are ignored because they are not marked as `pub`: `apply_fee_and_finish`, `base64_encode`, `btc_params`, `clear_scan_marks`, `controller_and_signer`, `covenant_display_ids`, `ct_str`, `ct_u64`, `derive_maker_payout`, `derive_maker_secret`, `enclave_prevout_to_txout`, `enclave_prevouts_to_txouts`, `enclave_sighash_inner`, `err`, `esplora_client`, `fetch_utxo`, `find_own_stakes`, `forget_scan`, `fresh_unblinded_spk`, `hexbytes`, `hexstr_bytes`, `last_scan`, `maker_identity_priv`, `mark_scanned`, `openamp_keypair`, `order_from_terms`, `own_stake`, `parse_openamp_tx`, `policy_native_rate`, `priv32`, `recoverable_signature`, `rerr`, `rev_hex`, `scan_into`, `scanned_recently`, `select_taker_inputs`, `sent_by_wallet_now`, `seq_addr_params`, `sequence_fee`, `thresholds_at`, `tohex`, `waiting_coin`, `with_synced_wollet`, `wollet_cache`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
 
 /// The active Sequentia network's identifier, e.g. `"sequentia-testnet"`.
 String networkName() => RustLib.instance.api.crateApiNetworkName();
@@ -816,9 +816,15 @@ Future<String> buildStakeTx({
 /// What a join pays the staking key at the rate in force: a record that can pay
 /// for eleven moves (never less than 0.001 tSEQ) and the fee of creating it
 /// ([`crate::staking::PoolCosts::join_payment`]). `fee` as for
-/// [`broadcast_delegation`].
+/// [`broadcast_delegation`]. `esplora_url` is not read: the costs come from the
+/// sizes both Sequentia wallets share.
 Future<BigInt> joinCost({required String esploraUrl, required FeeAsset fee}) =>
     RustLib.instance.api.crateApiJoinCost(esploraUrl: esploraUrl, fee: fee);
+
+/// [`PoolThresholds`] at `fee` (the node's rate for the Sequence token). Reads
+/// nothing from the network.
+Future<PoolThresholds> poolThresholds({required FeeAsset fee}) =>
+    RustLib.instance.api.crateApiPoolThresholds(fee: fee);
 
 /// Join a pool, step one: an unsigned PSET in which this wallet pays its
 /// staking key (m/2/0) the record's value and the fee of the transaction that
@@ -887,11 +893,40 @@ Future<String?> delegateWithKeyCoin({
   fee: fee,
 );
 
-/// The Sequence token a join paid the staking key that no record has spent
-/// (none, unless a join was interrupted), in atoms: coins at that key paid by a
-/// transaction this wallet sent, never a pool's payout or a block's reward. It
-/// is the holder's: the wallet counts it, and the next join finishes from it
-/// with [`delegate_with_key_coin`]. The wallet's own scan never sees that key.
+/// [`JoinPlan`] at `fee`, read now: a fresh scan of the wallet, so a payment
+/// just made is known as this wallet's.
+Future<JoinPlan> joinPlan({
+  required String mnemonic,
+  required String esploraUrl,
+  required FeeAsset fee,
+}) => RustLib.instance.api.crateApiJoinPlan(
+  mnemonic: mnemonic,
+  esploraUrl: esploraUrl,
+  fee: fee,
+);
+
+/// The fee a staking transaction built here pays (its explicit fee output), in atoms: what a
+/// move's or a leave's confirmation shows.
+Future<BigInt> stakeTxFee({required String txHex}) =>
+    RustLib.instance.api.crateApiStakeTxFee(txHex: txHex);
+
+/// Every coin earlier joins of this wallet left at the staking key that no
+/// record has spent: paid by a transaction this wallet sent, never a pool's
+/// payout or a block's reward. They are the holder's: the wallet counts every
+/// one, and the next join finishes from the one [`join_plan`] names.
+Future<List<WaitingJoinCoin>> waitingJoinCoins({
+  required String mnemonic,
+  required String esploraUrl,
+}) => RustLib.instance.api.crateApiWaitingJoinCoins(
+  mnemonic: mnemonic,
+  esploraUrl: esploraUrl,
+);
+
+/// The Sequence token joins paid the staking key that no record has spent
+/// (none, unless a join was interrupted), in atoms: the sum of
+/// [`waiting_join_coins`]. It is the holder's: the wallet counts all of it,
+/// whether or not the next join uses any of it ([`join_plan`]). The wallet's own
+/// scan never sees that key.
 Future<BigInt> waitingJoinAtoms({
   required String mnemonic,
   required String esploraUrl,
@@ -1887,6 +1922,58 @@ class FeeAsset {
           rate == other.rate;
 }
 
+/// What a join would do now, by the rule the join itself follows
+/// ([`crate::staking::join_coin_to_use`]): every coin earlier joins of this
+/// wallet left at the staking key; the one it uses, if any (then nothing is
+/// paid, and the membership holds that coin less `create_fee`); otherwise what
+/// its payment is, and what the membership then holds.
+class JoinPlan {
+  final List<WaitingJoinCoin> coins;
+  final WaitingJoinCoin? uses;
+
+  /// What the membership holds once made: the coin less its fee at the
+  /// shared size, or the join's record.
+  final BigInt record;
+
+  /// The fee of making the membership (at most this; it is set from the
+  /// transaction's own size once built).
+  final BigInt createFee;
+
+  /// What a fresh join pays the staking key (0 when a coin is used).
+  final BigInt payment;
+  final PoolThresholds thresholds;
+
+  const JoinPlan({
+    required this.coins,
+    this.uses,
+    required this.record,
+    required this.createFee,
+    required this.payment,
+    required this.thresholds,
+  });
+
+  @override
+  int get hashCode =>
+      coins.hashCode ^
+      uses.hashCode ^
+      record.hashCode ^
+      createFee.hashCode ^
+      payment.hashCode ^
+      thresholds.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is JoinPlan &&
+          runtimeType == other.runtimeType &&
+          coins == other.coins &&
+          uses == other.uses &&
+          record == other.record &&
+          createFee == other.createFee &&
+          payment == other.payment &&
+          thresholds == other.thresholds;
+}
+
 /// An ownership proof over a round-bound message: ECDSA/SHA-256, DER, with the coin's own key.
 class OwnershipProof {
   final String pubkey;
@@ -1904,6 +1991,74 @@ class OwnershipProof {
           runtimeType == other.runtimeType &&
           pubkey == other.pubkey &&
           sig == other.sig;
+}
+
+/// A pool membership's thresholds at the rate in force, in atoms of the
+/// Sequence token, from the sizes both Sequentia wallets share
+/// ([`crate::staking::PoolCosts`]).
+class PoolThresholds {
+  /// The fee of creating a record from a coin at the staking key.
+  final BigInt createFee;
+
+  /// The fee of a move.
+  final BigInt moveFee;
+
+  /// The fee of a leave at the wallet's rate, and at the network's minimum.
+  final BigInt leaveFee;
+  final BigInt floorLeaveFee;
+
+  /// The least a membership keeps after a join or a move.
+  final BigInt leastRecord;
+
+  /// What a join puts in the membership, and what its payment pays the
+  /// staking key (that and the fee of creating it).
+  final BigInt joinRecord;
+  final BigInt joinPayment;
+
+  /// The fee a join's payment leaves for the membership's creation.
+  final BigInt joinCreateFee;
+
+  /// The least a coin an earlier join left must hold for a join to use it.
+  final BigInt leastJoinCoin;
+
+  const PoolThresholds({
+    required this.createFee,
+    required this.moveFee,
+    required this.leaveFee,
+    required this.floorLeaveFee,
+    required this.leastRecord,
+    required this.joinRecord,
+    required this.joinPayment,
+    required this.joinCreateFee,
+    required this.leastJoinCoin,
+  });
+
+  @override
+  int get hashCode =>
+      createFee.hashCode ^
+      moveFee.hashCode ^
+      leaveFee.hashCode ^
+      floorLeaveFee.hashCode ^
+      leastRecord.hashCode ^
+      joinRecord.hashCode ^
+      joinPayment.hashCode ^
+      joinCreateFee.hashCode ^
+      leastJoinCoin.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PoolThresholds &&
+          runtimeType == other.runtimeType &&
+          createFee == other.createFee &&
+          moveFee == other.moveFee &&
+          leaveFee == other.leaveFee &&
+          floorLeaveFee == other.floorLeaveFee &&
+          leastRecord == other.leastRecord &&
+          joinRecord == other.joinRecord &&
+          joinPayment == other.joinPayment &&
+          joinCreateFee == other.joinCreateFee &&
+          leastJoinCoin == other.leastJoinCoin;
 }
 
 /// The network fee of a built PSET: the fee output's asset and amount (atoms).
@@ -2206,6 +2361,32 @@ class TxRow {
           fee == other.fee &&
           feeAsset == other.feeAsset &&
           deltas == other.deltas;
+}
+
+/// A coin an earlier join of this wallet paid the staking key and no record has
+/// spent: what it holds, and whether the next join uses it.
+class WaitingJoinCoin {
+  final String txid;
+  final int vout;
+  final BigInt value;
+
+  const WaitingJoinCoin({
+    required this.txid,
+    required this.vout,
+    required this.value,
+  });
+
+  @override
+  int get hashCode => txid.hashCode ^ vout.hashCode ^ value.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is WaitingJoinCoin &&
+          runtimeType == other.runtimeType &&
+          txid == other.txid &&
+          vout == other.vout &&
+          value == other.value;
 }
 
 /// A snapshot of the wallet after a full scan against an esplora backend.

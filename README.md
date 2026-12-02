@@ -918,32 +918,55 @@ module that implements it.
   (`app/lib/src/data/idle_stake.dart`): when the Stake screen opens, and once at start-up
   on Balance, only while the wallet is unlocked and that screen is in front, and only from
   a reading in which the pool board and every lookup answered (a lookup that fails is
-  never taken for "in no pool"). The question lists up to three pools producing blocks,
-  those producing their share first and the smallest first (spreading stake keeps any one
-  pool from holding too much of it), each with its share and what it pays, for the person
-  to pick; it offers **Take back** for one stake whose lock has passed, naming its amount,
-  and for a locked stake says the date it can be taken back and that its coins are free
-  about two weeks after that; and **Not now**. A choice goes through the step it names,
-  with that step's own confirmation, and nothing happens from the question alone. A
-  completed join, a stake actually taken back, or **Not now** is remembered and not asked
-  again; a question dismissed with Back or a tap outside it, or a step cancelled at its
-  confirmation, is asked again at the next opening.
+  never taken for "in no pool"). It offers up to three pools, by the rule every Sequentia
+  wallet uses: declared, producing blocks (rated above 0 by the pool board), with a payout
+  policy in force that pays its members on the chain (split or lottery, never direct) at a
+  commission below 100%, with no change to that policy announced, and holding less than a
+  third of all stake; those producing their share come first, then the smallest. Each
+  shows its share and what it pays, its commission included, and the person picks one. When no
+  pool qualifies it says why: that none can be suggested (the pools making blocks are too
+  large or have not committed to paying their members), or, only when none is making
+  blocks, that there is none to join yet. The pools scroll inside the question; its three
+  choices stay in view under them: **Join**, **Take back** (one stake, named when there
+  are several) or, for a stake still locked, **Take back when it unlocks**, and **Not now**.
+  **Take back when it unlocks** is a reminder, never a scheduled signature: once the lock
+  has passed, the wallet shows the take-back's confirmation once per opening of the app,
+  and the stake's line offers **Take back now** and **Keep staked**; the same follows for
+  returning its coins to the wallet. A choice goes through the step it names, with that
+  step's own confirmation, and nothing happens from the question alone. A completed join, a
+  stake taken back, a reminder set or **Not now** is remembered and not asked again; a
+  question dismissed with Back or a tap outside it, or a step cancelled at its
+  confirmation, is asked again at the next opening. A choice made at start-up that the
+  Stake screen cannot carry out (its reading failed, the wallet is in a pool by now, the
+  stake can no longer be taken back, or the wallet locked first) is said there in words.
 - Joining or moving to a pool creates a record that carries the staking key's signed
-  statement over it, which the chain requires of every new record. A membership always
-  holds enough to pay for its next step, as the node wallet keeps its own: a join puts in
-  the dust floor and eleven moves' fees at the rate in force, or 0.001 tSEQ if that is
-  more, and a join or move that would leave less than the dust floor and one move's fee
-  is refused before anything is signed. A move refused for that says so and points to
-  leaving the pool, which returns what the membership holds, then joining the other;
-  leaving costs less than a move, so it stays possible. These transactions, and taking a
-  stake back and returning it, pay their fee in tSEQ, the coins they move, sized from the
-  transaction at the wallet's usual rate and the node's rate for tSEQ; a refusal is shown
-  in its own words. A coin at the staking key counts as a join's only when a transaction
-  this wallet sent paid it (a join made with the same phrase in another Sequentia wallet
-  included); a pool's payout, a block's reward or anyone else's coin there is never
-  counted or used. A join whose record was never mined leaves its coin at the staking
-  key: the wallet counts it, says so on the Stake screen, and the next join finishes from
-  it with a fresh statement.
+  statement over it, which the chain requires of every new record. Every threshold is
+  priced from the sizes the web wallet uses too (a membership's creation 370 vbytes, a
+  move 413, a leave 235), at the rate in force, so a phrase's membership is judged alike
+  in both wallets; the fee each transaction pays is then set from its own size. A
+  membership holds enough to pay for its next step, as the node wallet keeps its own: a
+  join puts in the dust floor and eleven moves' fees, or 0.001 tSEQ if that is more, and
+  a join or move that would leave less than the dust floor and one move's fee is refused
+  before anything is signed. A leave pays the wallet's rate when the membership holds
+  that, and otherwise all it holds above the 1,000 atoms that come back, down to the
+  network's minimum (100 reference atoms per 1,000 vbytes at tSEQ's rate); only a
+  membership that cannot pay even that is refused, and no leave is promised at every fee
+  level. A move or leave is built before its confirmation opens, so a refusal comes then,
+  in full, and the confirmation shows its fee and what stays with the pool or comes back.
+  A join's confirmation shows what is kept with the pool (it comes back on leaving, less
+  the fee of leaving) and the network fees; the stake itself never moves. These
+  transactions, and taking a stake back and returning it, pay their fee in tSEQ, the coins
+  they move, at the wallet's usual rate and the node's rate for tSEQ.
+- A coin at the staking key counts as a join's only when a transaction this wallet sent
+  paid it (a join made with the same phrase in another Sequentia wallet included); a
+  pool's payout, a block's reward or anyone else's coin there is never counted or used.
+  A join whose record was never mined leaves its coin at the staking key, and every such
+  coin is counted in the balance and named on the Stake screen. The next join finishes
+  from the largest that makes a membership at today's fees, putting the whole coin into
+  the membership less its fee, with a fresh statement, and pays nothing more; a coin too
+  small for that is named as too small, stays the wallet's and is not used, and the join
+  then says so before it pays afresh. A join retried just after its payment went out
+  reads the wallet afresh, so it finishes from that payment rather than paying twice.
 - Faucet screen requesting BTC, tSEQ, USDX, EURX, GOLD, SILVR, or OILX from the public
   testnet faucet, once per wallet, with what the wallet has already received shown on
   its buttons.

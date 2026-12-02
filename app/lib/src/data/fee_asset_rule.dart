@@ -136,10 +136,10 @@ core.FeeAsset poolFeeFrom(Map<String, BigInt> rates) {
   return feeAssetParam(SeqAssets.policy, rate);
 }
 
-/// Why a pool cannot be joined, moved or left, nor a stake taken back, while the node takes no
+/// Why a pool cannot be joined, moved or left, nor a stake taken back or returned, while the node takes no
 /// tSEQ for fees.
 const noPoolFeeMessage =
-    'The network is not taking tSEQ for fees right now, and joining, moving or leaving a pool, or taking a stake back, pays its fee in tSEQ. Try again later.';
+    'The network is not taking tSEQ for fees right now, and joining, moving or leaving a pool, taking a stake back or returning it to your wallet pays its fee in tSEQ. Try again later.';
 
 /// A fee rate typed in the fee asset's own units per vByte, as the reference
 /// atoms per kvB the core takes: r × 10^precision × rate / 1e5.

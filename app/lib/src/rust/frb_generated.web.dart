@@ -107,6 +107,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt dco_decode_box_autoadd_u_64(dynamic raw);
 
   @protected
+  WaitingJoinCoin dco_decode_box_autoadd_waiting_join_coin(dynamic raw);
+
+  @protected
   BtcBalance dco_decode_btc_balance(dynamic raw);
 
   @protected
@@ -167,6 +170,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64 dco_decode_i_64(dynamic raw);
 
   @protected
+  JoinPlan dco_decode_join_plan(dynamic raw);
+
+  @protected
   List<String> dco_decode_list_String(dynamic raw);
 
   @protected
@@ -214,6 +220,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<TxRow> dco_decode_list_tx_row(dynamic raw);
 
   @protected
+  List<WaitingJoinCoin> dco_decode_list_waiting_join_coin(dynamic raw);
+
+  @protected
   LnNodeKeys dco_decode_ln_node_keys(dynamic raw);
 
   @protected
@@ -235,6 +244,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt? dco_decode_opt_box_autoadd_u_64(dynamic raw);
 
   @protected
+  WaitingJoinCoin? dco_decode_opt_box_autoadd_waiting_join_coin(dynamic raw);
+
+  @protected
   OwnershipProof dco_decode_ownership_proof(dynamic raw);
 
   @protected
@@ -242,6 +254,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PairingMessage dco_decode_pairing_message(dynamic raw);
+
+  @protected
+  PoolThresholds dco_decode_pool_thresholds(dynamic raw);
 
   @protected
   PsetFee dco_decode_pset_fee(dynamic raw);
@@ -284,6 +299,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BigInt dco_decode_usize(dynamic raw);
+
+  @protected
+  WaitingJoinCoin dco_decode_waiting_join_coin(dynamic raw);
 
   @protected
   WalletSync dco_decode_wallet_sync(dynamic raw);
@@ -366,6 +384,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt sse_decode_box_autoadd_u_64(SseDeserializer deserializer);
 
   @protected
+  WaitingJoinCoin sse_decode_box_autoadd_waiting_join_coin(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BtcBalance sse_decode_btc_balance(SseDeserializer deserializer);
 
   @protected
@@ -440,6 +463,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64 sse_decode_i_64(SseDeserializer deserializer);
 
   @protected
+  JoinPlan sse_decode_join_plan(SseDeserializer deserializer);
+
+  @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
 
   @protected
@@ -499,6 +525,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<TxRow> sse_decode_list_tx_row(SseDeserializer deserializer);
 
   @protected
+  List<WaitingJoinCoin> sse_decode_list_waiting_join_coin(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   LnNodeKeys sse_decode_ln_node_keys(SseDeserializer deserializer);
 
   @protected
@@ -522,6 +553,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt? sse_decode_opt_box_autoadd_u_64(SseDeserializer deserializer);
 
   @protected
+  WaitingJoinCoin? sse_decode_opt_box_autoadd_waiting_join_coin(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   OwnershipProof sse_decode_ownership_proof(SseDeserializer deserializer);
 
   @protected
@@ -529,6 +565,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PairingMessage sse_decode_pairing_message(SseDeserializer deserializer);
+
+  @protected
+  PoolThresholds sse_decode_pool_thresholds(SseDeserializer deserializer);
 
   @protected
   PsetFee sse_decode_pset_fee(SseDeserializer deserializer);
@@ -575,6 +614,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BigInt sse_decode_usize(SseDeserializer deserializer);
+
+  @protected
+  WaitingJoinCoin sse_decode_waiting_join_coin(SseDeserializer deserializer);
 
   @protected
   WalletSync sse_decode_wallet_sync(SseDeserializer deserializer);
@@ -676,6 +718,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_box_autoadd_u_64(BigInt self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_waiting_join_coin(
+    WaitingJoinCoin self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_btc_balance(BtcBalance self, SseSerializer serializer);
 
   @protected
@@ -766,6 +814,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer);
 
   @protected
+  void sse_encode_join_plan(JoinPlan self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
 
   @protected
@@ -847,6 +898,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_tx_row(List<TxRow> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_waiting_join_coin(
+    List<WaitingJoinCoin> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_ln_node_keys(LnNodeKeys self, SseSerializer serializer);
 
   @protected
@@ -874,6 +931,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_box_autoadd_u_64(BigInt? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_box_autoadd_waiting_join_coin(
+    WaitingJoinCoin? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_ownership_proof(
     OwnershipProof self,
     SseSerializer serializer,
@@ -885,6 +948,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_pairing_message(
     PairingMessage self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_pool_thresholds(
+    PoolThresholds self,
     SseSerializer serializer,
   );
 
@@ -935,6 +1004,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_usize(BigInt self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_waiting_join_coin(
+    WaitingJoinCoin self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_wallet_sync(WalletSync self, SseSerializer serializer);

@@ -16,6 +16,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../rust/api.dart' as core;
 import 'config.dart';
+import 'stake_words.dart';
 import 'stakes.dart';
 
 /// The stakes whose question has been answered (or put off with "Not now"), as `txid:vout`.
@@ -28,13 +29,80 @@ abstract class IdleAnswers {
 }
 
 class PrefsIdleAnswers implements IdleAnswers {
-  PrefsIdleAnswers(this._p);
+  PrefsIdleAnswers(this._p, [this._key = kIdleAnsweredKey]);
   final SharedPreferences _p;
+  final String _key;
   static Future<PrefsIdleAnswers> open() async => PrefsIdleAnswers(await SharedPreferences.getInstance());
+
+  /// The stakes set to be taken back when they unlock ([kTakeBackLaterKey]).
+  static Future<PrefsIdleAnswers> reminders() async =>
+      PrefsIdleAnswers(await SharedPreferences.getInstance(), kTakeBackLaterKey);
   @override
-  List<String> read() => _p.getStringList(kIdleAnsweredKey) ?? const [];
+  List<String> read() => _p.getStringList(_key) ?? const [];
   @override
-  Future<void> write(List<String> v) => _p.setStringList(kIdleAnsweredKey, v);
+  Future<void> write(List<String> v) => _p.setStringList(_key, v);
+}
+
+/// The stakes their owner chose to take back once they unlock ("Take back when it unlocks"): each
+/// as `txid:vout` while it is bonded, and as the unbond's txid once taken back, until it is
+/// returned to the wallet. A reminder, never a scheduled signature: when the lock has passed, the
+/// wallet shows that step's confirmation once per opening of the app, and the stake's line offers
+/// it and "Keep staked".
+const kTakeBackLaterKey = 'seq.staking.takeBackLater';
+
+/// A step a reminder shows: take back [stake] (unbond), or return it to the wallet (claim).
+class ReminderStep {
+  const ReminderStep(this.stake, {required this.unbond});
+  final core.StakeEntry stake;
+  final bool unbond;
+  String get key => '${stakeId(stake)}:${unbond ? 'unbond' : 'claim'}';
+}
+
+/// Whether [s] is one of the stakes [flagged] to be taken back.
+bool isFlagged(core.StakeEntry s, Iterable<String> flagged) =>
+    flagged.any((f) => f == stakeId(s) || f == s.txid);
+
+/// The reminders due now: a flagged stake whose lock has passed (take it back) or whose coins can
+/// return to the wallet (return them), not shown already in this opening ([shown]); and the flags
+/// to drop: a stake still counting as stake while the wallet is in a pool again, whose reminder is
+/// dropped without a word, as the web wallet does.
+({List<ReminderStep> due, List<String> drop}) remindersDue({
+  required List<core.StakeEntry> stakes,
+  required Iterable<String> flagged,
+  required bool delegated,
+  Set<String> shown = const {},
+}) {
+  final due = <ReminderStep>[], drop = <String>[];
+  for (final s in stakes) {
+    if (!isFlagged(s, flagged)) continue;
+    final counting = s.state == 'bonded' || s.state == 'unbondable';
+    if (counting && delegated) {
+      drop.add(stakeId(s));
+      continue;
+    }
+    ReminderStep? step;
+    if (s.state == 'unbondable') step = ReminderStep(s, unbond: true);
+    if (s.state == 'claimable') step = ReminderStep(s, unbond: false);
+    if (step != null && !shown.contains(step.key)) due.add(step);
+  }
+  return (due: due, drop: drop);
+}
+
+/// [store] with [s] flagged to be taken back when it unlocks.
+Future<void> flagTakeBack(IdleAnswers store, core.StakeEntry s) async =>
+    store.write({...store.read(), stakeId(s)}.toList());
+
+/// [store] with [s]'s flag dropped ("Keep staked", or back in a pool).
+Future<void> unflag(IdleAnswers store, Iterable<String> ids) async {
+  final drop = ids.toSet();
+  await store.write([for (final f in store.read()) if (!drop.contains(f)) f]);
+}
+
+/// After [bond]'s reminded take-back went out as [unbondTxid]: its flag now follows the unbonding
+/// coin, so that its return is shown when due.
+Future<void> followUnbond(IdleAnswers store, core.StakeEntry bond, String unbondTxid) async {
+  final rest = [for (final f in store.read()) if (f != stakeId(bond)) f];
+  await store.write([...rest, unbondTxid]);
 }
 
 class MapIdleAnswers implements IdleAnswers {
@@ -71,7 +139,7 @@ Future<void> markAnswered(IdleAnswers store, Iterable<core.StakeEntry> stakes) a
 }
 
 /// What the owner chose.
-enum IdleAnswer { join, takeBack, notNow }
+enum IdleAnswer { join, takeBack, takeBackLater, notNow }
 
 /// A completed choice: the pool to join, or the one stake to take back.
 class IdleChoice {
@@ -80,6 +148,9 @@ class IdleChoice {
         stake = null;
   const IdleChoice.takeBack(core.StakeEntry this.stake)
       : answer = IdleAnswer.takeBack,
+        pool = null;
+  const IdleChoice.takeBackLater(core.StakeEntry this.stake)
+      : answer = IdleAnswer.takeBackLater,
         pool = null;
   const IdleChoice.notNow()
       : answer = IdleAnswer.notNow,
@@ -100,6 +171,8 @@ class PoolChoice {
     required this.declared,
     this.payout = '',
     this.delegators = 0,
+    this.policyInForce,
+    this.changePending = false,
   });
   final String signer;
   final BigInt weight;
@@ -108,19 +181,64 @@ class PoolChoice {
   final bool declared;
   final String payout;
   final int delegators;
+
+  /// The payout policy in force, as the board (the node's `listpools`) gives it: an object with
+  /// its `mode` and `commission_bp`, absent while a policy is only announced or was never
+  /// committed.
+  final Map? policyInForce;
+
+  /// Whether the pool has announced a change to its payout policy (the board's `policy_pending`
+  /// is not empty): the question does not suggest a pool about to change its terms.
+  final bool changePending;
+
+  /// The commission of the policy in force, in basis points (null when the board gives none).
+  int? get commissionBp => (policyInForce?['commission_bp'] as num?)?.toInt();
+
+  /// Whether a payout policy is in force: the board's object, with its mode.
+  bool get policyIsInForce => policyInForce?['mode'] is String;
+
+  /// Whether the policy in force pays the pool's members on the chain: `split` (each member its
+  /// share of every block) or `lottery` (one member per block, drawn by stake). A `direct` pool
+  /// pays an address it chose and promises its members nothing, so the question never offers it.
+  bool get paysMembers => kPaysMembersModes.contains(policyInForce?['mode']);
+
+  /// What it pays, in plain words.
+  String get payoutWords => poolPayoutWords(policyInForce, payout);
 }
+
+/// The payout modes in force that pay a pool's members on the chain (the node knows `direct`,
+/// `lottery` and `split`).
+const kPaysMembersModes = {'split', 'lottery'};
+
+/// A commission of 100%: a pool that keeps everything its blocks earn pays its members nothing.
+const kFullCommissionBp = 10000;
 
 /// How many pools the question offers.
 const kIdlePoolsOffered = 3;
 
-/// The pools to offer, by one rule every Sequentia wallet uses: a pool whose payout policy is in
-/// force (it declared one) and that is producing blocks; those producing their share (the board's
-/// reliability of 0.9 or more) first, then the others producing at all; the smallest first within
-/// each. At most [kIdlePoolsOffered].
-List<PoolChoice> offeredPools(Iterable<PoolChoice> pools) {
+/// The pools to offer, by one rule every Sequentia wallet uses (the web wallet's `poolsToOffer`):
+/// declared, eligible, a payout policy in force that pays its members on the chain (split or
+/// lottery; never direct) at a commission below 100% and with no change announced, producing
+/// (rated above 0 by the board), and
+/// holding less than a third of all stake ([networkWeight], or the pools' own sum when the board
+/// gives none); those producing their share (the board's reliability of 0.9 or more) first, then
+/// the others; the smallest first within each. At most [kIdlePoolsOffered].
+List<PoolChoice> offeredPools(Iterable<PoolChoice> pools, {BigInt? networkWeight}) {
+  final all = pools.toList();
+  final total = (networkWeight != null && networkWeight > BigInt.zero)
+      ? networkWeight
+      : all.fold(BigInt.zero, (t, p) => t + p.weight);
   final open = [
-    for (final p in pools)
-      if (p.declared && p.eligible && (p.reliability ?? 0) > 0) p,
+    for (final p in all)
+      if (p.declared &&
+          p.eligible &&
+          p.paysMembers &&
+          !p.changePending &&
+          (p.commissionBp ?? kFullCommissionBp) < kFullCommissionBp &&
+          (p.reliability ?? 0) > 0 &&
+          total > BigInt.zero &&
+          p.weight * BigInt.from(3) < total)
+        p,
   ];
   int bySize(PoolChoice a, PoolChoice b) => a.weight.compareTo(b.weight);
   final full = open.where((p) => p.reliability! >= 0.9).toList()..sort(bySize);
@@ -142,9 +260,17 @@ List<PoolChoice> poolChoicesFrom(dynamic board) {
           declared: j['declared'] != false,
           payout: (j['payout'] as String?) ?? '',
           delegators: (j['delegators'] as num?)?.toInt() ?? 0,
+          policyInForce: j['policy_in_force'] is Map ? j['policy_in_force'] as Map : null,
+          changePending: j['policy_pending'] is List && (j['policy_pending'] as List).isNotEmpty,
         ),
   ];
 }
+
+/// What the question says when it offers no pool: that none can be suggested, when pools are making
+/// blocks but each is too large, unrated or without a payout policy in force (RV156 M1); that none
+/// is making blocks only when none is.
+String noPoolOffered(Iterable<PoolChoice> pools) =>
+    pools.any((p) => (p.reliability ?? 0) > 0) ? StakeWords.idleNoPoolOffered : StakeWords.idleNoPool;
 
 /// Everything the question needs, every part of it read.
 class IdleReading {
@@ -206,41 +332,82 @@ Future<IdleReading> readIdle({
   );
 }
 
-/// [readIdle] from the node: the pool board, the stakes (read afresh), the delegation.
-Future<IdleReading> readIdleLive(String mnemonic) => readIdle(
-      board: () async {
-        final r = await http.get(Uri.parse(Backend.pools)).timeout(const Duration(seconds: 20));
-        if (r.statusCode != 200) throw IdleUnread('the pool board');
-        return jsonDecode(r.body);
-      },
-      holdings: () async {
-        final h = StakeHoldings.instance;
-        await h.refresh(mnemonic, force: true, readDelegation: false);
-        if (h.error != null || h.readAt == null) throw IdleUnread('your stakes');
-        return (stakes: h.stakes, waitingJoin: h.waitingJoin);
-      },
-      hints: () async {
-        final p = await SharedPreferences.getInstance();
-        return p.getStringList(StakeHoldings.hintKey) ?? const <String>[];
-      },
-      delegation: (probes) =>
-          core.findDelegation(mnemonic: mnemonic, esploraUrl: Backend.esplora, probeSigners: probes),
-      tip: () async {
-        final r = await http
-            .get(Uri.parse('${Backend.esplora}/blocks/tip/height'), headers: Backend.authHeaders)
-            .timeout(const Duration(seconds: 15));
-        return r.statusCode == 200 ? int.tryParse(r.body.trim()) : null;
-      },
-    );
+/// The pool board's answer, from its response: anything but 200 is a board that did not answer,
+/// never an empty board.
+dynamic boardFrom(http.Response r) {
+  if (r.statusCode != 200) throw IdleUnread('the pool board');
+  return jsonDecode(r.body);
+}
 
-/// What a run of the question came to.
-enum IdleOutcome { notAsked, unread, nothingIdle, dismissed, notDone, joined, tookBack, putOff }
+/// The stakes and the coin a join would finish from, from a reading of [h] that succeeded: a
+/// reading that failed (or never happened) is an error, never "no stakes".
+({List<core.StakeEntry> stakes, BigInt waitingJoin}) holdingsFrom(StakeHoldings h) {
+  if (h.error != null || h.readAt == null) throw IdleUnread('your stakes');
+  final w = h.waitingSplit;
+  // Unsized (the rate could not be read): any coin waiting is taken as the one a join uses, so the
+  // question waits rather than offering a join that might pay afresh beside it.
+  return (stakes: h.stakes, waitingJoin: w.sized ? (w.uses?.value ?? BigInt.zero) : h.waitingJoin);
+}
+
+/// [readIdle] from the node: the pool board, the stakes (read afresh), the delegation. The parts a
+/// test replaces: the HTTP [client], how the stakes are read again ([refreshHoldings]), and the
+/// delegation lookup.
+Future<IdleReading> readIdleLive(
+  String mnemonic, {
+  http.Client? client,
+  Future<void> Function()? refreshHoldings,
+  Future<core.DelegationRecord?> Function(List<String> probes)? delegation,
+}) {
+  final h = StakeHoldings.instance;
+  Future<http.Response> get(Uri u, [Map<String, String>? headers]) =>
+      (client == null ? http.get(u, headers: headers) : client.get(u, headers: headers));
+  return readIdle(
+    board: () async => boardFrom(await get(Uri.parse(Backend.pools)).timeout(const Duration(seconds: 20))),
+    holdings: () async {
+      await (refreshHoldings ?? () => h.refresh(mnemonic, force: true, readDelegation: false))();
+      return holdingsFrom(h);
+    },
+    hints: () async {
+      final p = await SharedPreferences.getInstance();
+      return p.getStringList(StakeHoldings.hintKey) ?? const <String>[];
+    },
+    delegation: delegation ??
+        (probes) => core.findDelegation(mnemonic: mnemonic, esploraUrl: Backend.esplora, probeSigners: probes),
+    tip: () async {
+      final r = await get(Uri.parse('${Backend.esplora}/blocks/tip/height'), Backend.authHeaders)
+          .timeout(const Duration(seconds: 15));
+      return r.statusCode == 200 ? int.tryParse(r.body.trim()) : null;
+    },
+  );
+}
+
+/// What a run of the question came to. With a choice made at start-up: [inPool] (a join, but the
+/// wallet is in a pool by now), [stale] (a take-back, but that stake can no longer be taken back),
+/// [unread] and [notAsked] are each said on the Stake screen, never dropped silently (RV155 R4).
+enum IdleOutcome {
+  notAsked,
+  unread,
+  nothingIdle,
+  inPool,
+  stale,
+  dismissed,
+  notDone,
+  joined,
+  tookBack,
+  remindLater,
+  putOff,
+  reminded,
+}
 
 /// The question about stakes in no pool, from reading to remembering. [canAsk] says whether the
 /// wallet is unlocked and the asking screen is in front; it is checked before reading and again
 /// before asking. [ask] returns null when the question is dismissed (a tap outside it, Back):
 /// nothing is remembered and it may come back at the next opening. A join marks every idle stake
-/// answered once it is sent; a take-back marks the one stake taken back; "Not now" marks them all.
+/// answered once it is sent; a take-back marks the one stake taken back; "Take back when it
+/// unlocks" marks that one stake and sets its reminder; "Not now" marks them all.
+///
+/// When nothing is to be asked, a reminder that is due ([remindersDue]) has its step's confirmation
+/// shown, once per opening of the app ([remindedThisRun]), through [remind].
 class IdleFlow {
   IdleFlow({
     required this.read,
@@ -249,7 +416,9 @@ class IdleFlow {
     required this.ask,
     required this.join,
     required this.takeBack,
-  });
+    IdleAnswers? reminders,
+    this.remind,
+  }) : reminders = reminders ?? MapIdleAnswers();
   final Future<IdleReading> Function() read;
   final IdleAnswers store;
   final bool Function() canAsk;
@@ -257,8 +426,18 @@ class IdleFlow {
   final Future<bool> Function(String pool) join;
   final Future<bool> Function(core.StakeEntry stake) takeBack;
 
+  /// The stakes set to be taken back when they unlock ([kTakeBackLaterKey]).
+  final IdleAnswers reminders;
+
+  /// Show a reminder's step for its confirmation. Whether it was sent.
+  final Future<bool> Function(ReminderStep step)? remind;
+
+  /// The reminders shown in this opening of the app, so each is shown once per opening.
+  static final Set<String> remindedThisRun = {};
+
   /// Run once. With [already], a choice made before (at start-up), it is carried out without
-  /// asking again, once a fresh reading still shows the stakes idle.
+  /// asking again, once a fresh reading still shows the stakes idle; when it no longer applies,
+  /// the outcome says why.
   Future<IdleOutcome> run({IdleChoice? already}) async {
     if (!canAsk()) return IdleOutcome.notAsked;
     final IdleReading r;
@@ -269,9 +448,14 @@ class IdleFlow {
     }
     final idle = idleStakes(r.stakes,
         delegated: r.delegated, waitingJoin: r.waitingJoin, answered: already != null ? const [] : store.read());
-    if (idle.isEmpty) return IdleOutcome.nothingIdle;
+    if (idle.isEmpty) {
+      if (already != null) {
+        return already.answer == IdleAnswer.join && r.delegated ? IdleOutcome.inPool : IdleOutcome.stale;
+      }
+      return await _remind(r) ?? IdleOutcome.nothingIdle;
+    }
     if (!canAsk()) return IdleOutcome.notAsked;
-    final c = already ?? await ask(idle, offeredPools(r.pools), r);
+    final c = already ?? await ask(idle, offeredPools(r.pools, networkWeight: r.networkWeight), r);
     if (c == null) return IdleOutcome.dismissed;
     switch (c.answer) {
       case IdleAnswer.join:
@@ -281,16 +465,36 @@ class IdleFlow {
         return IdleOutcome.joined;
       case IdleAnswer.takeBack:
         final s = c.stake;
-        if (s == null || s.state != 'unbondable' || !idle.any((x) => stakeId(x) == stakeId(s))) {
-          return IdleOutcome.notDone;
-        }
-        if (!await takeBack(s)) return IdleOutcome.notDone;
-        await markAnswered(store, [s]);
+        if (s == null || !idle.any((x) => stakeId(x) == stakeId(s))) return IdleOutcome.stale;
+        final now = idle.firstWhere((x) => stakeId(x) == stakeId(s));
+        if (now.state != 'unbondable') return IdleOutcome.stale;
+        if (!await takeBack(now)) return IdleOutcome.notDone;
+        await markAnswered(store, [now]);
         return IdleOutcome.tookBack;
+      case IdleAnswer.takeBackLater:
+        final s = c.stake;
+        if (s == null || !idle.any((x) => stakeId(x) == stakeId(s))) return IdleOutcome.stale;
+        await flagTakeBack(reminders, s);
+        await markAnswered(store, [s]);
+        return IdleOutcome.remindLater;
       case IdleAnswer.notNow:
         await markAnswered(store, idle);
         return IdleOutcome.putOff;
     }
+  }
+
+  /// The first reminder due, shown once per opening; flags dropped where the wallet is in a pool again.
+  Future<IdleOutcome?> _remind(IdleReading r) async {
+    final flagged = reminders.read();
+    if (flagged.isEmpty) return null;
+    final d = remindersDue(stakes: r.stakes, flagged: flagged, delegated: r.delegated, shown: remindedThisRun);
+    if (d.drop.isNotEmpty) await unflag(reminders, d.drop);
+    final show = remind;
+    if (d.due.isEmpty || show == null || !canAsk()) return null;
+    final step = d.due.first;
+    remindedThisRun.add(step.key);
+    await show(step);
+    return IdleOutcome.reminded;
   }
 }
 
