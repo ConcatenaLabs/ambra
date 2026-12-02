@@ -85,6 +85,25 @@ class StakeWords {
   static String moved(String pool) => 'Moved to $pool.';
   static const left = 'Left the pool.';
   static const noStakeYet = 'Stake first: a pool makes blocks with your stake.';
+  static String unfinishedJoin(String amount) =>
+      'Joining a pool did not finish. The $amount tSEQ set aside for it is still yours and counted in your '
+      'balance; joining a pool uses it.';
+
+  // A stake in no pool (asked once per stake).
+  static const idleTitle = 'Your stake is not making blocks';
+  static String idleBody(String amount) =>
+      'Your $amount tSEQ stake is in no pool, so it makes no blocks and earns nothing: a phone cannot make '
+      'blocks itself. What would you like to do with it?';
+  static String idleJoin(String pool) => 'Join $pool';
+  static const idleJoinWhy =
+      'One of the smallest pools producing its share. Spreading stake keeps any one pool from holding too much of it.';
+  static const idleNoPool = 'No pool is producing right now, so there is none to join yet.';
+  static const idleTakeBack = 'Take it back';
+  static const idleTakeBackWhy =
+      'It stops counting as stake, and is ready to return to your wallet about two weeks later.';
+  static String idleLocked(String status) => '$status: it can be taken back from then.';
+  static const idleNotNow = 'Not now';
+  static const idleNotNowWhy = 'Choose a pool here whenever you like.';
 
   // A pool as the list shows it.
   static String poolName(String key) => 'Pool ${key.substring(0, 8)}';
@@ -158,6 +177,17 @@ class StakeWords {
         moved('Pool 0000aaaa'),
         left,
         noStakeYet,
+        unfinishedJoin('0.001005'),
+        idleTitle,
+        idleBody('40,000'),
+        idleJoin('Pool 0000aaaa'),
+        idleJoinWhy,
+        idleNoPool,
+        idleTakeBack,
+        idleTakeBackWhy,
+        idleLocked('Locked until about 1 Jan 2027'),
+        idleNotNow,
+        idleNotNowWhy,
         poolName('0000aaaa'),
         producing,
         missingSome,

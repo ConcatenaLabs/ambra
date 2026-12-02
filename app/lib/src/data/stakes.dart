@@ -8,9 +8,10 @@ import 'pretty_error.dart';
 /// The Sequence token this wallet holds at its staking key (m/2/0): each bonded stake
 /// under either lock a Sequentia wallet bonds with (the height lock of the web wallet
 /// and the extension, the time lock of this app), each unbonding output not yet
-/// returned to the wallet, and the delegation record. All of it is the holder's, so it
-/// counts in the token's figure and in the headline, in both modes. A stake returned
-/// to the wallet is on-chain again and counted there, once.
+/// returned to the wallet, the delegation record, and the coin a join paid the key
+/// that no record has spent yet (a join that did not finish, [waitingJoin]). All of it
+/// is the holder's, so it counts in the token's figure and in the headline, in both
+/// modes. A stake returned to the wallet is on-chain again and counted there, once.
 ///
 /// Read from the chain (`core.listStakes`, `core.findDelegation`), never stored as the
 /// truth: a reorg can move any of it back. [refresh] reads at most every
@@ -28,17 +29,23 @@ class StakeHoldings extends ChangeNotifier {
 
   List<core.StakeEntry> _stakes = const [];
   core.DelegationRecord? _delegation;
+  BigInt _waitingJoin = BigInt.zero;
   DateTime? _readAt;
   String? _error;
   Future<void>? _inFlight;
 
   List<core.StakeEntry> get stakes => _stakes;
   core.DelegationRecord? get delegation => _delegation;
+
+  /// The tSEQ a join paid the staking key that no record has spent: a join whose record
+  /// never went out, or was not mined before the staking key's statement in it expired.
+  /// The next join finishes from it.
+  BigInt get waitingJoin => _waitingJoin;
   DateTime? get readAt => _readAt;
   String? get error => _error;
 
   /// Every atom of the Sequence token at the staking key.
-  BigInt get stakedAtoms => stakedTotal(_stakes.map((s) => s.value), _delegation?.value);
+  BigInt get stakedAtoms => stakedTotal(_stakes.map((s) => s.value), _delegation?.value) + _waitingJoin;
 
   /// Read the stakes, and the delegation record unless [readDelegation] is false (the
   /// stake screen reads that itself with the pool board's signers as probes, then
@@ -54,6 +61,7 @@ class StakeHoldings extends ChangeNotifier {
       final s = await core.listStakes(
           mnemonic: mnemonic, esploraUrl: Backend.esplora, anchorUrl: Backend.anchorBase);
       _stakes = s;
+      _waitingJoin = await core.waitingJoinAtoms(mnemonic: mnemonic, esploraUrl: Backend.esplora);
       if (readDelegation) {
         _delegation = await core.findDelegation(
             mnemonic: mnemonic, esploraUrl: Backend.esplora, probeSigners: await _hints());
@@ -74,9 +82,10 @@ class StakeHoldings extends ChangeNotifier {
   }
 
   @visibleForTesting
-  void debugSet(List<core.StakeEntry> stakes, {core.DelegationRecord? delegation}) {
+  void debugSet(List<core.StakeEntry> stakes, {core.DelegationRecord? delegation, BigInt? waitingJoin}) {
     _stakes = stakes;
     _delegation = delegation;
+    _waitingJoin = waitingJoin ?? BigInt.zero;
     _readAt = DateTime.now();
     notifyListeners();
   }
@@ -85,6 +94,7 @@ class StakeHoldings extends ChangeNotifier {
   void clear() {
     _stakes = const [];
     _delegation = null;
+    _waitingJoin = BigInt.zero;
     _readAt = null;
     _error = null;
     notifyListeners();

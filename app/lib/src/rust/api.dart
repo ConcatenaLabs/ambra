@@ -6,7 +6,7 @@
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_fee_and_finish`, `base64_encode`, `btc_params`, `clear_scan_marks`, `controller_and_signer`, `covenant_display_ids`, `ct_str`, `ct_u64`, `derive_maker_payout`, `derive_maker_secret`, `enclave_prevout_to_txout`, `enclave_prevouts_to_txouts`, `enclave_sighash_inner`, `err`, `esplora_client`, `fetch_utxo`, `find_own_stakes`, `fresh_unblinded_spk`, `hexbytes`, `hexstr_bytes`, `last_scan`, `maker_identity_priv`, `mark_scanned`, `openamp_keypair`, `order_from_terms`, `own_stake`, `parse_openamp_tx`, `policy_native_rate`, `priv32`, `recoverable_signature`, `rerr`, `rev_hex`, `scan_into`, `scanned_recently`, `select_taker_inputs`, `seq_addr_params`, `tohex`, `with_synced_wollet`, `wollet_cache`
+// These functions are ignored because they are not marked as `pub`: `apply_fee_and_finish`, `base64_encode`, `btc_params`, `clear_scan_marks`, `controller_and_signer`, `covenant_display_ids`, `ct_str`, `ct_u64`, `derive_maker_payout`, `derive_maker_secret`, `enclave_prevout_to_txout`, `enclave_prevouts_to_txouts`, `enclave_sighash_inner`, `err`, `esplora_client`, `fetch_utxo`, `find_own_stakes`, `fresh_unblinded_spk`, `hexbytes`, `hexstr_bytes`, `last_scan`, `maker_identity_priv`, `mark_scanned`, `openamp_keypair`, `order_from_terms`, `own_stake`, `parse_openamp_tx`, `policy_native_rate`, `priv32`, `recoverable_signature`, `rerr`, `rev_hex`, `scan_into`, `scanned_recently`, `select_taker_inputs`, `seq_addr_params`, `sequence_fee`, `tohex`, `with_synced_wollet`, `wollet_cache`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `fmt`, `fmt`, `from`
 
 /// The active Sequentia network's identifier, e.g. `"sequentia-testnet"`.
@@ -836,36 +836,56 @@ Future<String> buildDelegateTx({
 );
 
 /// Join a pool, step two: finalize the signed PSET from [`build_delegate_tx`],
-/// build the record from the coin it pays the staking key, and broadcast both,
-/// the payment first. Returns the record transaction's id.
+/// build the record and the staking key's statement over it from the coin it
+/// pays the staking key, and broadcast both, the payment first. Returns the
+/// record transaction's id. `fee` is the node's rate for the Sequence token,
+/// which the record's transaction pays its fee in, at the wallet's own rate.
 ///
 /// Nothing is broadcast unless the record can be built. Should the payment go
-/// out and the record not, [`delegate_with_key_coin`] finishes the join from
-/// the coin the payment left at the staking key.
+/// out and the record not, or the record not be mined before its statement
+/// expires, [`delegate_with_key_coin`] finishes the join from the coin the
+/// payment left at the staking key.
 Future<String> broadcastDelegation({
   required String mnemonic,
   required String esploraUrl,
   required String pset,
   required String signerPubkey,
+  required FeeAsset fee,
 }) => RustLib.instance.api.crateApiBroadcastDelegation(
   mnemonic: mnemonic,
   esploraUrl: esploraUrl,
   pset: pset,
   signerPubkey: signerPubkey,
+  fee: fee,
 );
 
-/// Finish a join whose record never went out, from the coin its payment left
-/// at the staking key's `P2WPKH`. Returns the record transaction's id, or
-/// `None` when there is no such coin and the join starts with
-/// [`build_delegate_tx`].
+/// Finish a join whose record never went out, or was not mined before its
+/// statement expired, from the coin its payment left at the staking key's
+/// `P2WPKH`, with a statement signed now. Returns the record transaction's id,
+/// or `None` when there is no such coin and the join starts with
+/// [`build_delegate_tx`]. `fee` as for [`broadcast_delegation`].
 Future<String?> delegateWithKeyCoin({
   required String mnemonic,
   required String esploraUrl,
   required String signerPubkey,
+  required FeeAsset fee,
 }) => RustLib.instance.api.crateApiDelegateWithKeyCoin(
   mnemonic: mnemonic,
   esploraUrl: esploraUrl,
   signerPubkey: signerPubkey,
+  fee: fee,
+);
+
+/// The Sequence token a join paid the staking key that no record has spent
+/// (none, unless a join was interrupted), in atoms. It is the holder's: the
+/// wallet counts it, and the next join finishes from it with
+/// [`delegate_with_key_coin`]. The wallet's own scan never sees that key.
+Future<BigInt> waitingJoinAtoms({
+  required String mnemonic,
+  required String esploraUrl,
+}) => RustLib.instance.api.crateApiWaitingJoinAtoms(
+  mnemonic: mnemonic,
+  esploraUrl: esploraUrl,
 );
 
 /// This wallet's live delegation, or `None`.
@@ -888,7 +908,10 @@ Future<DelegationRecord?> findDelegation({
 
 /// Spend this wallet's delegation record: move to another pool (`rotate_to`
 /// set), or leave (`rotate_to` empty). Returns the raw signed transaction hex to
-/// broadcast with [`xchain_seq_broadcast`].
+/// broadcast with [`xchain_seq_broadcast`] at once: a move carries the staking
+/// key's statement over its new record, valid for 144 blocks from the tip it
+/// was built at. The fee, the wallet's rate in the Sequence token at `fee`'s
+/// rate, comes out of the record.
 ///
 /// Moving spends the old record and creates the new one in ONE transaction.
 /// Consensus permits at most one live record per staking key, so leaving and
@@ -906,11 +929,13 @@ Future<String> buildDelegationSpend({
   required String esploraUrl,
   String? rotateTo,
   required List<String> probeSigners,
+  required FeeAsset fee,
 }) => RustLib.instance.api.crateApiBuildDelegationSpend(
   mnemonic: mnemonic,
   esploraUrl: esploraUrl,
   rotateTo: rotateTo,
   probeSigners: probeSigners,
+  fee: fee,
 );
 
 /// Every stake of this wallet's key that is still its Sequence token: each

@@ -18,6 +18,7 @@ import '../rust/api.dart' as core;
 import '../data/config.dart';
 import '../data/fee_asset_rule.dart';
 import '../data/format.dart';
+import '../data/idle_stake.dart';
 import '../data/stakes.dart';
 import '../data/tx_flow.dart';
 import '../data/wallet_repository.dart';
@@ -38,13 +39,22 @@ const int _unbondCsv = (1 << 22) | 2532;
 final BigInt _stakeFeeMargin = BigInt.from(10000000);
 
 class StakeScreen extends StatefulWidget {
-  const StakeScreen({super.key});
+  const StakeScreen({super.key, this.then});
+
+  /// What the owner already chose for a stake in no pool, when the question was asked before
+  /// this screen opened (once at start-up): carried out here, with its one confirmation, rather
+  /// than asked again.
+  final IdleAnswer? then;
   @override
   State<StakeScreen> createState() => _StakeScreenState();
 }
 
 class _StakeScreenState extends State<StakeScreen> {
   final _amount = TextEditingController();
+  final _poolKey = GlobalKey<_PoolSectionState>();
+  final _stakesKey = GlobalKey<_StakesSectionState>();
+  bool _idleAsking = false;
+  bool _idleDone = false;
   String? _stakerKey;
   BigInt _tseq = BigInt.zero;
   bool _busy = false;
@@ -57,13 +67,57 @@ class _StakeScreenState extends State<StakeScreen> {
   @override
   void initState() {
     super.initState();
+    StakeHoldings.instance.addListener(_maybeAskIdle);
     _load();
   }
 
   @override
   void dispose() {
+    StakeHoldings.instance.removeListener(_maybeAskIdle);
     _amount.dispose();
     super.dispose();
+  }
+
+  /// A stake in no pool makes no blocks and earns nothing: ask its owner once what to do with it,
+  /// once the stakes, the pool board and the wallet's delegation have all been read, and carry out
+  /// the answer through the step it names, which asks for its own one confirmation. Nothing is
+  /// done without an answer; an unread delegation is never taken for "none".
+  Future<void> _maybeAskIdle() async {
+    if (_idleAsking || _idleDone || !mounted) return;
+    final pools = _poolKey.currentState;
+    final h = StakeHoldings.instance;
+    if (pools == null || !pools.readOk || h.readAt == null) return;
+    _idleAsking = true;
+    try {
+      final store = await PrefsIdleAnswers.open();
+      final then = widget.then;
+      final idle = idleStakes(h.stakes,
+          delegated: pools.delegation != null,
+          waitingJoin: h.waitingJoin,
+          answered: then != null ? const [] : store.read());
+      if (idle.isEmpty || !mounted) {
+        _idleDone = true;
+        return;
+      }
+      final offered = smallestProducingFirst(pools.choices);
+      final pool = offered.isEmpty ? null : offered.first;
+      final answer = then ?? await askAboutIdleStake(context, idle: idle, pool: pool, tip: pools.tip);
+      _idleDone = true;
+      switch (answer) {
+        case IdleAnswer.join:
+          if (pool != null && await pools.joinPool(pool.signer)) await markAnswered(store, idle);
+        case IdleAnswer.takeBack:
+          final ready = idle.where((s) => s.state == 'unbondable').toList();
+          if (ready.isNotEmpty && await (_stakesKey.currentState?.takeBack(ready.first) ?? Future.value(false))) {
+            await markAnswered(store, [ready.first]);
+          }
+        case IdleAnswer.notNow:
+        case null:
+          await markAnswered(store, idle);
+      }
+    } finally {
+      _idleAsking = false;
+    }
   }
 
   /// What staking has paid, and a DRY RUN of what would be converted.
@@ -276,9 +330,9 @@ class _StakeScreenState extends State<StakeScreen> {
               icon: Icons.lock_outline,
               onPressed: _busy ? null : _stake),
           const SizedBox(height: 26),
-          const _PoolSection(plain: true),
+          _PoolSection(key: _poolKey, plain: true, onRead: _maybeAskIdle),
           const SizedBox(height: 26),
-          const StakesSection(plain: true),
+          StakesSection(key: _stakesKey, plain: true),
           const SizedBox(height: 26),
           RewardsCard(
             totals: _rewardTotals,
@@ -345,9 +399,9 @@ class _StakeScreenState extends State<StakeScreen> {
                 'about two weeks (2,016 Bitcoin blocks) later. Only stake what you can lock for a month.',
               ),
               const SizedBox(height: 26),
-              const StakesSection(),
+              StakesSection(key: _stakesKey),
               const SizedBox(height: 26),
-              const _PoolSection(),
+              _PoolSection(key: _poolKey, onRead: _maybeAskIdle),
             ]),
           ),
           BottomActionBar(children: [
@@ -457,7 +511,10 @@ class _StakesSectionState extends State<StakesSection> {
     return ok == true;
   }
 
-  Future<void> _step(core.StakeEntry s, {required bool unbond}) async {
+  /// Take back [s] (unbond it), after its one confirmation. Whether it was sent.
+  Future<bool> takeBack(core.StakeEntry s) => _step(s, unbond: true);
+
+  Future<bool> _step(core.StakeEntry s, {required bool unbond}) async {
     final amount = '${formatAtoms(s.value.toString(), 8)} tSEQ';
     final plain = widget.plain;
     final n = formatAtoms(s.value.toString(), 8);
@@ -477,10 +534,13 @@ class _StakesSectionState extends State<StakesSection> {
             'The unbonding period is over: this moves it back into your wallet, where it can be '
                 'spent. The network fee is taken from it.',
             'Return');
-    if (!ok || !mounted) return;
-    if (!await WalletRepository.instance.requirePaymentAuth()) return _snack('Authentication failed or cancelled.');
+    if (!ok || !mounted) return false;
+    if (!await WalletRepository.instance.requirePaymentAuth()) {
+      _snack('Authentication failed or cancelled.');
+      return false;
+    }
     final m = await WalletRepository.instance.readMnemonic();
-    if (m == null) return;
+    if (m == null) return false;
     setState(() => _busy = s.txid);
     try {
       final raw = unbond
@@ -491,8 +551,10 @@ class _StakesSectionState extends State<StakesSection> {
       final txid = await core.broadcastStakeStep(esploraUrl: Backend.esplora, txHex: raw);
       _snack(plain ? (unbond ? StakeWords.takeBack : StakeWords.returnToWallet) : '${unbond ? 'Unbonding' : 'Returning to your wallet'} · ${txid.substring(0, 16)}…');
       await _load();
+      return true;
     } catch (e) {
       _snack('Failed: ${friendlyError(e)}');
+      return false;
     } finally {
       if (mounted) setState(() => _busy = null);
     }
@@ -605,10 +667,13 @@ class _Pool {
 /// producing them, which a phone cannot promise, so it lives only in the node
 /// wallet.
 class _PoolSection extends StatefulWidget {
-  const _PoolSection({this.plain = false});
+  const _PoolSection({super.key, this.plain = false, this.onRead});
 
   /// Default mode: plain words, each pool by whether it is producing and what it pays, no keys.
   final bool plain;
+
+  /// Called after each read of the board and the wallet's delegation.
+  final VoidCallback? onRead;
   @override
   State<_PoolSection> createState() => _PoolSectionState();
 }
@@ -639,6 +704,28 @@ Future<void> _rememberSigner(String signer) async {
 }
 
 class _PoolSectionState extends State<_PoolSection> {
+  /// Whether the wallet's delegation has been read without an error, so that no record means
+  /// no delegation.
+  bool get readOk => _read && _error == null && !_loading;
+  core.DelegationRecord? get delegation => _deleg;
+  int? get tip => _tip;
+
+  /// The board's pools, as the question about a stake in no pool weighs them.
+  List<PoolChoice> get choices => [
+        for (final p in _pools)
+          PoolChoice(
+              signer: p.signer, weight: p.weight, reliability: p.reliability, eligible: p.eligible, declared: p.declared),
+      ];
+
+  /// Join (or move to) [signer] through the usual step and its one confirmation. Whether it was sent.
+  Future<bool> joinPool(String signer) async {
+    if (!mounted) return false;
+    setState(() => _selected = signer);
+    return _delegate();
+  }
+
+  bool _read = false;
+  int? _tip;
   List<_Pool> _pools = const [];
   BigInt _networkWeight = BigInt.zero;
   int _stakers = 0;
@@ -699,7 +786,15 @@ class _PoolSectionState extends State<_PoolSection> {
     } catch (e) {
       if (mounted) setState(() => _error = friendlyError(e));
     }
+    try {
+      final r = await http
+          .get(Uri.parse('${Backend.esplora}/blocks/tip/height'), headers: Backend.authHeaders)
+          .timeout(const Duration(seconds: 15));
+      if (r.statusCode == 200) _tip = int.tryParse(r.body.trim());
+    } catch (_) {}
+    _read = true;
     if (mounted) setState(() => _loading = false);
+    widget.onRead?.call();
   }
 
   /// Everything worth probing for a record of ours, in the ORDER it should be
@@ -728,13 +823,22 @@ class _PoolSectionState extends State<_PoolSection> {
 
   String? _status;
 
-  Future<void> _delegate() async {
+  Future<bool> _delegate() async {
     final plain = widget.plain;
     final target = _selected;
-    if (target == null) return _snack(plain ? StakeWords.chooseFirst : 'Choose a pool first');
+    if (target == null) {
+      _snack(plain ? StakeWords.chooseFirst : 'Choose a pool first');
+      return false;
+    }
     final d = _deleg;
-    if (d != null && d.signer == target) return _snack('You are already in that pool');
-    if (plain && StakeHoldings.instance.stakes.isEmpty) return _snack(StakeWords.noStakeYet);
+    if (d != null && d.signer == target) {
+      _snack('You are already in that pool');
+      return false;
+    }
+    if (plain && StakeHoldings.instance.stakes.isEmpty) {
+      _snack(StakeWords.noStakeYet);
+      return false;
+    }
 
     final moving = d != null;
     // A first membership is a small payment of the wallet's own tSEQ on the chain: moved out of the
@@ -764,14 +868,14 @@ class _PoolSectionState extends State<_PoolSection> {
         if (mounted) setState(() => _status = null);
       } on OnChainRefusal catch (e) {
         if (mounted) setState(() => _status = e.message);
-        return;
+        return false;
       } catch (e) {
         if (mounted) setState(() => _status = friendlyError(e));
-        return;
+        return false;
       } finally {
         if (mounted) setState(() => _busy = false);
       }
-      if (!mounted) return;
+      if (!mounted) return false;
     }
     final name = StakeWords.poolName(target);
     final ok = await showDialog<bool>(
@@ -799,7 +903,7 @@ class _PoolSectionState extends State<_PoolSection> {
         ],
       ),
     );
-    if (ok != true || !mounted) return;
+    if (ok != true || !mounted) return false;
 
     setState(() => _busy = true);
     await _rememberSigner(target);
@@ -813,7 +917,7 @@ class _PoolSectionState extends State<_PoolSection> {
         if (m == null) throw Exception('wallet unavailable');
         final raw = await core.buildDelegationSpend(
             mnemonic: m, esploraUrl: Backend.esplora, rotateTo: target,
-            probeSigners: await _probeSigners());
+            probeSigners: await _probeSigners(), fee: await poolFeeParam());
         final txid = await core.xchainSeqBroadcast(seqEsplora: Backend.esplora, txHex: raw);
         _snack(plain ? StakeWords.moved(name) : 'Moving pool · ${txid.substring(0, 16)}…');
       } else {
@@ -821,25 +925,31 @@ class _PoolSectionState extends State<_PoolSection> {
         _snack(plain ? StakeWords.joined(name) : 'Delegated · ${txid.substring(0, 16)}…');
       }
       await _load();
+      return true;
     } catch (e) {
       _snack('Failed: ${friendlyError(e)}');
+      return false;
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
   /// A first delegation. The network accepts a record only from a transaction
-  /// spending a coin of the staking key, so a join is the wallet's payment to
-  /// that key, signed like any payment, and the record created from the coin;
-  /// the core broadcasts both. A coin already at the staking key (a join whose
-  /// record never went out) is used instead of a new payment.
+  /// spending a coin of the staking key and carrying that key's statement over
+  /// the record, so a join is the wallet's payment to that key, signed like any
+  /// payment, and the record created from the coin; the core broadcasts both. A
+  /// coin already at the staking key (a join whose record never went out, or was
+  /// not mined before its statement expired) is used instead of a new payment,
+  /// with a statement signed now.
   Future<String> _join(String target) async {
     final ok = await WalletRepository.instance.requirePaymentAuth();
     if (!ok) throw Exception('Authentication failed or cancelled.');
     final m = await WalletRepository.instance.readMnemonic();
     if (m == null) throw Exception('wallet unavailable');
+    // The record's own transaction pays in tSEQ, the coins it moves, at the node's rate.
+    final fee = await poolFeeParam();
     final resumed = await core.delegateWithKeyCoin(
-        mnemonic: m, esploraUrl: Backend.esplora, signerPubkey: target);
+        mnemonic: m, esploraUrl: Backend.esplora, signerPubkey: target, fee: fee);
     if (resumed != null) return resumed;
     // The payment moves tSEQ to the staking key; its fee follows the wallet rule.
     final pset = await core.buildDelegateTx(
@@ -849,7 +959,7 @@ class _PoolSectionState extends State<_PoolSection> {
         feeAsset: await walletFeeParam(m, moved: SeqAssets.policy));
     final signed = await core.signPset(mnemonic: m, pset: pset);
     return core.broadcastDelegation(
-        mnemonic: m, esploraUrl: Backend.esplora, pset: signed, signerPubkey: target);
+        mnemonic: m, esploraUrl: Backend.esplora, pset: signed, signerPubkey: target, fee: fee);
   }
 
   Future<void> _leave() async {
@@ -882,7 +992,7 @@ class _PoolSectionState extends State<_PoolSection> {
       if (m == null) throw Exception('wallet unavailable');
       final raw = await core.buildDelegationSpend(
           mnemonic: m, esploraUrl: Backend.esplora, rotateTo: null,
-          probeSigners: await _probeSigners());
+          probeSigners: await _probeSigners(), fee: await poolFeeParam());
       final txid = await core.xchainSeqBroadcast(seqEsplora: Backend.esplora, txHex: raw);
       _snack(widget.plain ? StakeWords.left : 'Left the pool · ${txid.substring(0, 16)}…');
       await _load();
@@ -972,6 +1082,11 @@ class _PoolSectionState extends State<_PoolSection> {
         ],
         const SizedBox(height: 10),
       ],
+      if (d == null && StakeHoldings.instance.waitingJoin > BigInt.zero) ...[
+        WarnCallout(StakeWords.unfinishedJoin(formatAtoms(StakeHoldings.instance.waitingJoin.toString(), 8)),
+            key: const ValueKey('poolUnfinished')),
+        const SizedBox(height: 10),
+      ],
       if (_status != null) ...[
         Text(_status!, key: const ValueKey('poolStatus'), style: AmbraText.muted),
         const SizedBox(height: 10),
@@ -1045,6 +1160,10 @@ class _PoolSectionState extends State<_PoolSection> {
           if (d != null) _Kv('In the record', '${formatAtoms(d.value.toString(), 8)} tSEQ'),
         ]),
       ),
+      if (d == null && StakeHoldings.instance.waitingJoin > BigInt.zero) ...[
+        const SizedBox(height: 10),
+        WarnCallout(StakeWords.unfinishedJoin(formatAtoms(StakeHoldings.instance.waitingJoin.toString(), 8))),
+      ],
       for (final w in _warnings) ...[
         const SizedBox(height: 10),
         WarnCallout(w),
@@ -1231,4 +1350,57 @@ class _RewardsCardState extends State<RewardsCard> {
       ]),
     );
   }
+}
+
+/// The question about stakes in no pool (Sequentia #446), asked once: join one of the smallest
+/// pools producing its share, take a stake back (only once its lock has passed; until then the
+/// question says when), or not now. Choosing names the step; the step then asks for its own one
+/// confirmation, so nothing happens from the question alone.
+Future<IdleAnswer?> askAboutIdleStake(BuildContext context,
+    {required List<core.StakeEntry> idle, PoolChoice? pool, int? tip}) {
+  final total = idle.fold(BigInt.zero, (a, s) => a + s.value);
+  final ready = idle.any((s) => s.state == 'unbondable');
+  final locked = idle.firstWhere((s) => s.state == 'bonded', orElse: () => idle.first);
+  Widget option(Key key, String label, String why, IdleAnswer answer) => Padding(
+        padding: const EdgeInsets.only(top: 12),
+        child: InkWell(
+          key: key,
+          onTap: () => Navigator.pop(context, answer),
+          child: AmbraCard(
+            padding: const EdgeInsets.all(12),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(label, style: const TextStyle(color: AmbraColors.amber2, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 4),
+              Text(why, style: AmbraText.sub),
+            ]),
+          ),
+        ),
+      );
+  return showDialog<IdleAnswer>(
+    context: context,
+    builder: (_) => AlertDialog(
+      key: const ValueKey('idleQuestion'),
+      backgroundColor: AmbraColors.panel,
+      title: const Text(StakeWords.idleTitle, style: AmbraText.title),
+      content: SingleChildScrollView(
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text(StakeWords.idleBody(formatAtoms(total.toString(), 8)), style: AmbraText.muted),
+          if (pool != null)
+            option(const ValueKey('idleJoin'), StakeWords.idleJoin(StakeWords.poolName(pool.signer)),
+                StakeWords.idleJoinWhy, IdleAnswer.join)
+          else
+            const Padding(padding: EdgeInsets.only(top: 12), child: Text(StakeWords.idleNoPool, style: AmbraText.sub)),
+          if (ready)
+            option(const ValueKey('idleTakeBack'), StakeWords.idleTakeBack, StakeWords.idleTakeBackWhy,
+                IdleAnswer.takeBack)
+          else
+            Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Text(StakeWords.idleLocked(plainStakeStatus(locked, tip: tip)),
+                    key: const ValueKey('idleLocked'), style: AmbraText.sub)),
+          option(const ValueKey('idleNotNow'), StakeWords.idleNotNow, StakeWords.idleNotNowWhy, IdleAnswer.notNow),
+        ]),
+      ),
+    ),
+  );
 }

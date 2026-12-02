@@ -1,7 +1,9 @@
+import 'dart:convert';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:http/http.dart' as http;
 import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
@@ -45,6 +47,7 @@ import '../data/registry_service.dart';
 import '../data/seqln_keys.dart' as lnkeys;
 import '../data/site_link.dart' show SiteLinkWords;
 import '../data/site_service.dart';
+import '../data/idle_stake.dart';
 import '../data/stakes.dart';
 import '../data/subasset_buy_service.dart';
 import '../data/subasset_sell_service.dart';
@@ -261,6 +264,40 @@ class BalanceTab extends StatefulWidget {
 }
 
 class _BalanceTabState extends State<BalanceTab> {
+  /// Whether the question about a stake in no pool has had its one chance this run.
+  static bool _idleAskedThisRun = false;
+
+  /// Once per run, after the stakes are first read: a stake in no pool whose question has never
+  /// been answered is asked about here (Sequentia #446), and the answer is carried out on the Stake
+  /// screen with its own confirmation. The delegation is read again with the pool board's signers
+  /// as probes first, so that a membership this device never made is not taken for none.
+  Future<void> _askIdleAtStartup(String m) async {
+    final h = StakeHoldings.instance;
+    if (_idleAskedThisRun || h.readAt == null || h.error != null || h.stakes.isEmpty) return;
+    _idleAskedThisRun = true;
+    try {
+      final store = await PrefsIdleAnswers.open();
+      final r = await http.get(Uri.parse(Backend.pools)).timeout(const Duration(seconds: 20));
+      if (r.statusCode != 200) return;
+      final pools = poolChoicesFrom(jsonDecode(r.body));
+      final hints = (await SharedPreferences.getInstance()).getStringList(StakeHoldings.hintKey) ?? const <String>[];
+      final d = await core.findDelegation(
+          mnemonic: m, esploraUrl: Backend.esplora, probeSigners: {...hints, for (final p in pools) p.signer}.toList());
+      final idle = idleStakes(h.stakes, delegated: d != null, waitingJoin: h.waitingJoin, answered: store.read());
+      if (idle.isEmpty || !mounted) return;
+      final offered = smallestProducingFirst(pools);
+      final answer = await askAboutIdleStake(context, idle: idle, pool: offered.isEmpty ? null : offered.first);
+      if (answer == null || answer == IdleAnswer.notNow) {
+        await markAnswered(store, idle);
+        return;
+      }
+      if (!mounted) return;
+      unawaited(Navigator.of(context).push(MaterialPageRoute(builder: (_) => StakeScreen(then: answer))));
+    } catch (_) {
+      // A question that cannot be asked now is asked on the Stake screen instead.
+    }
+  }
+
   core.WalletSync? _sync;
   /// When the scan that gave [_sync] began: a board the leaf wallet broadcast before it is held
   /// in that reading (LeafService.onchainLessBoards).
@@ -405,7 +442,7 @@ class _BalanceTabState extends State<BalanceTab> {
       if (s.balances.any((b) => !named.contains(b.assetId))) unawaited(_refreshLn(m, s.balances));
       // What is staked is the holder's Sequence token and counts in its figure; read
       // from the explorer at most every few minutes (the stake screen reads it at once).
-      unawaited(StakeHoldings.instance.refresh(m));
+      unawaited(StakeHoldings.instance.refresh(m).then((_) => _askIdleAtStartup(m)));
       if (mounted) {
         setState(() {
           _sync = s;

@@ -82,7 +82,8 @@ module that implements it.
   the chain), Lightning (the wallet's own channels in a `CHANNELD_*` state, its share with the
   channel reserve, `balance_units`, or `spendable_units` from an LSP that does not report
   it) and, for the Sequence token, what is staked (each bonded stake under either lock,
-  each unbonding output not yet returned, and the delegation record; a stake returned to
+  each unbonding output not yet returned, the delegation record, and the coin of a pool
+  membership that did not finish; a stake returned to
   the wallet is on-chain again and counted there once), and what the wallet holds that
   cannot move before a date (see "What vests later" below). User mode shows one figure per
   row; a tap on the row shows what is staked, if any. What is still arriving is in the figure
@@ -912,6 +913,19 @@ module that implements it.
   are moved out to the wallet's address first when a stake or a first pool membership needs
   them (`app/lib/src/data/on_chain_need.dart`). Developer mode shows the staking key, lock
   heights and the pools' keys and full payout policies.
+- A stake in no pool makes no blocks and earns nothing, so the wallet asks about it once
+  (`app/lib/src/data/idle_stake.dart`): on the Stake screen, and once at start-up. The
+  question offers the smallest pool producing its share (spreading stake keeps any one
+  pool from holding too much of it) and **Take it back** for a stake whose lock has
+  passed, or says when a locked stake can be taken back, beside **Not now**. Each answer
+  goes through the step it names, with that step's own confirmation; the wallet never
+  joins a pool or takes a stake back by itself, and an answered question does not return.
+- Joining or moving to a pool creates a record that carries the staking key's signed
+  statement over it, which the chain requires of every new record. Its fee is paid in
+  tSEQ, the coins it moves, sized from the transaction at the wallet's usual rate and the
+  node's rate for tSEQ. A join whose record was never mined leaves its coin at the
+  staking key: the wallet counts it, says so on the Stake screen, and the next join
+  finishes from it with a fresh statement.
 - Faucet screen requesting BTC, tSEQ, USDX, EURX, GOLD, SILVR, or OILX from the public
   testnet faucet, once per wallet, with what the wallet has already received shown on
   its buttons.
@@ -1053,8 +1067,13 @@ cargo test --test smoke --test signer_conformance --test payment_limit --test se
 cargo test --test sync -- --nocapture
 
 # Staking against a local sequentiad on a private elementsregtest chain: pools
-# (join, move and leave confirmed in blocks, wrong signatures refused by a block) and
-# stakes under both locks found, unbonded and returned (early steps refused by a block)
+# (join, move and leave confirmed in blocks, each new record with its statement; wrong
+# signatures, a record without its statement and one past its statement's expiry
+# refused by a block; fees at the relay floor at the testnet's rate for tSEQ) and stakes
+# under both locks found, unbonded and returned (early steps refused by a block).
+# TEST_RUNNER_PORT_MIN keeps the nodes' ports to the 2,000 above it; STAKE_RECORDS_DATADIR
+# puts their data elsewhere (a memory disk). The cases that need the stake-authorization
+# rule say SKIPPED on a sequentiad without it.
 SEQUENTIAD_EXEC=/path/to/sequentiad cargo test --test stake_records -- --nocapture
 
 # Contract spends against a local sequentiad: a faucet drip and a Pignus vault

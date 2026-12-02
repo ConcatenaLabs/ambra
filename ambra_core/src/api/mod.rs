@@ -2206,6 +2206,25 @@ fn controller_and_signer(
     Ok((secret, signer))
 }
 
+/// What a pool membership's own transactions pay: the wallet's rate, in the
+/// Sequence token at `fee`'s rate, the node's rate for that token. They spend
+/// only the staking key's Sequence token, so `fee` must name that token; it is
+/// a refusal, never a substitution, when it does not.
+fn sequence_fee(fee: &FeeAsset) -> Result<crate::staking::StakeFee> {
+    let policy = *crate::sequentia_testnet().policy_asset();
+    if AssetId::from_str(&fee.asset_id).map_err(rerr)? != policy {
+        return Err(err(
+            "a pool membership's own transactions pay their fee in tSEQ, the coins they move".to_string(),
+        ));
+    }
+    debug_assert_eq!(
+        crate::staking::WALLET_REFERENCE_RATE_KVB as f32,
+        DEFAULT_FEERATE_SAT_KVB,
+        "the staking fee is the wallet's own rate"
+    );
+    crate::staking::StakeFee::at_node_rate(fee.rate)
+}
+
 /// A fresh unblinded receive script of this wallet: where the coins of a record
 /// spend, or of a staking key coin beyond a record, come back to. Unblinded
 /// because those transactions create explicit outputs.
@@ -2243,18 +2262,23 @@ pub fn build_delegate_tx(
 }
 
 /// Join a pool, step two: finalize the signed PSET from [`build_delegate_tx`],
-/// build the record from the coin it pays the staking key, and broadcast both,
-/// the payment first. Returns the record transaction's id.
+/// build the record and the staking key's statement over it from the coin it
+/// pays the staking key, and broadcast both, the payment first. Returns the
+/// record transaction's id. `fee` is the node's rate for the Sequence token,
+/// which the record's transaction pays its fee in, at the wallet's own rate.
 ///
 /// Nothing is broadcast unless the record can be built. Should the payment go
-/// out and the record not, [`delegate_with_key_coin`] finishes the join from
-/// the coin the payment left at the staking key.
+/// out and the record not, or the record not be mined before its statement
+/// expires, [`delegate_with_key_coin`] finishes the join from the coin the
+/// payment left at the staking key.
 pub fn broadcast_delegation(
     mnemonic: String,
     esplora_url: String,
     pset: String,
     signer_pubkey: String,
+    fee: FeeAsset,
 ) -> Result<String> {
+    let fee = sequence_fee(&fee)?;
     let (secret, signer) = controller_and_signer(&mnemonic, &signer_pubkey)?;
     let descriptor = crate::descriptor_from_mnemonic(&mnemonic).map_err(err)?;
     let wollet = crate::build_wollet(&descriptor).map_err(err)?;
@@ -2268,20 +2292,24 @@ pub fn broadcast_delegation(
         &secret,
         &signer,
         change,
+        &fee,
     )?;
     clear_scan_marks(); // spent UTXOs changed; make the next sync actually rescan
     Ok(txid)
 }
 
-/// Finish a join whose record never went out, from the coin its payment left
-/// at the staking key's `P2WPKH`. Returns the record transaction's id, or
-/// `None` when there is no such coin and the join starts with
-/// [`build_delegate_tx`].
+/// Finish a join whose record never went out, or was not mined before its
+/// statement expired, from the coin its payment left at the staking key's
+/// `P2WPKH`, with a statement signed now. Returns the record transaction's id,
+/// or `None` when there is no such coin and the join starts with
+/// [`build_delegate_tx`]. `fee` as for [`broadcast_delegation`].
 pub fn delegate_with_key_coin(
     mnemonic: String,
     esplora_url: String,
     signer_pubkey: String,
+    fee: FeeAsset,
 ) -> Result<Option<String>> {
+    let fee = sequence_fee(&fee)?;
     let (secret, signer) = controller_and_signer(&mnemonic, &signer_pubkey)?;
     let change = fresh_unblinded_spk(&mnemonic, &esplora_url)?;
     crate::staking::join_with_key_coin(
@@ -2290,7 +2318,24 @@ pub fn delegate_with_key_coin(
         &secret,
         &signer,
         change,
+        &fee,
     )
+}
+
+/// The Sequence token a join paid the staking key that no record has spent
+/// (none, unless a join was interrupted), in atoms. It is the holder's: the
+/// wallet counts it, and the next join finishes from it with
+/// [`delegate_with_key_coin`]. The wallet's own scan never sees that key.
+pub fn waiting_join_atoms(mnemonic: String, esplora_url: String) -> Result<u64> {
+    let controller = crate::staking::public_bytes(&crate::staking::staker_secret(&mnemonic)?);
+    Ok(crate::staking::join_coins(
+        &crate::staking::StakeChain::testnet(),
+        &esplora_url,
+        &controller,
+    )?
+    .iter()
+    .map(|c| c.value)
+    .sum())
 }
 
 /// This wallet's live delegation, or `None`.
@@ -2315,7 +2360,10 @@ pub fn find_delegation(
 
 /// Spend this wallet's delegation record: move to another pool (`rotate_to`
 /// set), or leave (`rotate_to` empty). Returns the raw signed transaction hex to
-/// broadcast with [`xchain_seq_broadcast`].
+/// broadcast with [`xchain_seq_broadcast`] at once: a move carries the staking
+/// key's statement over its new record, valid for 144 blocks from the tip it
+/// was built at. The fee, the wallet's rate in the Sequence token at `fee`'s
+/// rate, comes out of the record.
 ///
 /// Moving spends the old record and creates the new one in ONE transaction.
 /// Consensus permits at most one live record per staking key, so leaving and
@@ -2333,7 +2381,9 @@ pub fn build_delegation_spend(
     esplora_url: String,
     rotate_to: Option<String>,
     probe_signers: Vec<String>,
+    fee: FeeAsset,
 ) -> Result<String> {
+    let fee = sequence_fee(&fee)?;
     let rec = find_delegation(mnemonic.clone(), esplora_url.clone(), probe_signers)?
         .ok_or_else(|| err("this wallet is not delegating".to_string()))?;
     let rotate_bytes = match rotate_to.as_deref().map(str::trim) {
@@ -2357,6 +2407,7 @@ pub fn build_delegation_spend(
         &crate::staking::staker_secret(&mnemonic)?,
         rotate_bytes,
         reclaim_spk,
+        &fee,
     )?;
     Ok(raw_hex)
 }

@@ -11,8 +11,16 @@
 //! transaction Ambra broadcasts goes through that `POST /tx`, and the tip it
 //! signs for is the one `/blocks/tip/height` reports.
 //!
+//! Every record Ambra creates, by a join or a move, carries the staking key's
+//! statement over it at output 1, which each case checks (index, expiry, and the
+//! signature under the staking key over this chain, the record's script and the
+//! first input); each fee is checked against the node's own vsize. Ambra's fee
+//! here is its usual rate (2,000 reference atoms per 1000 vbytes) at the node's
+//! rate for the Sequence token, 1:1 on these chains.
+//!
 //! `records_from_block_one`, on a chain with the second generation of stake
-//! records and the record hardening from block 1 (every new chain):
+//! records, the record hardening and (on a node that has it) the
+//! stake-authorization rule from block 1 (every new chain):
 //!
 //! - the join the app made before (a record paid from wallet coins alone) is
 //!   refused by the mempool and by a block (`bad-delegation-unauthorized`),
@@ -20,9 +28,11 @@
 //!   the record created from that coin;
 //! - the join, found again through the staking key's history alone;
 //! - a move, signed for the next block; the same move signed the legacy way is
-//!   refused by the mempool and a block;
+//!   refused by the mempool and a block, and so is the same move without its
+//!   statement (`bad-record-auth`; a node without the rule takes it);
 //! - a leave; then a join finished from a coin already at the staking key (the
-//!   recovery path when a join's record never went out), and a second leave;
+//!   recovery path when a join's record never went out), the same record
+//!   without its statement refused (`bad-record-auth`), and a second leave;
 //! - a record spend with no readable tip is refused before anything is built.
 //!
 //! `records_across_the_fork_height`, on a chain switching at height 14, the way
@@ -30,6 +40,21 @@
 //! signed the legacy way; the second-generation one refused by a block), and a
 //! leave in the first block at it (signed the second-generation way; the legacy
 //! one refused by a block).
+//!
+//! `records_with_the_rule_far_off` (a node with the rule, its height at 1000):
+//! the join and a move with their statements are mined, and a move without one
+//! is still taken below the height.
+//!
+//! `a_join_finishes_after_its_statement_expired` (a node with the rule;
+//! statements last two blocks here): a join's record kept out of blocks past
+//! its expiry is dropped by the node and refused by the mempool and a block
+//! (`bad-record-auth-expired`); its coin is back at the staking key, counted,
+//! and the join finishes from it with a fresh statement.
+//!
+//! `records_at_the_floor_rate`: with the node holding the Sequence token at
+//! the testnet's rate, a join, a move and a leave paying the relay floor are
+//! relayed on the default policy and mined; the move one atom short of the
+//! floor is refused (`min relay fee not met`).
 //!
 //! `stakes_under_both_locks`: a stake under the height lock the web wallet and
 //! the extension bond with and one under the time lock the app bonds with, both
@@ -45,6 +70,11 @@
 //! SEQUENTIAD_EXEC=/path/to/sequentiad cargo test --test stake_records -- --nocapture
 //! ```
 //!
+//! `TEST_RUNNER_PORT_MIN` keeps every port to the 2,000 above it, and
+//! `STAKE_RECORDS_DATADIR` puts the nodes' data elsewhere (a memory disk).
+//! Whether the node has the stake-authorization rule is read from its
+//! `-help-debug`; the two cases that need it say SKIPPED on a node without it.
+//!
 //! Without it the tests fail and say what they need: a test that cannot run
 //! must not pass.
 
@@ -57,7 +87,7 @@ use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 use ambra_core::api::DelegationRecord;
-use ambra_core::staking::{self, StakeChain, DELEGATION_AUTHORIZATION_ATOMS};
+use ambra_core::staking::{self, StakeChain, StakeFee, DELEGATION_AUTHORIZATION_ATOMS};
 use lwk_common::{ElementsParamsBuilder, Network, Signer as _};
 use lwk_signer::SwSigner;
 use lwk_wollet::bitcoin::bip32::ChildNumber;
@@ -72,15 +102,29 @@ use lwk_wollet::elements::{
     Transaction, TxIn, TxInWitness, TxMerkleNode, TxOut, TxOutWitness, Txid,
 };
 use lwk_wollet::{
-    build_delegation_spend_tx, sequentia_stake_script, Chain, DelegationSpendPlan,
-    DownloadTxResult, StakeRecordSigning, TxBuilder, Update, Wollet, WolletBuilder,
-    WolletDescriptor,
+    build_delegation_spend_tx, parse_delegation_script, parse_record_statement,
+    record_statement_hash, sequentia_stake_script, sign_key_coin_input, sign_stake_record_input,
+    Chain, DelegationSpendPlan, DownloadTxResult, StakeRecordSigning, TxBuilder, Update, Wollet,
+    WolletBuilder, WolletDescriptor, RECORD_STATEMENT_EXPIRY_BLOCKS,
 };
 use serde_json::{json, Value as Json};
 
 const COIN: u64 = 100_000_000;
 /// The PSET fee rate Ambra applies by default, atoms per 1000 vbytes.
 const FEE_RATE: f32 = 2_000.0;
+/// The node's rate for the Sequence token on these chains: a custom chain
+/// lists it at 1:1 (`getfeeexchangerates`, checked in [`fund`]).
+const SEQUENCE_RATE: u64 = 100_000_000;
+/// The testnet's rate for it in its fee feed when these tests were written.
+const TESTNET_SEQUENCE_RATE: u64 = 17_469_477;
+/// The node's default relay floor (`DEFAULT_MIN_RELAY_TX_FEE`), reference
+/// atoms per 1000 vbytes.
+const RELAY_FLOOR_KVB: u64 = 100;
+/// The rejection of a record without its key's statement, from the
+/// stake-authorization height.
+const NO_STATEMENT: &str = "bad-record-auth";
+/// The rejection of a statement past its expiry.
+const EXPIRED: &str = "bad-record-auth-expired";
 /// The chain's unbonding period (blocks), hence the bond's relative lock.
 const UNBONDING: u32 = 5;
 /// Blocks an unbonding output waits before its claim (`-posunbonddepth`): on a
@@ -100,12 +144,29 @@ const FALSE_RESULT: &str =
 
 // --- the node ------------------------------------------------------------------
 
+/// A port nothing listens on. With `TEST_RUNNER_PORT_MIN` set, taken from the
+/// 2,000 ports above it, in turn, so that suites running beside each other on one
+/// machine keep to their own ranges; without it, one the system assigns.
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    bind_free().local_addr().unwrap().port()
+}
+
+fn bind_free() -> TcpListener {
+    use std::sync::atomic::{AtomicU16, Ordering};
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let Some(min) = std::env::var("TEST_RUNNER_PORT_MIN")
+        .ok()
+        .and_then(|v| v.parse::<u16>().ok())
+    else {
+        return TcpListener::bind("127.0.0.1:0").unwrap();
+    };
+    for _ in 0..2_000 {
+        let port = min + NEXT.fetch_add(1, Ordering::SeqCst) % 2_000;
+        if let Ok(l) = TcpListener::bind(("127.0.0.1", port)) {
+            return l;
+        }
+    }
+    panic!("no free port in the 2,000 above {min}");
 }
 
 fn try_rpc(port: u16, method: &str, params: Json) -> Result<Json, String> {
@@ -164,12 +225,28 @@ fn spawn(exe: &Path, dir: &Path, port: u16, args: &[String]) -> Child {
         .unwrap()
 }
 
+/// Whether the node under test carries the stake-authorization rule (it then
+/// takes `-posstakeauthheight`, which binds from block 1 on a custom chain).
+fn node_has_the_rule() -> bool {
+    let exe = std::env::var("SEQUENTIAD_EXEC")
+        .expect("stake_records needs SEQUENTIAD_EXEC set to a sequentiad binary");
+    let help = Command::new(exe)
+        .arg("-help-debug")
+        .output()
+        .expect("sequentiad -help-debug");
+    String::from_utf8_lossy(&help.stdout).contains("-posstakeauthheight=")
+}
+
 impl Node {
     fn start(name: &str, chain_args: Vec<String>) -> Node {
         let exe = std::env::var("SEQUENTIAD_EXEC")
             .expect("stake_records needs SEQUENTIAD_EXEC set to a sequentiad binary");
         let exe = PathBuf::from(exe);
-        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        // `STAKE_RECORDS_DATADIR` puts the nodes' data elsewhere (a memory disk).
+        let dir = std::env::var("STAKE_RECORDS_DATADIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from(env!("CARGO_TARGET_TMPDIR")))
+            .join(name);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let port = free_port();
@@ -258,6 +335,16 @@ impl Node {
             "the node accepts what it should refuse: {r}"
         );
         r["reject-reason"].as_str().unwrap().to_string()
+    }
+
+    /// The reason the mempool refuses `tx_hex`, or `None` when it accepts it.
+    fn mempool_verdict(&self, tx_hex: &str) -> Option<String> {
+        let r = &self.rpc("testmempoolaccept", json!([[tx_hex]]))[0];
+        if r["allowed"] == json!(true) {
+            None
+        } else {
+            Some(r["reject-reason"].as_str().unwrap_or("").to_string())
+        }
     }
 
     /// The live delegation of `controller`, per the node.
@@ -450,7 +537,7 @@ fn merkle_root(txs: &[Transaction]) -> TxMerkleNode {
 /// The Esplora endpoints Ambra's staking code reads, answered from the node.
 /// Returns the base URL.
 fn serve_explorer(rpc_port: u16) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = bind_free();
     let url = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
@@ -758,6 +845,9 @@ struct Ambra {
     staker_secret: SecretKey,
     staker: Vec<u8>,
     esplora: String,
+    /// What its staking transactions pay: the wallet's rate at the node's rate
+    /// for the Sequence token.
+    fee: StakeFee,
 }
 
 impl Ambra {
@@ -797,12 +887,14 @@ impl Ambra {
                 // the testnet's; the time lock is the one the app bonds with.
                 stake_csvs: vec![UNBONDING, staking::TIME_CSV],
                 unbond_depth: UNBOND_DEPTH,
+                statement_blocks: RECORD_STATEMENT_EXPIRY_BLOCKS,
             },
             signer: SwSigner::new(MNEMONIC, false).unwrap(),
             wollet,
             staker_secret,
             staker,
             esplora,
+            fee: StakeFee::at_node_rate(SEQUENCE_RATE).unwrap(),
         }
     }
 
@@ -845,8 +937,9 @@ impl Ambra {
         .unwrap()
     }
 
-    /// The same record spend Ambra builds, signed with `signing` regardless of
-    /// the height: the wrong-generation twin a negative case needs.
+    /// The same record spend Ambra builds (its statement included), signed with
+    /// `signing` regardless of the height: the wrong-generation twin a negative
+    /// case needs.
     fn spend_signed(
         &self,
         rec: &DelegationRecord,
@@ -864,14 +957,86 @@ impl Ambra {
             controller_secret: self.staker_secret,
             rotate_to,
             reclaim_spk,
-            fee_atoms: staking::DELEGATION_SPEND_FEE_ATOMS,
+            fee_atoms: 1_000,
             dust_floor: staking::DUST_FLOOR,
             locktime,
             signing,
+            genesis_hash: self.chain.genesis(),
+            expiry_height: self.chain.statement_expiry(locktime).unwrap(),
         })
         .unwrap();
         decode(&raw)
     }
+
+    /// `raw`, a record transaction Ambra built, with its statement taken out
+    /// and its one input signed again: what the app built before the rule.
+    fn without_statement(&self, raw: &str, spent: &SpentCoin) -> Transaction {
+        let mut tx = decode(raw);
+        assert!(
+            parse_record_statement(&tx.output[1].script_pubkey).is_some(),
+            "output 1 is the statement"
+        );
+        tx.output.remove(1);
+        match spent {
+            SpentCoin::KeyCoin(value) => {
+                sign_key_coin_input(&mut tx, 0, *value, &self.staker_secret).unwrap()
+            }
+            SpentCoin::Record(script, value, signing) => sign_stake_record_input(
+                &mut tx,
+                0,
+                script,
+                Value::Explicit(*value),
+                &self.staker_secret,
+                *signing,
+            )
+            .unwrap(),
+        }
+        tx
+    }
+}
+
+/// What a record transaction's one input spends, to sign it again.
+enum SpentCoin {
+    /// A coin of the staking key at its `P2WPKH`, of this value.
+    KeyCoin(u64),
+    /// A record, its script and value, signed this way.
+    Record(Script, u64, StakeRecordSigning),
+}
+
+/// The fee a transaction pays, in atoms.
+fn fee_paid(tx: &Transaction) -> u64 {
+    tx.output
+        .iter()
+        .find(|o| o.is_fee())
+        .and_then(|o| o.value.explicit())
+        .unwrap()
+}
+
+/// `tx` creates a record at output 0 and carries, at output 1, its
+/// controller's statement over it, for its first input, this chain, and
+/// `expiry`. Returns the record's value.
+fn assert_signed_record(tx: &Transaction, ambra: &Ambra, expiry: u32) -> u64 {
+    use lwk_wollet::elements::secp256k1_zkp::{schnorr, Message, XOnlyPublicKey};
+    let (controller, _) =
+        parse_delegation_script(&tx.output[0].script_pubkey).expect("output 0 is a record");
+    assert_eq!(controller, ambra.staker);
+    let (vout, exp, sig) = parse_record_statement(&tx.output[1].script_pubkey)
+        .expect("output 1 is the record's statement");
+    assert_eq!((vout, exp), (0, expiry), "names the record and the expiry");
+    let hash = record_statement_hash(
+        ambra.chain.genesis(),
+        &tx.output[0].script_pubkey,
+        tx.input[0].previous_output,
+        exp,
+    );
+    Secp256k1::verification_only()
+        .verify_schnorr(
+            &schnorr::Signature::from_slice(&sig).unwrap(),
+            &Message::from_digest(hash),
+            &XOnlyPublicKey::from_slice(&ambra.staker[1..]).unwrap(),
+        )
+        .expect("signed by the staking key");
+    tx.output[0].value.explicit().unwrap()
 }
 
 /// Teach the wallet its first scripts, which a scan of a blockchain backend
@@ -955,6 +1120,21 @@ fn fund(node: &mut Node, ambra: &mut Ambra, producer_wif: &str) {
     ambra.applied(&tx);
     node.restart_with_default_policy();
     ambra.esplora = serve_explorer(node.port);
+    assert_eq!(
+        sequence_rate(node, asset),
+        Some(SEQUENCE_RATE),
+        "the chain lists the Sequence token at 1:1"
+    );
+}
+
+/// The node's rate for the Sequence token: `getfeeexchangerates` names an asset
+/// by its label where it has one (`bitcoin` for the pegged asset).
+fn sequence_rate(node: &Node, asset: AssetId) -> Option<u64> {
+    let rates = node.rpc("getfeeexchangerates", json!([]));
+    rates
+        .get("bitcoin")
+        .or_else(|| rates.get(asset.to_string()))
+        .and_then(|r| r.as_u64())
 }
 
 /// Bond 50 coins to Ambra's staking key, through the wallet's PSET path.
@@ -983,6 +1163,7 @@ fn join(node: &Node, ambra: &mut Ambra, producer: &str, pool: &[u8]) -> (Transac
         TxBuilder::new(ambra.chain.network),
         &staker,
     ));
+    let tip = node.tip();
     let record = staking::join_with_signed(
         &ambra.chain,
         &ambra.esplora,
@@ -990,6 +1171,7 @@ fn join(node: &Node, ambra: &mut Ambra, producer: &str, pool: &[u8]) -> (Transac
         &ambra.staker_secret,
         pool,
         ambra.address_spk(6),
+        &ambra.fee,
     )
     .unwrap();
     let record = Txid::from_str(&record).unwrap();
@@ -1005,12 +1187,18 @@ fn join(node: &Node, ambra: &mut Ambra, producer: &str, pool: &[u8]) -> (Transac
         .as_str()
         .unwrap()
         .to_string();
+    let tx = decode(&raw);
+    let value = assert_signed_record(&tx, ambra, tip + RECORD_STATEMENT_EXPIRY_BLOCKS);
+    assert_eq!(node.vsize(&raw), staking::vsize_of(&raw).unwrap());
+    assert!(fee_paid(&tx) >= ambra.fee.atoms(node.vsize(&raw)));
+    assert_eq!(value + fee_paid(&tx), DELEGATION_AUTHORIZATION_ATOMS);
     println!(
-        "join: payment {} and record {record} in block {} (record tx {} vB, fee {} atoms)",
+        "join: payment {} and record {record} in block {} (record tx {} vB, fee {} atoms, record {value}, statement to {})",
         pay.txid(),
         node.tip(),
         node.vsize(&raw),
-        staking::DELEGATION_CREATE_FEE_ATOMS
+        fee_paid(&tx),
+        tip + RECORD_STATEMENT_EXPIRY_BLOCKS
     );
     (pay, record)
 }
@@ -1027,7 +1215,9 @@ fn spend(
     let rec = ambra
         .find(&[&current_signer(node, ambra)])
         .expect("delegating");
-    let signing = ambra.chain.signing_after(node.tip()).unwrap();
+    let tip = node.tip();
+    let signing = ambra.chain.signing_after(tip).unwrap();
+    let moving = rotate_to.is_some();
     let (raw, id) = staking::spend_delegation(
         &ambra.chain,
         &ambra.esplora,
@@ -1035,8 +1225,17 @@ fn spend(
         &ambra.staker_secret,
         rotate_to,
         ambra.address_spk(7),
+        &ambra.fee,
     )
     .unwrap();
+    let tx = decode(&raw);
+    if moving {
+        assert_signed_record(&tx, ambra, tip + RECORD_STATEMENT_EXPIRY_BLOCKS);
+    } else {
+        assert_eq!(tx.output.len(), 2, "a leave creates no record: the coins and the fee");
+    }
+    assert_eq!(node.vsize(&raw), staking::vsize_of(&raw).unwrap());
+    assert!(fee_paid(&tx) >= ambra.fee.atoms(node.vsize(&raw)));
     assert_eq!(
         staking::broadcast(&ambra.esplora, &raw).unwrap(),
         id.to_string()
@@ -1046,7 +1245,7 @@ fn spend(
         "{what} {id} in block {} signed {signing:?} ({} vB, fee {} atoms)",
         node.tip(),
         node.vsize(&raw),
-        staking::DELEGATION_SPEND_FEE_ATOMS
+        fee_paid(&tx)
     );
     (id, signing)
 }
@@ -1090,6 +1289,7 @@ fn records_from_block_one() {
         &pool_p,
         ambra.address_spk(6),
         node.tip(),
+        &ambra.fee,
     )
     .unwrap();
     refused_everywhere(
@@ -1117,7 +1317,16 @@ fn records_from_block_one() {
         (found.txid.as_str(), found.signer.as_str(), found.confirmed),
         (record.to_string().as_str(), pool_p.to_hex().as_str(), true)
     );
-    assert_eq!(found.value, staking::DELEGATION_RECORD_ATOMS);
+    let record_tx = decode(
+        node.rpc("getrawtransaction", json!([record.to_string()]))
+            .as_str()
+            .unwrap(),
+    );
+    assert_eq!(
+        found.value + fee_paid(&record_tx),
+        DELEGATION_AUTHORIZATION_ATOMS,
+        "the record holds the join's coin less its fee"
+    );
     println!(
         "found the join with no probe: {}:{} for {}",
         found.txid, found.vout, found.signer
@@ -1143,6 +1352,7 @@ fn records_from_block_one() {
         &ambra.staker_secret,
         Some(pool_q.clone()),
         Script::new(),
+        &ambra.fee,
     )
     .unwrap();
     refused_everywhere(
@@ -1154,6 +1364,29 @@ fn records_from_block_one() {
         &format!("script-verify-flag-failed {WRONG_HASH}"),
         &format!("script-verify-flag-failed {WRONG_HASH}"),
     );
+    // The same move without the staking key's statement over its new record.
+    let unsigned = ambra.without_statement(
+        &good_raw,
+        &SpentCoin::Record(
+            lwk_wollet::sequentia_delegation_script(&staker, &pool_p),
+            rec.value,
+            signing,
+        ),
+    );
+    if node_has_the_rule() {
+        refused_everywhere(
+            &node,
+            &producer,
+            &unsigned,
+            &[decode(&good_raw)],
+            "move without the statement (rule from block 1)",
+            NO_STATEMENT,
+            NO_STATEMENT,
+        );
+    } else {
+        assert_eq!(node.mempool_verdict(&hex_of(&unsigned)), None);
+        println!("a node without the rule takes the move without its statement as well");
+    }
     let (moved, _) = spend(&node, &ambra, &producer, Some(pool_q.clone()), "move");
     assert_eq!(node.delegation_of(&staker), Some(pool_q.to_hex()));
     // The move is found by probing its signer; without the hint the spent join
@@ -1175,7 +1408,8 @@ fn records_from_block_one() {
             &ambra.esplora,
             &ambra.staker_secret,
             &pool_p,
-            ambra.address_spk(8)
+            ambra.address_spk(8),
+            &ambra.fee,
         )
         .unwrap(),
         None,
@@ -1191,12 +1425,45 @@ fn records_from_block_one() {
     let coins = staking::key_coins(&ambra.chain, &ambra.esplora, &staker).unwrap();
     assert_eq!(coins.len(), 1);
     assert_eq!(coins[0].value, DELEGATION_AUTHORIZATION_ATOMS);
+    assert_eq!(
+        staking::join_coins(&ambra.chain, &ambra.esplora, &staker).unwrap(),
+        coins,
+        "the wallet counts the coin a join left waiting"
+    );
+    // Ambra's record from that coin, and the same without its statement.
+    let (create_raw, _) = staking::build_delegation_create(
+        &ambra.chain,
+        &coins[0],
+        &ambra.staker_secret,
+        &pool_p,
+        ambra.address_spk(8),
+        node.tip(),
+        &ambra.fee,
+    )
+    .unwrap();
+    let unsigned =
+        ambra.without_statement(&create_raw, &SpentCoin::KeyCoin(coins[0].value));
+    if node_has_the_rule() {
+        refused_everywhere(
+            &node,
+            &producer,
+            &unsigned,
+            &[decode(&create_raw)],
+            "join without the statement (rule from block 1)",
+            NO_STATEMENT,
+            NO_STATEMENT,
+        );
+    } else {
+        assert_eq!(node.mempool_verdict(&hex_of(&unsigned)), None);
+        println!("a node without the rule takes the join without its statement as well");
+    }
     let resumed = staking::join_with_key_coin(
         &ambra.chain,
         &ambra.esplora,
         &ambra.staker_secret,
         &pool_p,
         ambra.address_spk(8),
+        &ambra.fee,
     )
     .unwrap()
     .expect("the coin at the staking key finishes the join");
@@ -1234,7 +1501,8 @@ fn records_from_block_one() {
             &ambra.esplora,
             &ambra.staker_secret,
             &pool_p,
-            ambra.address_spk(8)
+            ambra.address_spk(8),
+            &ambra.fee,
         )
         .unwrap(),
         None,
@@ -1255,6 +1523,7 @@ fn records_from_block_one() {
         &ambra.staker_secret,
         None,
         ambra.address_spk(9),
+        &ambra.fee,
     )
     .unwrap_err()
     .to_string();
@@ -1310,6 +1579,7 @@ fn records_across_the_fork_height() {
         &ambra.staker_secret,
         Some(pool_q.clone()),
         Script::new(),
+        &ambra.fee,
     )
     .unwrap();
     refused_everywhere(
@@ -1361,6 +1631,7 @@ fn records_across_the_fork_height() {
         &ambra.staker_secret,
         None,
         ambra.address_spk(7),
+        &ambra.fee,
     )
     .unwrap();
     refused_everywhere(
@@ -1375,6 +1646,260 @@ fn records_across_the_fork_height() {
     let (_, signing) = spend(&node, &ambra, &producer, None, "leave from the fork");
     assert_eq!(signing, StakeRecordSigning::SegwitV0);
     assert!(node.tip() >= FORK);
+    assert_eq!(node.delegation_of(&staker), None);
+}
+
+/// A chain whose stake-authorization height is far off, as the testnet's is
+/// until its height: Ambra's join and move, statements and all, are mined, and
+/// a move without a statement is still taken there. Needs a node with the rule.
+#[test]
+fn records_with_the_rule_far_off() {
+    if !node_has_the_rule() {
+        println!("SKIPPED: this sequentiad has no stake-authorization rule to set far off");
+        return;
+    }
+    let (producer_sk, producer_pub) = random_key();
+    let producer = wif(&producer_sk);
+    let mut node = Node::start(
+        "ambra_stake_records_rule_far_off",
+        chain_args(&producer_pub, &["-posstakeauthheight=1000".to_string()]),
+    );
+    let mut ambra = Ambra::new(&node, 1, String::new());
+    fund(&mut node, &mut ambra, &producer);
+    bond(&node, &mut ambra, &producer);
+    let staker = ambra.staker.clone();
+    let (_, pool_p) = random_key();
+    let (_, pool_q) = random_key();
+
+    join(&node, &mut ambra, &producer, &pool_p);
+    spend(&node, &ambra, &producer, Some(pool_q.clone()), "move");
+    assert_eq!(node.delegation_of(&staker), Some(pool_q.to_hex()));
+
+    // Below the height a statement is not read: one left out is taken too.
+    let rec = ambra.find(&[&pool_q]).unwrap();
+    let tip = node.tip();
+    let signing = ambra.chain.signing_after(tip).unwrap();
+    let (raw, _) = staking::build_delegation_spend(
+        &ambra.chain,
+        &rec,
+        &ambra.staker_secret,
+        Some(pool_p.clone()),
+        Script::new(),
+        tip,
+        &ambra.fee,
+    )
+    .unwrap();
+    let unsigned = ambra.without_statement(
+        &raw,
+        &SpentCoin::Record(
+            lwk_wollet::sequentia_delegation_script(&staker, &pool_q),
+            rec.value,
+            signing,
+        ),
+    );
+    let id = node.send(&hex_of(&unsigned));
+    assert!(node.produce(&producer).contains(&id));
+    assert_eq!(node.delegation_of(&staker), Some(pool_p.to_hex()));
+    println!(
+        "below the height (block {} of 1000): a move without its statement {id} mined",
+        node.tip()
+    );
+    spend(&node, &ambra, &producer, None, "leave");
+    assert_eq!(node.delegation_of(&staker), None);
+}
+
+/// A join whose record was sent and not mined before its statement expired
+/// (held back here by a priority the producer gives it): the node drops it, a
+/// block refuses it, the coin is back at the staking key and counted, and the
+/// join finishes from it with a statement signed afresh. Statements here last
+/// two blocks rather than 144. Needs a node with the rule.
+#[test]
+fn a_join_finishes_after_its_statement_expired() {
+    if !node_has_the_rule() {
+        println!("SKIPPED: this sequentiad does not read statements, so none expires");
+        return;
+    }
+    let (producer_sk, producer_pub) = random_key();
+    let producer = wif(&producer_sk);
+    let mut node = Node::start(
+        "ambra_stake_records_expiry",
+        chain_args(&producer_pub, &[]),
+    );
+    let mut ambra = Ambra::new(&node, 1, String::new());
+    ambra.chain.statement_blocks = 2;
+    fund(&mut node, &mut ambra, &producer);
+    bond(&node, &mut ambra, &producer);
+    let staker = ambra.staker.clone();
+    let (_, pool_p) = random_key();
+
+    let pay = ambra.pset_tx(staking::add_delegation_authorization(
+        TxBuilder::new(ambra.chain.network),
+        &staker,
+    ));
+    let tip = node.tip();
+    let record = staking::join_with_signed(
+        &ambra.chain,
+        &ambra.esplora,
+        &pay,
+        &ambra.staker_secret,
+        &pool_p,
+        ambra.address_spk(6),
+        &ambra.fee,
+    )
+    .unwrap();
+    ambra.applied(&pay);
+    let record_raw = node
+        .rpc("getrawtransaction", json!([record]))
+        .as_str()
+        .unwrap()
+        .to_string();
+    let record_tx = decode(&record_raw);
+    assert_signed_record(&record_tx, &ambra, tip + 2);
+    // Kept out of the next blocks, as a record paying too little would be.
+    node.rpc("prioritisetransaction", json!([record, 0, -100_000_000]));
+    assert!(node.produce(&producer).contains(&pay.txid()));
+    let second = node.produce(&producer);
+    assert!(!second.iter().any(|t| t.to_string() == record));
+    assert_eq!(node.tip(), tip + 2, "the next block is past the statement's expiry");
+    let mempool = node.rpc("getrawmempool", json!([]));
+    assert!(
+        !mempool.as_array().unwrap().iter().any(|t| t.as_str() == Some(&record)),
+        "the node dropped the expired record: {mempool}"
+    );
+    println!("record {record} (statement to {}) dropped at block {}", tip + 2, node.tip());
+    assert_eq!(node.delegation_of(&staker), None);
+    // Sent again as it was, it is refused for good: by the mempool and a block.
+    refused_everywhere(
+        &node,
+        &producer,
+        &record_tx,
+        &[],
+        "the join's record sent again after its statement expired",
+        EXPIRED,
+        EXPIRED,
+    );
+
+    // The coin the payment left is back at the staking key: counted, and the
+    // next join finishes from it with a fresh statement.
+    let waiting = staking::join_coins(&ambra.chain, &ambra.esplora, &staker).unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].txid, pay.txid());
+    assert!(ambra.find(&[&pool_p]).is_none(), "no record: the wallet says it is not in a pool");
+    let tip = node.tip();
+    let resumed = staking::join_with_key_coin(
+        &ambra.chain,
+        &ambra.esplora,
+        &ambra.staker_secret,
+        &pool_p,
+        ambra.address_spk(8),
+        &ambra.fee,
+    )
+    .unwrap()
+    .expect("the coin finishes the join");
+    let resumed_raw = node
+        .rpc("getrawtransaction", json!([resumed]))
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_signed_record(&decode(&resumed_raw), &ambra, tip + 2);
+    assert!(node
+        .produce(&producer)
+        .iter()
+        .any(|t| t.to_string() == resumed));
+    assert_eq!(node.delegation_of(&staker), Some(pool_p.to_hex()));
+    assert!(staking::join_coins(&ambra.chain, &ambra.esplora, &staker)
+        .unwrap()
+        .is_empty());
+    println!(
+        "join finished from the coin by {resumed} (statement to {}) in block {}",
+        tip + 2,
+        node.tip()
+    );
+}
+
+/// Ambra's join and move at the relay floor, the node holding the Sequence
+/// token at the testnet's rate: each relays on the default policy and is
+/// mined, and the same move one atom short of the floor is refused.
+#[test]
+fn records_at_the_floor_rate() {
+    let (producer_sk, producer_pub) = random_key();
+    let producer = wif(&producer_sk);
+    let mut node = Node::start("ambra_stake_records_floor", chain_args(&producer_pub, &[]));
+    let mut ambra = Ambra::new(&node, 1, String::new());
+    fund(&mut node, &mut ambra, &producer);
+    let asset = ambra.asset();
+    node.rpc(
+        "setfeeexchangerates",
+        json!([{ asset.to_string(): TESTNET_SEQUENCE_RATE }]),
+    );
+    assert_eq!(sequence_rate(&node, asset), Some(TESTNET_SEQUENCE_RATE));
+    let mempool = node.rpc("getmempoolinfo", json!([]));
+    println!("relay floor: {mempool}");
+    ambra.fee = StakeFee::new(RELAY_FLOOR_KVB, TESTNET_SEQUENCE_RATE).unwrap();
+    bond(&node, &mut ambra, &producer);
+    let staker = ambra.staker.clone();
+    let (_, pool_p) = random_key();
+    let (_, pool_q) = random_key();
+
+    join(&node, &mut ambra, &producer, &pool_p);
+
+    // The node's own floor for a transaction of v vbytes, in atoms at this rate:
+    // the reference fee rounded up, its atoms the least that are worth it.
+    let floor_atoms = |v: u64| -> u64 {
+        let reference = (RELAY_FLOOR_KVB * v).div_ceil(1000).max(1);
+        (reference as u128 * 100_000_000u128).div_ceil(TESTNET_SEQUENCE_RATE as u128) as u64
+    };
+    let rec = ambra.find(&[&pool_p]).unwrap();
+    let tip = node.tip();
+    let signing = ambra.chain.signing_after(tip).unwrap();
+    let (good_raw, _) = staking::build_delegation_spend(
+        &ambra.chain,
+        &rec,
+        &ambra.staker_secret,
+        Some(pool_q.clone()),
+        Script::new(),
+        tip,
+        &ambra.fee,
+    )
+    .unwrap();
+    let good = decode(&good_raw);
+    let v = node.vsize(&good_raw);
+    let paid = fee_paid(&good);
+    assert!(paid >= floor_atoms(v), "{paid} atoms below the floor's {} for {v} vB", floor_atoms(v));
+    // One atom short of the floor: the fee down, the new record up, signed again.
+    let mut short = good.clone();
+    let short_fee = floor_atoms(v) - 1;
+    let record_value = good.output[0].value.explicit().unwrap() + (paid - short_fee);
+    short.output[0].value = Value::Explicit(record_value);
+    let fee_index = short.output.iter().position(|o| o.is_fee()).unwrap();
+    short.output[fee_index].value = Value::Explicit(short_fee);
+    sign_stake_record_input(
+        &mut short,
+        0,
+        &lwk_wollet::sequentia_delegation_script(&staker, &pool_p),
+        Value::Explicit(rec.value),
+        &ambra.staker_secret,
+        signing,
+    )
+    .unwrap();
+    // Signed again, its signature can be a byte shorter or longer: judged at its own size.
+    let short_v = node.vsize(&hex_of(&short));
+    assert!(short_v.abs_diff(v) <= 1, "{short_v} vB against {v}");
+    assert!(short_fee < floor_atoms(short_v), "{short_fee} is below the floor for {short_v} vB");
+    let refused = node.refusal(&hex_of(&short));
+    println!(
+        "NEGATIVE move one atom below the floor ({short_fee} atoms for {short_v} vB, the floor's least {}): mempool \"{refused}\"",
+        floor_atoms(short_v)
+    );
+    assert!(refused.contains("min relay fee not met"), "{refused}");
+    assert_eq!(node.mempool_verdict(&good_raw), None);
+    println!(
+        "move at the floor: {paid} atoms for {v} vB (the floor's least: {}) at rate {TESTNET_SEQUENCE_RATE}",
+        floor_atoms(v)
+    );
+    spend(&node, &ambra, &producer, Some(pool_q.clone()), "move at the floor");
+    assert_eq!(node.delegation_of(&staker), Some(pool_q.to_hex()));
+    spend(&node, &ambra, &producer, None, "leave at the floor");
     assert_eq!(node.delegation_of(&staker), None);
 }
 
