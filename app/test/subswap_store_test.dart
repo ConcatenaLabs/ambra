@@ -16,7 +16,7 @@
 //
 //   cd app && flutter test test/subswap_store_test.dart
 //
-// The store reads/writes flutter_secure_storage's `const FlutterSecureStorage()`. We back it with an in-memory
+// The store reads/writes the app's secure store (`kSecureStorage`). We back it with an in-memory
 // fake over the plugin's own MethodChannel (no native plugin, full control incl. a throwing READ) so the
 // transient-vs-durable split is exercised for real.
 

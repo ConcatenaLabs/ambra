@@ -157,10 +157,11 @@ class XchainSwapRecord {
 class XchainStore {
   XchainStore._();
   static const _key = 'ambra.xchain.active';
-  static const _storage = kSecureStorage;
 
+  /// The swap in progress, or null. Throws [SecureStoreUnavailable] when the secure store reads empty
+  /// but held a swap, so the guard below never lets a new swap overwrite one it could not read.
   static Future<XchainSwapRecord?> load() async {
-    final s = await _storage.read(key: _key);
+    final s = await guardedSecureRead(_key);
     if (s == null || s.isEmpty) return null;
     try {
       return XchainSwapRecord.fromJson(jsonDecode(s) as Map<String, dynamic>);
@@ -169,8 +170,8 @@ class XchainStore {
     }
   }
 
-  static Future<void> save(XchainSwapRecord r) => _storage.write(key: _key, value: jsonEncode(r.toJson()));
-  static Future<void> clear() => _storage.delete(key: _key);
+  static Future<void> save(XchainSwapRecord r) => guardedSecureWrite(_key, jsonEncode(r.toJson()), holdsSomething: true);
+  static Future<void> clear() => guardedSecureDelete(_key);
 
   /// A persisted swap that is NOT terminal AND has committed BTC (its HTLC is or may be
   /// funded) — the single-slot record that a new swap would overwrite, destroying the only

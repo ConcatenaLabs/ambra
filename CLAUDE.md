@@ -116,10 +116,16 @@ without this path a payment out of such a planned coin is refused. Reads (`coins
 
 ## Every secure store is `kSecureStorage`
 
-Build every `FlutterSecureStorage` from `kSecureStorage` (`app/lib/src/data/secure_store.dart`).
-On Android the plugin keeps both of its modes in one file and moves the other mode's entries away
-whenever the encrypted mode is used, so a store in another mode loses what it saves (#295).
-`app/test/secure_store_test.dart` fails on any other construction.
+Every secure store is `kSecureStorage` (`app/lib/src/data/secure_store.dart`), and nothing else in
+`app/lib/` names the plugin, its class or its options, not even in a per-call override. On Android
+the plugin keeps both of its modes in one file and moves the other mode's entries away whenever the
+encrypted mode is used, so a store in another mode loses what it saves (#295).
+`app/test/secure_store_test.dart` fails on any of it.
+
+A store that reads a list and writes it back, and has no file copy, goes through
+`guardedSecureRead` / `guardedSecureWrite`: when the secure store cannot be opened every read comes
+back empty, and the marker those keep is what stops a write computed from that empty read. A new
+such store uses them too, and a new trade list gets a line in `kTradeLists` (`trade_slots.dart`).
 
 ## Three things that get forgotten
 

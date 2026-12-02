@@ -1,7 +1,6 @@
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'api_client.dart';
 import 'format.dart';
@@ -15,7 +14,7 @@ class PriceService extends ChangeNotifier {
   static final PriceService instance = PriceService._();
 
   static const _kRef = 'ambra.refccy';
-  final FlutterSecureStorage _storage = kSecureStorage;
+  final _storage = kSecureStorage;
   Map<String, double> _prices = {}; // TICKER(upper) -> USD price
   String _ref = 'USD';
 

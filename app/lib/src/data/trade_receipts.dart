@@ -60,10 +60,9 @@ class TradeReceipt {
 class TradeReceipts {
   static const _key = 'ambra.dex.receipts';
   static const _cap = 50; // keep the log small (secure storage is size-limited)
-  static const _storage = kSecureStorage;
-
+  /// The receipts. Throws [SecureStoreUnavailable] when the secure store reads empty but held some.
   static Future<List<TradeReceipt>> list() async {
-    final s = await _storage.read(key: _key);
+    final s = await guardedSecureRead(_key);
     if (s == null || s.isEmpty) return [];
     try {
       final arr = jsonDecode(s) as List<dynamic>;
@@ -73,8 +72,9 @@ class TradeReceipts {
     }
   }
 
-  static Future<void> _save(List<TradeReceipt> items) => _storage.write(
-      key: _key, value: jsonEncode(items.take(_cap).map((e) => e.toJson()).toList()));
+  static Future<void> _save(List<TradeReceipt> items) => guardedSecureWrite(
+      _key, jsonEncode(items.take(_cap).map((e) => e.toJson()).toList()),
+      holdsSomething: items.isNotEmpty);
 
   /// Upsert a receipt by [id]: a new id inserts at the front (preserving its first
   /// [ts]); an existing id updates its fields in place (an omitted field keeps the
@@ -88,7 +88,13 @@ class TradeReceipts {
       String? pair,
       String? side,
       double? price}) async {
-    final items = await list();
+    final List<TradeReceipt> items;
+    try {
+      items = await list();
+    } on SecureStoreUnavailable {
+      // The log could not be read, so it is not written: a receipt is never worth the others.
+      return;
+    }
     final i = items.indexWhere((e) => e.id == id);
     if (i >= 0) {
       final prev = items[i];
@@ -107,7 +113,7 @@ class TradeReceipts {
     await _save(items);
   }
 
-  static Future<void> clear() => _storage.delete(key: _key);
+  static Future<void> clear() => guardedSecureDelete(_key);
 
   static int _nowS() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
 }

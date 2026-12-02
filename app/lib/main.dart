@@ -14,6 +14,7 @@ import 'src/data/problem_report.dart' show ErrorLog;
 import 'src/data/price_service.dart';
 import 'src/data/registry_service.dart';
 import 'src/data/site_service.dart';
+import 'src/data/trade_slots.dart' show oneModeUpgrade;
 import 'src/data/wallet_repository.dart';
 import 'src/rust/api.dart' as core;
 import 'src/rust/frb_generated.dart';
@@ -22,6 +23,7 @@ import 'src/screens/onboarding.dart';
 import 'src/screens/shell.dart';
 import 'src/screens/sign_screen.dart';
 import 'src/screens/sites_screen.dart';
+import 'src/screens/storage_unavailable_screen.dart';
 import 'src/theme/theme.dart';
 import 'src/widgets/restricted_asset_detail.dart';
 
@@ -46,6 +48,9 @@ Future<void> main() async {
     final dir = await getApplicationSupportDirectory();
     core.setDataDir(path: dir.path);
   } catch (_) {}
+  // Once, at the first start of a version with one secure-storage mode: set aside what an earlier
+  // version had finished, and drop a node choice it may have reset (trade_slots.dart).
+  await oneModeUpgrade();
   await NodeConfig.instance.load(); // apply a saved custom node before any fetch
   await WalletRepository.instance.load();
   await PriceService.instance.load();
@@ -292,6 +297,12 @@ class _RootGateState extends State<RootGate> {
       builder: (context, _) {
         final repo = WalletRepository.instance;
         if (repo.loading) return const _Boot();
+        // A wallet this phone holds, whose phrase the secure store cannot read now: never the
+        // welcome screen, which would create a wallet over it.
+        if (repo.storageUnavailable) {
+          _shellShown = false;
+          return const StorageUnavailableScreen();
+        }
         if (!repo.hasWallet) {
           _shellShown = false;
           return const WelcomeScreen();

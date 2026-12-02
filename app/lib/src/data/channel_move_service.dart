@@ -133,10 +133,10 @@ class ChannelMove {
 /// under one key, newest first, upserted by id.
 class ChannelMoveStore {
   static const _key = 'ambra.ln.channelMoves';
-  static const _storage = kSecureStorage;
 
+  /// The owed moves. Throws [SecureStoreUnavailable] when the secure store reads empty but held moves.
   static Future<List<ChannelMove>> list() async {
-    final s = await _storage.read(key: _key);
+    final s = await guardedSecureRead(_key);
     if (s == null || s.isEmpty) return [];
     try {
       final arr = jsonDecode(s) as List<dynamic>;
@@ -149,8 +149,9 @@ class ChannelMoveStore {
     }
   }
 
-  static Future<void> _save(List<ChannelMove> items) =>
-      _storage.write(key: _key, value: jsonEncode(items.map((e) => e.toJson()).toList()));
+  static Future<void> _save(List<ChannelMove> items) => guardedSecureWrite(
+      _key, jsonEncode(items.map((e) => e.toJson()).toList()),
+      holdsSomething: items.isNotEmpty);
 
   /// Add or replace a record by its id (newest first).
   static Future<void> put(ChannelMove rec) async {

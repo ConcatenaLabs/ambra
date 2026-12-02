@@ -116,10 +116,11 @@ const int kVoutUnknown = -1;
 /// Persistent store of placed covenant orders (recorded before the post — see [PlacedCovenant]).
 class PlacedOrders {
   static const _key = 'ambra.dex.placed';
-  static const _storage = kSecureStorage;
 
+  /// The placed orders. Throws [SecureStoreUnavailable] when the secure store reads empty but held
+  /// orders: no order is ever written over a list that could not be read.
   static Future<List<PlacedCovenant>> list() async {
-    final s = await _storage.read(key: _key);
+    final s = await guardedSecureRead(_key);
     if (s == null || s.isEmpty) return [];
     try {
       final arr = jsonDecode(s) as List<dynamic>;
@@ -129,8 +130,9 @@ class PlacedOrders {
     }
   }
 
-  static Future<void> _save(List<PlacedCovenant> items) =>
-      _storage.write(key: _key, value: jsonEncode(items.map((e) => e.toJson()).toList()));
+  static Future<void> _save(List<PlacedCovenant> items) => guardedSecureWrite(
+      _key, jsonEncode(items.map((e) => e.toJson()).toList()),
+      holdsSomething: items.isNotEmpty);
 
   /// Add or replace a record by its funding-outpoint key (newest first).
   static Future<void> put(PlacedCovenant rec) async {

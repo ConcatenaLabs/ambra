@@ -21,6 +21,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:ambra/src/data/channel_move_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 const MethodChannel _channel = MethodChannel('plugins.it_nomads.com/flutter_secure_storage');
 const String _listKey = 'ambra.ln.channelMoves';
@@ -77,6 +78,8 @@ ChannelMove _rec({String nodeKey = _nodeA, String? poll, String ticker = 'tSEQ'}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  // The stores keep their markers in SharedPreferences (secure_store.dart).
+  setUp(() => SharedPreferences.setMockInitialValues({}));
 
   group('the record', () {
     test('survives a JSON round-trip, amount included', () {

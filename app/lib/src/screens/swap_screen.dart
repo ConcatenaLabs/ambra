@@ -57,6 +57,7 @@ import 'submarine_swap_screen.dart';
 import 'xchain_swap_screen.dart';
 import 'user_composer.dart';
 import '../data/pretty_error.dart';
+import 'found_again_card.dart';
 
 /// Estimated vByte size of a same-chain settlement tx, used to turn the optional
 /// per-vB fee rate into a fee amount. Errs generous; the fee is shown for review.
@@ -2166,7 +2167,13 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    if (!DevMode.instance.on) return _userComposer();
+    // Records an earlier version may have finished, set aside at the update, in either mode.
+    if (!DevMode.instance.on) {
+      return Column(children: [
+        const Padding(padding: EdgeInsets.fromLTRB(20, 12, 20, 0), child: FoundAgainCard()),
+        Expanded(child: _userComposer()),
+      ]);
+    }
     final pays = _payableAssets();
     final book = _orderBook;
     final isCross = _isCrossPair;
@@ -2211,6 +2218,7 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
                   : 'Trade any Sequentia asset, or Bitcoin, from one order book. The book matches on price and size.',
               style: AmbraText.sub),
           const SizedBox(height: 16),
+          const FoundAgainCard(),
           if (_xInFlight != null) ...[
             _inFlightCrossBanner(_xInFlight!),
             const SizedBox(height: 14),

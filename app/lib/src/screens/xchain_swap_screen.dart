@@ -193,6 +193,32 @@ class _XchainSwapScreenState extends State<XchainSwapScreen> {
         ).ignore();
       });
 
+  /// Clear a swap that has not finished, after a warning: with its Bitcoin locked, the record is the
+  /// only way this app can refund it.
+  Future<void> _confirmClear() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        backgroundColor: AmbraColors.panel,
+        title: const Text('Clear this swap?', style: AmbraText.title),
+        content: const Text(
+          'This removes the swap from this phone. While its Bitcoin is locked, this record is the only way '
+          'Ambra can refund it: clearing it gives up that refund. Clear it only if you know the swap has '
+          'ended, or its Bitcoin was already spent.',
+          style: AmbraText.muted,
+        ),
+        actions: [
+          GhostButton(label: 'Cancel', onPressed: () => Navigator.pop(context, false)),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Clear', style: TextStyle(color: AmbraColors.red, fontWeight: FontWeight.w700)),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) await _reset();
+  }
+
   Future<void> _reset() async {
     await XchainStore.clear();
     _poll?.cancel();
@@ -334,6 +360,14 @@ class _XchainSwapScreenState extends State<XchainSwapScreen> {
           icon: Icons.undo,
           onPressed: (_busy || !_refundReady) ? null : _refund,
         ),
+      ]);
+    }
+    // A swap that is not finished can always be cleared, so one stale record never blocks every
+    // later swap; the confirmation says what clearing gives up.
+    if (r.step != XStep.seqClaimed && r.step != XStep.btcClaimed && r.step != XStep.refunded && r.step != XStep.failed) {
+      w.addAll([
+        const SizedBox(height: 14),
+        GhostButton(label: 'Clear this swap', onPressed: _busy ? null : _confirmClear),
       ]);
     }
     if (_status.isNotEmpty) {

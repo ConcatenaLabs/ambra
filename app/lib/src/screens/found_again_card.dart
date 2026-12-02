@@ -1,0 +1,161 @@
+import 'package:flutter/material.dart';
+
+import '../data/lsp_bridge_service.dart';
+import '../data/subasset_buy_service.dart';
+import '../data/subasset_sell_service.dart';
+import '../data/subswap_service.dart';
+import '../data/trade_slots.dart';
+import '../data/xr_swap_service.dart';
+import '../theme/theme.dart';
+import '../widgets/widgets.dart';
+
+/// What the found-again card says, in either mode.
+class FoundAgainWords {
+  FoundAgainWords._();
+  static const title = 'Found again after the update';
+  static const intro =
+      'An earlier version of Ambra saved these, and may have finished them. Ambra can\'t tell whether '
+      'they finished, so it leaves each one alone until you choose: Resume picks it up where it was; '
+      'Dismiss forgets it.';
+  static const resume = 'Resume';
+  static const dismiss = 'Dismiss';
+  static const dismissTitle = 'Dismiss this record?';
+  static const dismissBody =
+      'Ambra forgets it and does nothing with it. If it was still in progress, resuming it is the only '
+      'way this app can finish it.';
+  static String resuming(String kind) => 'Resuming: $kind.';
+  static String row(String kind, DateTime? when) => when == null ? '$kind, date unknown' : '$kind, ${_day(when)}';
+  static String kind(String listKey) => switch (listKey) {
+        'ambra.subswaps' => 'A Lightning swap',
+        'ambra.subasset.buys' => 'An asset bought over Lightning',
+        'ambra.subasset.sells' => 'An asset sold over Lightning',
+        'ambra.xrswaps' => 'A swap between the chain and Lightning',
+        'ambra.bridges' => 'A bridge transfer',
+        'ambra.ln.takes' => 'A Lightning trade',
+        _ => 'A trade',
+      };
+  static String _day(DateTime d) {
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    final l = d.toLocal();
+    return '${l.day} ${months[l.month - 1]} ${l.year}';
+  }
+}
+
+/// The resume of each list: the normal one, run on the tap for the record just put back. A
+/// Lightning trade has none; it is shown by its own card once put back.
+Future<void> Function()? resumeFor(String listKey) => switch (listKey) {
+      'ambra.subswaps' => () => SubswapService.resume(),
+      'ambra.subasset.buys' => () => SubassetBuyService.resume(),
+      'ambra.subasset.sells' => () => SubassetSellService.resume(),
+      'ambra.xrswaps' => () async => XrSwapService.resume(),
+      'ambra.bridges' => () async => LspBridgeService.resume(),
+      _ => null,
+    };
+
+/// The records the one-mode upgrade set aside ([FoundAgainStore]), each with Resume and Dismiss.
+/// Nothing in the app resumes them by itself.
+class FoundAgainCard extends StatefulWidget {
+  const FoundAgainCard({super.key, this.load = FoundAgainStore.all});
+
+  /// Where the records come from (a test passes its own).
+  final Future<List<FoundAgain>> Function() load;
+
+  @override
+  State<FoundAgainCard> createState() => _FoundAgainCardState();
+}
+
+class _FoundAgainCardState extends State<FoundAgainCard> {
+  List<FoundAgain> _items = const [];
+  String? _busy;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+  }
+
+  Future<void> _refresh() async {
+    try {
+      final items = await widget.load();
+      if (mounted) setState(() => _items = items);
+    } catch (_) {}
+  }
+
+  void _snack(String s) {
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(ambraSnack(s));
+  }
+
+  Future<void> _resume(FoundAgain f) async {
+    setState(() => _busy = f.id);
+    try {
+      await FoundAgainStore.restore(f);
+      _snack(FoundAgainWords.resuming(FoundAgainWords.kind(f.listKey)));
+      final run = resumeFor(f.listKey);
+      if (run != null) await run().catchError((Object _) {});
+    } catch (e) {
+      _snack('$e');
+    } finally {
+      if (mounted) setState(() => _busy = null);
+      await _refresh();
+    }
+  }
+
+  Future<void> _dismiss(FoundAgain f) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        backgroundColor: AmbraColors.panel,
+        title: const Text(FoundAgainWords.dismissTitle, style: AmbraText.title),
+        content: const Text(FoundAgainWords.dismissBody, style: AmbraText.muted),
+        actions: [
+          GhostButton(label: 'Cancel', onPressed: () => Navigator.pop(context, false)),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text(FoundAgainWords.dismiss, style: TextStyle(color: AmbraColors.amber2, fontWeight: FontWeight.w700)),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await FoundAgainStore.dismiss(f);
+    await _refresh();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_items.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: AmbraCard(
+        key: const ValueKey('foundAgain'),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const Text(FoundAgainWords.title, style: AmbraText.title),
+          const SizedBox(height: 6),
+          const Text(FoundAgainWords.intro, style: AmbraText.sub),
+          for (final f in _items) ...[
+            const SizedBox(height: 12),
+            Text(FoundAgainWords.row(FoundAgainWords.kind(f.listKey), f.when), style: AmbraText.body),
+            const SizedBox(height: 6),
+            Row(children: [
+              Expanded(
+                child: SecondaryButton(
+                  key: ValueKey('foundAgainResume-${f.id}'),
+                  label: _busy == f.id ? '…' : FoundAgainWords.resume,
+                  onPressed: _busy != null ? null : () => _resume(f),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: GhostButton(
+                  key: ValueKey('foundAgainDismiss-${f.id}'),
+                  label: FoundAgainWords.dismiss,
+                  onPressed: _busy != null ? null : () => _dismiss(f),
+                ),
+              ),
+            ]),
+          ],
+        ]),
+      ),
+    );
+  }
+}

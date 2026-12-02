@@ -47,12 +47,22 @@ class _MyOrdersScreenState extends State<MyOrdersScreen> {
   }
 
   Future<void> _load() async {
-    final o = await PlacedOrders.list();
-    if (mounted) {
-      setState(() {
-        _orders = o;
-        _loading = false;
-      });
+    try {
+      final o = await PlacedOrders.list();
+      if (mounted) {
+        setState(() {
+          _orders = o;
+          _loading = false;
+        });
+      }
+    } catch (e) {
+      // The secure store could not be opened: say so, rather than show no orders.
+      if (mounted) {
+        setState(() {
+          _error = prettyErr(e);
+          _loading = false;
+        });
+      }
     }
   }
 

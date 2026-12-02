@@ -277,6 +277,31 @@ SubVerdict checkFundingOutput({
   return const SubVerdict(true, 'funding output pays the HTLC P2SH with the right asset + amount');
 }
 
+/// Why a resumed buy must NOT re-pay its saved invoice, or null when it may. The same gates as the
+/// first payment (steps 5, 6, 7 and 7b of the buy): a re-pay is never looser than the pay it repeats.
+/// The invoice must pay [hashHex], state no amount other than [btcSats], and be unable to be held
+/// past what still leaves a claim before [seqLocktime]; an unknown tip ([seqTip] < 0) refuses. PURE.
+String? repayRefusal({
+  required String bolt11,
+  required String hashHex,
+  required BigInt btcSats,
+  required int seqLocktime,
+  required int seqTip,
+}) {
+  if (seqTip >= 0 && !(seqLocktime > seqTip + kSubClaimMargin)) return 'The claim window has closed; not re-paying (no loss).';
+  final payHash = bolt11PaymentHash(bolt11);
+  if (payHash == null || payHash != hashHex.toLowerCase()) return 'The saved invoice does not pay this swap\'s hash — not re-paying.';
+  final invMsat = bolt11AmountMsat(bolt11);
+  if (invMsat != null && invMsat != btcSats * BigInt.from(1000)) {
+    return 'The saved invoice asks for a different amount than the swap — not re-paying.';
+  }
+  if (seqTip < 0) return 'Could not read the chain height to check the invoice\'s time limit — not re-paying yet.';
+  final gate = holdCltvSafeVsTseq(
+      finalCltv: bolt11MinFinalCltv(bolt11), seqTip: seqTip, seqLocktime: seqLocktime, claimMargin: kSubClaimMargin);
+  if (!gate.ok) return 'The saved invoice could be held past the claim window — not re-paying (${gate.reason}).';
+  return null;
+}
+
 /// The HOLD-INVOICE MASQUERADE gate (fund-loss), PURE. A malicious interactive reverse-submarine maker
 /// can hand a HOLD invoice whose min_final_cltv lets it keep the taker's payment HELD PAST T_seq: hold
 /// it, refund the asset at T_seq, THEN settle the hold — capturing BTC-LN with NO asset. Convert the
@@ -1734,17 +1759,28 @@ class SubswapService {
 
     // (B) CRASH GAP — a BUY that persisted leg + bolt11 + H before the (irreversible) pay but crashed
     //     before learning P. It MAY have paid, so NEVER drop it: re-query the node (idempotent re-pay
-    //     returns the cached preimage), then claim. Guarded by the claim window (past T_seq we do NOT re-pay).
+    //     returns the cached preimage), then claim. Only under the first payment's gates ([repayRefusal]).
     if (rec.buy && rec.state == SubState.paying && rec.legTxid.isNotEmpty && rec.bolt11.isNotEmpty && rec.preimageHex.isEmpty) {
       try {
         final tip = await _seqTipHeight();
-        if (tip >= 0 && !(rec.seqLocktime > tip + kSubClaimMargin)) {
-          rec.detail = 'The claim window has closed; not re-paying (no loss).';
+        final refusal = repayRefusal(
+            bolt11: rec.bolt11, hashHex: rec.hashHex, btcSats: rec.btcSats, seqLocktime: rec.seqLocktime, seqTip: tip);
+        if (refusal != null) {
+          rec.detail = refusal;
           await SubswapStore.save(rec);
           return;
         }
+        final finalCltv = bolt11MinFinalCltv(rec.bolt11);
+        final expectMsat = rec.btcSats * BigInt.from(1000);
+        final payMaxCltv = finalCltv ?? 0;
         final btcNodeKey = rec.btcNodeKey.isNotEmpty ? rec.btcNodeKey : await LightningService.instance.connectNode(m, chain: 'btc');
-        final pay = await LspClient.nodePay(nodeKey: btcNodeKey, bolt11: rec.bolt11, wantHash: rec.hashHex); // idempotent: cached P
+        final pay = await LspClient.nodePay(
+          nodeKey: btcNodeKey,
+          bolt11: rec.bolt11,
+          wantHash: rec.hashHex,
+          amountMsat: expectMsat,
+          maxCltv: payMaxCltv > 0 ? payMaxCltv : null,
+        ); // idempotent: cached P
         final preimage = (pay.preimage ?? '').toLowerCase();
         // Require a 32-byte P that ALSO hashes to H (mirror resumeReversePay's sha256(P)==H) before claiming —
         // a recovered preimage that does not hash to H opens nothing, so keep resumable rather than claim on it.

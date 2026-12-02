@@ -12,17 +12,41 @@ The seed never leaves the device. The 12-word mnemonic is stored in Android
 Keystore-backed encrypted preferences (iOS Keychain once iOS ships),
 re-read into the core only to derive/sign, and never persisted by the core.
 
-Everything else the app keeps secret or must not lose sits in the same secure store, in
-the same mode, built from one constant (`app/lib/src/data/secure_store.dart`,
-`kSecureStorage`): the app lock's setting, the leaf wallet's operator and node password,
-site pairings, the chosen node and its credentials, the reference currency, DEX receipts
-and placed orders, pending channel moves, trade slots, and the records of cross-chain and
-submarine swaps in progress (their secrets and refund data). On Android the secure store
-keeps all entries in one preferences file, and a store opened in another mode loses what it
-writes as soon as the encrypted one is used, so `app/test/secure_store_test.dart` fails if a
-store is built any other way. Settings that are not secret (hints, display choices) live in
-SharedPreferences; the wallet's scanned state and the leaf wallet's database live in the app's
-data directory.
+The secure store is opened in one mode, from one constant (`app/lib/src/data/secure_store.dart`,
+`kSecureStorage`). On Android the plugin keeps every entry in one preferences file, and a store
+opened in another mode loses what it writes as soon as the encrypted one is used, so
+`app/test/secure_store_test.dart` fails if anything else in the app names the plugin or its
+options. What the secure store holds:
+
+- the recovery phrase and the app lock's setting;
+- the leaf wallet's operator and node password, and site pairings (each with its secret key);
+- the chosen node and its credentials, and the reference currency;
+- developer mode's trade records: DEX receipts, placed covenant orders, pending channel moves,
+  the cross-chain swap in progress, and the trade lists of sub-asset buys and sells, rail-crossing
+  swaps, bridge transfers, Lightning takes and submarine swaps (their secrets and refund data).
+  Each trade list is also written to a plain file under the app's documents directory, read when
+  the secure copy is empty.
+
+What it does not hold: default mode's trade records, preimages included, are kept in
+SharedPreferences (`app/lib/src/screens/user_composer.dart`), with the drafts and the settings
+that are not secret (hints, display choices). The wallet's scanned state and the leaf wallet's
+database live in the app's data directory.
+
+When the secure store cannot be opened, the plugin reads every entry as missing for the rest of
+that session. The app tells that apart from an empty store by markers kept outside it (in
+SharedPreferences, holding no secret): one that a wallet exists, and one per store without a file
+copy that it holds something. A wallet marked but unreadable shows "Ambra can't open its secure
+storage", with Try again and a restore from the recovery phrase, and no way to create a wallet. A
+store marked but read empty refuses to be read or written, so nothing is ever written over it from
+an empty read.
+
+An app that ran with two modes left entries in the encrypted copy under their old names,
+including some it had finished or deleted, since its deletes reached only the other copy. At the
+first start of an app with one mode, `oneModeUpgrade` (`app/lib/src/data/trade_slots.dart`) keeps
+each trade list as its file copy holds it, sets every other record of that list, and each old
+single-record key, aside as found again, and drops a node choice found there with its
+credentials. Nothing set aside is resumed by itself: the Swap tab lists each one, in either mode,
+with Resume and Dismiss, and More's node row says once that the custom node setting was reset.
 
 The app lock (biometric or device PIN, `local_auth`) is opt-in (More > Security).
 When enabled it gates opening the app on cold start and re-engages whenever the app

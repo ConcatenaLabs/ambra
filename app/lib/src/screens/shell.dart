@@ -44,6 +44,7 @@ import '../data/price_service.dart';
 import '../data/registry_service.dart';
 import '../data/seqln_keys.dart' as lnkeys;
 import '../data/site_link.dart' show SiteLinkWords;
+import '../data/secure_store.dart' show SecureStoreUnavailable;
 import '../data/site_service.dart';
 import '../data/stakes.dart';
 import '../data/subasset_buy_service.dart';
@@ -160,8 +161,12 @@ class _ShellState extends State<Shell> {
     // away answers nothing until its device is attached, and its channels look gone), and finish a
     // deposit no record remembers: a reinstall loses the records, never the nodes.
     unawaited(() async {
-      await ChannelMoveService.resume();
-      await ChannelMoveService.recoverFromNodes();
+      try {
+        await ChannelMoveService.resume();
+        await ChannelMoveService.recoverFromNodes();
+      } on SecureStoreUnavailable {
+        // The moves could not be read: nothing is driven or written this session.
+      }
     }());
     // Fund-recovery on cold start: resume any in-flight sub-asset swap so a locked BTC HTLC settles or
     // refunds (BUY) and an unclaimed BTC gets re-claimed (SELL) even if the user never re-opens Swap.
@@ -3266,6 +3271,14 @@ class MoreTab extends StatelessWidget {
               const _Kv('Network', 'sequentia-testnet'),
               _Kv('Node', NodeConfig.instance.origin),
               _Kv('Source', NodeConfig.instance.isDefault ? 'Default (public testnet)' : 'Custom'),
+              if (NodeConfig.instance.resetByUpdate) ...[
+                const SizedBox(height: 8),
+                Builder(builder: (_) {
+                  // Said once: shown in this session, gone from the next.
+                  WidgetsBinding.instance.addPostFrameCallback((_) => NodeConfig.instance.resetNoticeShown());
+                  return const WarnCallout(kNodeResetByUpdateNotice, key: ValueKey('nodeResetNotice'));
+                }),
+              ],
               const SizedBox(height: 12),
               SecondaryButton(
                 label: 'Change node',

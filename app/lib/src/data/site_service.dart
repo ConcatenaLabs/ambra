@@ -46,12 +46,12 @@ class FfiSiteCrypto implements SiteCrypto {
 
 /// The pairings of the open wallet, in secure storage (each holds its pairing's secret key).
 class SecureSiteStore implements SiteStore {
-  static const _storage = kSecureStorage;
   String get _key => 'ambra.sites.${DevMode.instance.tag ?? 'default'}';
+  /// The pairings. Throws [SecureStoreUnavailable] when the secure store reads empty but held some.
   @override
   Future<List<SitePairing>> load() async {
+    final s = await guardedSecureRead(_key);
     try {
-      final s = await _storage.read(key: _key);
       if (s == null || s.isEmpty) return [];
       return [for (final j in jsonDecode(s) as List) SitePairing.fromJson(j as Map)];
     } catch (_) {
@@ -59,8 +59,13 @@ class SecureSiteStore implements SiteStore {
     }
   }
 
+  /// Written only over a list that can be read: a pairing made while the store cannot be opened
+  /// throws [SecureStoreUnavailable] rather than replace the others.
   @override
-  Future<void> save(List<SitePairing> all) => _storage.write(key: _key, value: jsonEncode([for (final p in all) p.toJson()]));
+  Future<void> save(List<SitePairing> all) async {
+    await guardedSecureRead(_key);
+    await guardedSecureWrite(_key, jsonEncode([for (final p in all) p.toJson()]), holdsSomething: all.isNotEmpty);
+  }
 }
 
 class AmbraSites {
