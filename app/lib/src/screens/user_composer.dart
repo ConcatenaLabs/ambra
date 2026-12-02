@@ -50,6 +50,7 @@ import '../data/wallet_repository.dart';
 import '../rust/api.dart' as core;
 import '../widgets/asset_sheet.dart';
 import '../widgets/market_view.dart';
+import '../data/secure_store.dart' show SecureSession;
 
 /// The wallet's own hosted Bitcoin node, as the composer's BTC trades drive it ([HostedBtcLightning]:
 /// holds under the wallet's own hash, payments capped at the ticket's route), once Lightning runs
@@ -800,6 +801,7 @@ class _UserComposerState extends State<UserComposer> {
     final openRecs = _trades.where((r) => !['settled', 'returned', 'failed'].contains(r['state'])).toList();
     final confirming = openRecs.any((r) => widget.engine.confirmingNow(r['id']));
     if (openRecs.isEmpty || !mounted || _following) return;
+    if (SecureSession.degraded) return; // a session that cannot read its secure store drives nothing
     if (_busy || (confirming && openRecs.every((r) => widget.engine.confirmingNow(r['id'])))) {
       _timer = Timer(const Duration(seconds: 4), _follow);
       return;

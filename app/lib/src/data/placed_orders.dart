@@ -1,14 +1,26 @@
 import 'dart:convert';
 
-import 'secure_store.dart';
+import 'package:http/http.dart' as http;
 
-/// A same-chain COVENANT order this wallet placed (funded on-chain).
+import 'config.dart';
+import 'secure_store.dart';
+import 'store_log.dart';
+import 'trade_slots.dart';
+
+/// The secure-store key (and file-copy name) of the placed orders.
+const kPlacedOrdersKey = 'ambra.dex.placed';
+
+/// How long a record of an order whose funding was never seen is kept before it clears itself.
+const kUnfundedOrderTtl = Duration(hours: 1);
+
+/// A same-chain COVENANT order this wallet placed.
 ///
-/// Fund-safety: a covenant is funded ON-CHAIN before its offer is posted to the relay, so if the post
-/// fails (a relay reject, a dropped connection) the funds would otherwise sit in a covenant with no
-/// local record to reclaim them. We persist this record — with the material needed to rebuild the
-/// covenant for a REFUND reclaim (preparedJson, makerIndex, covenant spk, expiry) — BEFORE the post,
-/// keyed by the funding outpoint (covTxid:covVout), and flip [posted] true once the relay accepts it.
+/// Fund-safety: the record holds the only copy of what rebuilds the covenant for a REFUND reclaim
+/// (preparedJson, makerIndex, covenant spk, expiry). So it is written, and read back from both of its
+/// copies, BEFORE the covenant is funded, with no funding transaction yet ([funded] false); the funding
+/// is refused when that fails. Once the funding is broadcast its txid is filled in, and [posted] flips
+/// true once the relay accepts the offer. A record whose funding is never seen clears itself
+/// ([PlacedOrders.resolveUnfunded]).
 class PlacedCovenant {
   final String covTxid;
   final int covVout;
@@ -33,6 +45,18 @@ class PlacedCovenant {
   final bool pegged;
   final String? advertiseAs;
 
+  /// The covenant's address, where the resolver looks for a funding the record did not learn.
+  final String covenantAddress;
+
+  /// The order's id in its list: the covenant's script, unique per order and known before funding.
+  String get id => covenantSpkHex;
+
+  /// Kept by an earlier version and found again at the update: the row says so.
+  final bool cameBack;
+
+  /// Whether the funding transaction is known.
+  bool get funded => covTxid.isNotEmpty;
+
   PlacedCovenant({
     required this.covTxid,
     required this.covVout,
@@ -49,12 +73,15 @@ class PlacedCovenant {
     required this.createdMs,
     this.pegged = false,
     this.advertiseAs,
+    this.covenantAddress = '',
+    this.cameBack = false,
   });
 
   /// Stable identity: the funding outpoint (known the instant the covenant is funded).
   String get key => '$covTxid:$covVout';
 
   Map<String, dynamic> toJson() => {
+        'id': id,
         'covTxid': covTxid,
         'covVout': covVout,
         'offerId': offerId,
@@ -70,6 +97,8 @@ class PlacedCovenant {
         'createdMs': createdMs,
         'pegged': pegged,
         'advertiseAs': advertiseAs,
+        'covenantAddress': covenantAddress,
+        if (cameBack) 'cameBack': true,
       };
 
   factory PlacedCovenant.fromJson(Map<String, dynamic> j) => PlacedCovenant(
@@ -88,11 +117,13 @@ class PlacedCovenant {
         createdMs: (j['createdMs'] as num?)?.toInt() ?? 0,
         pegged: j['pegged'] as bool? ?? false,
         advertiseAs: j['advertiseAs'] as String?,
+        covenantAddress: j['covenantAddress'] as String? ?? '',
+        cameBack: j['cameBack'] == true,
       );
 
-  PlacedCovenant copyWith({String? offerId, bool? posted}) => PlacedCovenant(
-        covTxid: covTxid,
-        covVout: covVout,
+  PlacedCovenant copyWith({String? offerId, bool? posted, String? covTxid, int? covVout}) => PlacedCovenant(
+        covTxid: covTxid ?? this.covTxid,
+        covVout: covVout ?? this.covVout,
         offerId: offerId ?? this.offerId,
         pay: pay,
         receive: receive,
@@ -106,6 +137,8 @@ class PlacedCovenant {
         createdMs: createdMs,
         pegged: pegged,
         advertiseAs: advertiseAs,
+        covenantAddress: covenantAddress,
+        cameBack: cameBack,
       );
 }
 
@@ -113,38 +146,77 @@ class PlacedCovenant {
 /// as soon as the funding is broadcast, and the reclaim locates the output itself.
 const int kVoutUnknown = -1;
 
-/// Persistent store of placed covenant orders (recorded before the post — see [PlacedCovenant]).
+/// Persistent store of placed covenant orders: a list with a file copy and a marker
+/// ([TradeListStore], `marked`), so neither a session that cannot open the secure store nor a lost
+/// copy can replace the list with one that lacks an order.
 class PlacedOrders {
-  static const _key = 'ambra.dex.placed';
+  static final TradeListStore _list =
+      TradeListStore(listKey: kPlacedOrdersKey, legacyKey: 'ambra.dex.placed.single', marked: true);
 
-  /// The placed orders. Throws [SecureStoreUnavailable] when the secure store reads empty but held
-  /// orders: no order is ever written over a list that could not be read.
+  /// The placed orders. Throws [SecureStoreUnavailable] when neither copy can be read but the marker
+  /// says there are orders.
   static Future<List<PlacedCovenant>> list() async {
-    final s = await guardedSecureRead(_key);
-    if (s == null || s.isEmpty) return [];
-    try {
-      final arr = jsonDecode(s) as List<dynamic>;
-      return arr.map((e) => PlacedCovenant.fromJson(e as Map<String, dynamic>)).toList();
-    } catch (_) {
-      return [];
+    final out = <PlacedCovenant>[];
+    for (final e in (await _list.readAll()).entries) {
+      try {
+        out.add(PlacedCovenant.fromJson(e));
+      } catch (_) {}
+    }
+    out.sort((a, b) => b.createdMs.compareTo(a.createdMs));
+    return out;
+  }
+
+  /// Add or replace a record by its id (the covenant script).
+  static Future<void> put(PlacedCovenant rec) => _list.upsert(rec.toJson());
+
+  /// Write [rec] and read it back from both copies. Called before the covenant is funded: when it
+  /// throws, the funding must not happen.
+  static Future<void> putBeforeFunding(PlacedCovenant rec) => _list.upsertVerified(rec.toJson());
+
+  /// Remove the record whose funding outpoint is [key] ([PlacedCovenant.key]).
+  static Future<void> remove(String key) =>
+      _list.removeWhere((e) => '${e['covTxid'] ?? ''}:${e['covVout'] ?? ''}' == key, reason: 'placed order removed');
+
+  /// Remove a record that was never funded (its funding failed before the broadcast).
+  static Future<void> removeUnfunded(PlacedCovenant rec) =>
+      _list.removeWhere((e) => '${e['id'] ?? ''}' == rec.id && '${e['covTxid'] ?? ''}'.isEmpty,
+          reason: 'order never funded');
+
+  /// For every record whose funding is not known: look for it at the covenant's address. Found, the
+  /// record gets its funding transaction; not found after [kUnfundedOrderTtl], the record clears itself.
+  /// A lookup that fails changes nothing.
+  static Future<void> resolveUnfunded({Future<http.Response> Function(Uri url)? get, int? nowMs}) async {
+    final fetch = get ?? (Uri u) => http.get(u, headers: {...Backend.authHeaders}).timeout(const Duration(seconds: 20));
+    if (SecureSession.degraded) return;
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    for (final rec in await list()) {
+      if (rec.funded) continue;
+      try {
+        final found = rec.covenantAddress.isEmpty ? null : await _fundingAt(fetch, rec);
+        if (found != null) {
+          await put(rec.copyWith(covTxid: found.$1, covVout: found.$2));
+          storeLog('placed order ${rec.id.substring(0, 12)}: funding found (${found.$1})');
+        } else if (now - rec.createdMs > kUnfundedOrderTtl.inMilliseconds) {
+          await removeUnfunded(rec);
+          storeLog('placed order ${rec.id.substring(0, 12)}: never funded - cleared');
+        }
+      } catch (e) {
+        storeLog('placed order ${rec.id.substring(0, 12)}: funding lookup failed ($e) - left as it is');
+      }
     }
   }
 
-  static Future<void> _save(List<PlacedCovenant> items) => guardedSecureWrite(
-      _key, jsonEncode(items.map((e) => e.toJson()).toList()),
-      holdsSomething: items.isNotEmpty);
-
-  /// Add or replace a record by its funding-outpoint key (newest first).
-  static Future<void> put(PlacedCovenant rec) async {
-    final items = await list();
-    items.removeWhere((e) => e.key == rec.key);
-    items.insert(0, rec);
-    await _save(items);
-  }
-
-  static Future<void> remove(String key) async {
-    final items = await list();
-    items.removeWhere((e) => e.key == key);
-    await _save(items);
+  static Future<(String, int)?> _fundingAt(Future<http.Response> Function(Uri) fetch, PlacedCovenant rec) async {
+    final r = await fetch(Uri.parse('${Backend.esplora}/address/${rec.covenantAddress}/txs'));
+    if (r.statusCode != 200) throw Exception('esplora /address returned ${r.statusCode}');
+    for (final tx in (jsonDecode(r.body) as List)) {
+      final vout = (tx as Map)['vout'] as List? ?? const [];
+      for (var i = 0; i < vout.length; i++) {
+        if ('${(vout[i] as Map)['scriptpubkey'] ?? ''}'.toLowerCase() == rec.covenantSpkHex.toLowerCase()) {
+          return ('${tx['txid']}', i);
+        }
+      }
+    }
+    return null;
   }
 }

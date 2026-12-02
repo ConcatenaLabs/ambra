@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../data/channel_move_service.dart';
 import '../data/lsp_bridge_service.dart';
 import '../data/subasset_buy_service.dart';
 import '../data/subasset_sell_service.dart';
@@ -21,18 +22,25 @@ class FoundAgainWords {
   static const dismiss = 'Dismiss';
   static const dismissTitle = 'Dismiss this record?';
   static const dismissBody =
-      'Ambra forgets it and does nothing with it. If it was still in progress, resuming it is the only '
-      'way this app can finish it.';
+      'Ambra forgets it, and coins can be lost: if this trade had not finished, resuming it is the only '
+      'way this app can finish it or get its coins back. Dismiss it only if you know it ended.';
+
+  /// A Lightning trade locked nothing on this phone, so there is nothing to resume.
+  static const lightningNote =
+      'Nothing was locked on this phone for it, so there is nothing to resume: if it did not finish, '
+      'nothing was taken. Check your balance, then remove it.';
+  static const remove = 'Remove';
   static String resuming(String kind) => 'Resuming: $kind.';
   static String row(String kind, DateTime? when) =>
       when == null ? '$kind, started before this update' : '$kind, started ${_day(when)}';
   static String kind(String listKey) => switch (listKey) {
-        'ambra.subswaps' => 'A Lightning swap',
-        'ambra.subasset.buys' => 'An asset bought over Lightning',
-        'ambra.subasset.sells' => 'An asset sold over Lightning',
-        'ambra.xrswaps' => 'A swap between the chain and Lightning',
-        'ambra.bridges' => 'A bridge transfer',
+        'ambra.subswaps' => 'A swap between Lightning and the chain',
+        'ambra.subasset.buys' => 'An asset bought with on-chain Bitcoin',
+        'ambra.subasset.sells' => 'An asset sold for on-chain Bitcoin',
+        'ambra.xrswaps' => 'An asset sold for on-chain Bitcoin, both on-chain',
+        'ambra.bridges' => 'An asset bought with Bitcoin over Lightning',
         'ambra.ln.takes' => 'A Lightning trade',
+        'ambra.ln.channelMoves' => 'A move of coins into a Lightning channel',
         _ => 'A trade',
       };
   static String _day(DateTime d) {
@@ -43,13 +51,14 @@ class FoundAgainWords {
 }
 
 /// The resume of each list: the normal one, run on the tap for the record just put back. A
-/// Lightning trade has none; it is shown by its own card once put back.
+/// Lightning trade has none (it locks nothing on the phone): its row offers Remove instead.
 Future<void> Function()? resumeFor(String listKey) => switch (listKey) {
       'ambra.subswaps' => () => SubswapService.resume(),
       'ambra.subasset.buys' => () => SubassetBuyService.resume(),
       'ambra.subasset.sells' => () => SubassetSellService.resume(),
       'ambra.xrswaps' => () async => XrSwapService.resume(),
       'ambra.bridges' => () async => LspBridgeService.resume(),
+      'ambra.ln.channelMoves' => () => ChannelMoveService.resume(),
       _ => null,
     };
 
@@ -87,7 +96,7 @@ class _FoundAgainCardState extends State<FoundAgainCard> {
   }
 
   Future<void> _resume(FoundAgain f) async {
-    setState(() => _busy = f.id);
+    setState(() => _busy = f.entryKey);
     try {
       await FoundAgainStore.restore(f);
       _snack(FoundAgainWords.resuming(FoundAgainWords.kind(f.listKey)));
@@ -102,6 +111,11 @@ class _FoundAgainCardState extends State<FoundAgainCard> {
   }
 
   Future<void> _dismiss(FoundAgain f) async {
+    if (resumeFor(f.listKey) == null) {
+      await FoundAgainStore.dismiss(f);
+      await _refresh();
+      return;
+    }
     final ok = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
@@ -137,11 +151,20 @@ class _FoundAgainCardState extends State<FoundAgainCard> {
             const SizedBox(height: 12),
             Text(FoundAgainWords.row(FoundAgainWords.kind(f.listKey), f.when), style: AmbraText.body),
             const SizedBox(height: 6),
+            if (resumeFor(f.listKey) == null) ...[
+              const Text(FoundAgainWords.lightningNote, style: AmbraText.sub),
+              const SizedBox(height: 6),
+              GhostButton(
+                key: ValueKey('foundAgainDismiss-${f.id}'),
+                label: FoundAgainWords.remove,
+                onPressed: _busy != null ? null : () => _dismiss(f),
+              ),
+            ] else
             Row(children: [
               Expanded(
                 child: SecondaryButton(
                   key: ValueKey('foundAgainResume-${f.id}'),
-                  label: _busy == f.id ? '…' : FoundAgainWords.resume,
+                  label: _busy == f.entryKey ? '…' : FoundAgainWords.resume,
                   onPressed: _busy != null ? null : () => _resume(f),
                 ),
               ),

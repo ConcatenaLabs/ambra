@@ -4416,6 +4416,29 @@ Future<List<String>> _executeMarketFills({
   return txids;
 }
 
+/// [_executeRestPost], for the on-device drive of write-first
+/// (`integration_test/order_write_first_drive_test.dart`).
+@visibleForTesting
+Future<String> debugExecuteRestPost({
+  required String mnemonic,
+  required String payAsset,
+  required BigInt sellAtoms,
+  required String recvAsset,
+  required BigInt buyAtoms,
+  required String feeAsset,
+  required BigInt feeRate,
+  required int tipHeight,
+}) =>
+    _executeRestPost(
+        mnemonic: mnemonic,
+        payAsset: payAsset,
+        sellAtoms: sellAtoms,
+        recvAsset: recvAsset,
+        buyAtoms: buyAtoms,
+        feeAsset: feeAsset,
+        feeRate: feeRate,
+        tipHeight: tipHeight);
+
 /// Rest a covenant LIMIT order (or the unfilled REMAINDER of one) via the PROVEN post path: derive the
 /// covenant, fund it on-chain from the wallet, persist its reclaim material BEFORE posting (fund-safety, so
 /// a post failure never strands the funds without a local record), then sign + post the offer to the relay.
@@ -4445,26 +4468,12 @@ Future<String> _executeRestPost({
     makerIndex: makerIndex,
   );
 
-  onStatus?.call('Funding the order on-chain…');
-  final fa = feeAssetParam(feeAsset, feeRate);
-  final pset = await core.buildSendTx(
-    mnemonic: mnemonic,
-    esploraUrl: Backend.esplora,
-    recipients: [
-      core.Recipient(address: prepared.covenantAddress, assetId: payAsset, satoshi: sellAtoms),
-    ],
-    feeRateSatKvb: null,
-    feeAsset: fa,
-  );
-  final signed = await core.signPset(mnemonic: mnemonic, pset: pset);
-  final covTxid = await core.finalizeAndBroadcast(mnemonic: mnemonic, esploraUrl: Backend.esplora, pset: signed);
-
-  // FUND-SAFETY: the covenant is now funded ON-CHAIN. Persist its reclaim material (funding txid +
-  // preparedJson + makerIndex + expiry) at once, BEFORE anything else can fail: locating the funded
-  // output (an explorer that has not seen the transaction yet answers 404), finalizing, posting. A
-  // record whose output index is not known yet ([kVoutUnknown]) is found again at the reclaim.
-  final pending = PlacedCovenant(
-    covTxid: covTxid,
+  // FUND-SAFETY: write first, then move coins. The record holds the only copy of what reclaims the
+  // covenant (preparedJson + makerIndex + expiry), so it is stored, and read back from both of its
+  // copies, before the funding: when that fails, nothing is funded. Its funding txid is filled in once
+  // broadcast; a record whose funding is never seen clears itself (PlacedOrders.resolveUnfunded).
+  final unfunded = PlacedCovenant(
+    covTxid: '',
     covVout: kVoutUnknown,
     pay: payAsset,
     receive: recvAsset,
@@ -4476,28 +4485,39 @@ Future<String> _executeRestPost({
     expiryLocktime: prepared.expiryLocktime,
     posted: false,
     createdMs: DateTime.now().millisecondsSinceEpoch,
+    covenantAddress: prepared.covenantAddress,
   );
+  await PlacedOrders.putBeforeFunding(unfunded);
+
+  onStatus?.call('Funding the order on-chain…');
+  final String signed;
+  try {
+    final fa = feeAssetParam(feeAsset, feeRate);
+    final pset = await core.buildSendTx(
+      mnemonic: mnemonic,
+      esploraUrl: Backend.esplora,
+      recipients: [
+        core.Recipient(address: prepared.covenantAddress, assetId: payAsset, satoshi: sellAtoms),
+      ],
+      feeRateSatKvb: null,
+      feeAsset: fa,
+    );
+    signed = await core.signPset(mnemonic: mnemonic, pset: pset);
+  } catch (_) {
+    // Nothing was broadcast: the record stands for no coins.
+    await PlacedOrders.removeUnfunded(unfunded).catchError((Object _) {});
+    rethrow;
+  }
+  // A broadcast that throws may still have reached the network: the record stays, and the resolver
+  // finds the funding at the covenant's address or clears the record.
+  final covTxid = await core.finalizeAndBroadcast(mnemonic: mnemonic, esploraUrl: Backend.esplora, pset: signed);
+  final pending = unfunded.copyWith(covTxid: covTxid);
   await PlacedOrders.put(pending);
 
   onStatus?.call('Locating the funded output…');
   final covVout = await resolveCovenantVout(covTxid, prepared.covenantSpkHex);
-
-  var placed = PlacedCovenant(
-    covTxid: covTxid,
-    covVout: covVout,
-    pay: payAsset,
-    receive: recvAsset,
-    sellAtoms: sellAtoms.toString(),
-    recvAtoms: buyAtoms.toString(),
-    makerIndex: makerIndex,
-    covenantSpkHex: prepared.covenantSpkHex,
-    preparedJson: prepared.preparedJson,
-    expiryLocktime: prepared.expiryLocktime,
-    posted: false,
-    createdMs: pending.createdMs,
-  );
+  var placed = pending.copyWith(covVout: covVout);
   await PlacedOrders.put(placed);
-  await PlacedOrders.remove(pending.key);
 
   onStatus?.call('Signing & posting your order…');
   final signedOffer = await core.covenantFinalizeOffer(

@@ -44,6 +44,7 @@ import '../data/price_service.dart';
 import '../data/registry_service.dart';
 import '../data/seqln_keys.dart' as lnkeys;
 import '../data/site_link.dart' show SiteLinkWords;
+import '../data/placed_orders.dart' show PlacedOrders;
 import '../data/secure_store.dart' show SecureStoreUnavailable;
 import '../data/site_service.dart';
 import '../data/stakes.dart';
@@ -110,11 +111,19 @@ class _ShellState extends State<Shell> {
       final t = (await SharedPreferences.getInstance()).getInt(_kTab);
       if (t != null && t >= 0 && t <= 5 && mounted && _tab == 0) setState(() => _tab = t);
     } catch (_) {}
+    _shown(_tab);
   }
 
   void _setTab(int i) {
     setState(() => _tab = i);
+    _shown(i);
     unawaited(SharedPreferences.getInstance().then((p) => p.setInt(_kTab, i)).catchError((_) => false));
+  }
+
+  /// Tab [i] is in front of the person. The node row's notice that the update reset the node choice
+  /// counts as said only once the More tab has been in front of them (it stays for this session).
+  void _shown(int i) {
+    if (i == 5 && NodeConfig.instance.resetByUpdate) unawaited(NodeConfig.instance.resetNoticeShown());
   }
 
   Future<void> _loadMode() async {
@@ -150,6 +159,8 @@ class _ShellState extends State<Shell> {
     // fresh _start / _dispatchSubmarine can never fail open and clobber a live record. Fails safe (assumes
     // in-flight) on any read error, so priming never leaves the guard open.
     await SubswapStore.primeInFlight();
+    // A placed order written before its funding whose funding was never learned: find it, or clear it.
+    unawaited(PlacedOrders.resolveUnfunded().catchError((Object _) {}));
     if (!LightningService.instance.configured) return; // LN not deployed here (guard already primed)
     final m = await WalletRepository.instance.readMnemonic();
     if (m == null) return;
@@ -3273,11 +3284,8 @@ class MoreTab extends StatelessWidget {
               _Kv('Source', NodeConfig.instance.isDefault ? 'Default (public testnet)' : 'Custom'),
               if (NodeConfig.instance.resetByUpdate) ...[
                 const SizedBox(height: 8),
-                Builder(builder: (_) {
-                  // Said once: shown in this session, gone from the next.
-                  WidgetsBinding.instance.addPostFrameCallback((_) => NodeConfig.instance.resetNoticeShown());
-                  return const WarnCallout(kNodeResetByUpdateNotice, key: ValueKey('nodeResetNotice'));
-                }),
+                // Shown this session; counted as said once the More tab is in front (_shown).
+                const WarnCallout(kNodeResetByUpdateNotice, key: ValueKey('nodeResetNotice')),
               ],
               const SizedBox(height: 12),
               SecondaryButton(

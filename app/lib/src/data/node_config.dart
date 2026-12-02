@@ -75,15 +75,22 @@ class NodeConfig extends ChangeNotifier {
     try {
       _resetByUpdate = (await SharedPreferences.getInstance()).getBool(kNodeResetByUpdateKey) ?? false;
     } catch (_) {}
-    final saved = await _storage.read(key: _key);
-    if (saved != null && saved.trim().isNotEmpty) Backend.origin = saved;
-    _token = (await _storage.read(key: _kToken)) ?? '';
-    _user = (await _storage.read(key: _kUser)) ?? '';
-    _pass = (await _storage.read(key: _kPass)) ?? '';
+    try {
+      final saved = await _storage.read(key: _key);
+      if (saved != null && saved.trim().isNotEmpty) Backend.origin = saved;
+      _token = (await _storage.read(key: _kToken)) ?? '';
+      _user = (await _storage.read(key: _kUser)) ?? '';
+      _pass = (await _storage.read(key: _kPass)) ?? '';
+    } catch (_) {
+      // A refused read: the default node this session, and nothing saved over the choice.
+      SecureSession.state = SecureState.refused;
+    }
     _applyAuth();
   }
 
+  /// Throws [SecureStoreUnavailable] in a session that cannot save it.
   Future<void> setOrigin(String origin, {String token = '', String user = '', String pass = ''}) async {
+    SecureSession.requireWritable(_key);
     _resetByUpdate = false;
     await resetNoticeShown();
     Backend.origin = origin; // normalized by the setter
@@ -99,6 +106,7 @@ class NodeConfig extends ChangeNotifier {
   }
 
   Future<void> resetToDefault() async {
+    SecureSession.requireWritable(_key);
     Backend.origin = Backend.defaultOrigin;
     _token = '';
     _user = '';

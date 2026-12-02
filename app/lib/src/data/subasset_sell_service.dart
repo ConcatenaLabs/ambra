@@ -13,6 +13,7 @@ import 'trade_receipts.dart';
 import 'store_log.dart';
 import 'trade_slots.dart';
 import 'wallet_repository.dart';
+import 'secure_store.dart';
 
 /// A conservative fee (sats) for the legacy-P2SH BTC HTLC claim spend (~200 vB at ~2 sat/vB),
 /// matching the reverse cross-chain claim. The claim pays `amount - fee` to a fresh wallet address.
@@ -521,6 +522,11 @@ class SubassetSellService {
   /// path. Records are driven INDEPENDENTLY (concurrently) so one stuck counterparty never blocks
   /// another's claim (the web resumeSell over activeSells).
   static Future<void> resume() async {
+    // A session that cannot read its secure store drives nothing (SecureSession).
+    if (SecureSession.degraded) {
+      storeLog('subasset_sell: resume skipped - secure store not readable this session');
+      return;
+    }
     List<SubSellRecord> recs;
     try {
       recs = await SubSellStore.activeAll();

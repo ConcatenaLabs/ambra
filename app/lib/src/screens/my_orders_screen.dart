@@ -24,6 +24,9 @@ import '../data/pretty_error.dart';
 /// the order expires the maker can spend the locked funds back to their own wallet
 /// via the covenant's CLTV REFUND leaf. "Delist" stops advertising the order on the
 /// relay immediately; "Reclaim funds" spends it back once it has matured.
+/// What a record an earlier version kept says, where it only shows until a tap.
+const kCameBackNote = 'This came back with the update: an earlier version of Ambra saved it. Check it before you act on it.';
+
 class MyOrdersScreen extends StatefulWidget {
   const MyOrdersScreen({super.key, required this.tipHeight});
 
@@ -48,6 +51,8 @@ class _MyOrdersScreenState extends State<MyOrdersScreen> {
 
   Future<void> _load() async {
     try {
+      // A record written before its funding whose funding was never learned: find it, or clear it.
+      await PlacedOrders.resolveUnfunded().catchError((Object _) {});
       final o = await PlacedOrders.list();
       if (mounted) {
         setState(() {
@@ -206,6 +211,28 @@ class _MyOrdersScreenState extends State<MyOrdersScreen> {
     final matured = widget.tipHeight > 0 && widget.tipHeight >= o.expiryLocktime;
     final blocksLeft = o.expiryLocktime - widget.tipHeight;
     final busy = _busyKey == o.key;
+    if (!o.funded) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: AmbraCard(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(
+              o.pegged
+                  ? 'Pay ${formatAtoms(o.sellAtoms, 8)} BTC'
+                  : 'Sell ${formatAtoms(o.sellAtoms, payL.precision)} ${payL.ticker}',
+              style: AmbraText.body,
+            ),
+            Text('for ${formatAtoms(o.recvAtoms, recvL.precision)} ${recvL.ticker}', style: AmbraText.sub),
+            const SizedBox(height: 8),
+            const Text(
+              'Not funded yet. If the funding reaches the chain, this order shows here as funded; '
+              'if it never does, it disappears within an hour and nothing was taken from your wallet.',
+              style: AmbraText.sub,
+            ),
+          ]),
+        ),
+      );
+    }
     final status = !o.posted
         ? 'Funded, not yet posted'
         : matured
@@ -225,6 +252,10 @@ class _MyOrdersScreenState extends State<MyOrdersScreen> {
             style: AmbraText.body,
           ),
           Text('for ${formatAtoms(o.recvAtoms, recvL.precision)} ${recvL.ticker}', style: AmbraText.sub),
+          if (o.cameBack) ...[
+            const SizedBox(height: 8),
+            const Text(kCameBackNote, style: AmbraText.sub),
+          ],
           const SizedBox(height: 8),
           Text(status, style: AmbraText.sub.copyWith(color: matured ? AmbraColors.amber : AmbraColors.dim)),
           const SizedBox(height: 12),

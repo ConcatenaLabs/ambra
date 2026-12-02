@@ -10,6 +10,7 @@ import 'placed_orders.dart';
 import 'sbtc_client.dart';
 import 'seqob_client.dart';
 import 'swap_route.dart' show kBtcSentinel;
+import 'secure_store.dart';
 
 /// A pending SBTC peg-in whose BUY-with-BTC covenant order is still being assembled — persisted so the
 /// order survives the wallet closing during the (multi-block) peg-in wait and resumes on reopen.
@@ -283,67 +284,57 @@ class SbtcPegService {
       finalizeJson = jsonEncode(m);
     }
 
+    // FUND-SAFETY: write first, then move coins. The record holds the only copy of what reclaims the
+    // covenant (txid once known + ORIGINAL preparedJson + makerIndex + expiry) and, for a pegged order,
+    // what pegs the reclaimed SBTC back out. It is stored, and read back from both of its copies, before
+    // the funding: when that fails, nothing is funded. A record whose funding is never seen clears itself.
+    final unfunded = PlacedCovenant(
+      covTxid: '',
+      covVout: kVoutUnknown,
+      pay: sellAsset,
+      receive: buyAsset,
+      sellAtoms: sellAtoms.toString(),
+      recvAtoms: buyAtoms.toString(),
+      makerIndex: makerIndex,
+      covenantSpkHex: prepared.covenantSpkHex,
+      preparedJson: prepared.preparedJson, // ORIGINAL: the refund taptree derives from sell_asset (SBTC)
+      expiryLocktime: prepared.expiryLocktime,
+      posted: false,
+      createdMs: DateTime.now().millisecondsSinceEpoch,
+      pegged: pegged,
+      advertiseAs: pegged ? advertiseSellAs : null,
+      covenantAddress: prepared.covenantAddress,
+    );
+    await PlacedOrders.putBeforeFunding(unfunded);
+
     onStatus?.call('Funding the order on-chain…');
     // The covenant funding is a SEQUENTIA tx: its fee follows the wallet rule — in the sold asset when the
     // node accepts it and the wallet holds more of it than goes into the covenant, else in the accepted asset
     // whose largest coin covers the most fees. Never the advertised BTC (not a Sequentia asset).
-    final pset = await core.buildSendTx(
-      mnemonic: mnemonic,
-      esploraUrl: Backend.esplora,
-      recipients: [
-        core.Recipient(address: prepared.covenantAddress, assetId: sellAsset, satoshi: sellAtoms),
-      ],
-      feeRateSatKvb: null,
-      feeAsset: await walletFeeParam(mnemonic, moved: sellAsset, movedAtoms: sellAtoms),
-    );
-    final signed = await core.signPset(mnemonic: mnemonic, pset: pset);
+    final String signed;
+    try {
+      final pset = await core.buildSendTx(
+        mnemonic: mnemonic,
+        esploraUrl: Backend.esplora,
+        recipients: [
+          core.Recipient(address: prepared.covenantAddress, assetId: sellAsset, satoshi: sellAtoms),
+        ],
+        feeRateSatKvb: null,
+        feeAsset: await walletFeeParam(mnemonic, moved: sellAsset, movedAtoms: sellAtoms),
+      );
+      signed = await core.signPset(mnemonic: mnemonic, pset: pset);
+    } catch (_) {
+      await PlacedOrders.removeUnfunded(unfunded).catchError((Object _) {});
+      rethrow;
+    }
     final covTxid = await core.finalizeAndBroadcast(mnemonic: mnemonic, esploraUrl: Backend.esplora, pset: signed);
-
-    // FUND-SAFETY: persist the reclaim material (txid + ORIGINAL preparedJson + makerIndex + expiry) at
-    // once, before locating the output, posting or anything else can fail, so the funds are never
-    // stranded without a local record to reclaim them (and, for a pegged order, to peg the reclaimed
-    // SBTC back out). The output index is filled in once located; the reclaim locates it otherwise.
-    PlacedCovenant record(int vout) => PlacedCovenant(
-      covTxid: covTxid,
-      covVout: vout,
-      pay: sellAsset,
-      receive: buyAsset,
-      sellAtoms: sellAtoms.toString(),
-      recvAtoms: buyAtoms.toString(),
-      makerIndex: makerIndex,
-      covenantSpkHex: prepared.covenantSpkHex,
-      preparedJson: prepared.preparedJson, // ORIGINAL: the refund taptree derives from sell_asset (SBTC)
-      expiryLocktime: prepared.expiryLocktime,
-      posted: false,
-      createdMs: DateTime.now().millisecondsSinceEpoch,
-      pegged: pegged,
-      advertiseAs: pegged ? advertiseSellAs : null,
-    );
-    final pending = record(kVoutUnknown);
+    final pending = unfunded.copyWith(covTxid: covTxid);
     await PlacedOrders.put(pending);
 
     onStatus?.call('Locating the funded output…');
     final covVout = await resolveCovenantVout(covTxid, prepared.covenantSpkHex);
-
-    // Flip posted:true once accepted.
-    var placed = PlacedCovenant(
-      covTxid: covTxid,
-      covVout: covVout,
-      pay: sellAsset,
-      receive: buyAsset,
-      sellAtoms: sellAtoms.toString(),
-      recvAtoms: buyAtoms.toString(),
-      makerIndex: makerIndex,
-      covenantSpkHex: prepared.covenantSpkHex,
-      preparedJson: prepared.preparedJson, // ORIGINAL: the refund taptree derives from sell_asset (SBTC)
-      expiryLocktime: prepared.expiryLocktime,
-      posted: false,
-      createdMs: DateTime.now().millisecondsSinceEpoch,
-      pegged: pegged,
-      advertiseAs: pegged ? advertiseSellAs : null,
-    );
+    var placed = pending.copyWith(covVout: covVout);
     await PlacedOrders.put(placed);
-    await PlacedOrders.remove(pending.key);
 
     onStatus?.call('Signing & posting your order…');
     final signedOffer = await core.covenantFinalizeOffer(
@@ -370,6 +361,7 @@ class SbtcPegService {
     required int tipHeight,
     required int Function() nextMakerIndex,
   }) async {
+    if (SecureSession.degraded) return; // a session that cannot read its secure store drives nothing
     for (final rec in await PegPendingStore.list()) {
       try {
         if (rec.btcTxid == null || rec.btcTxid!.isEmpty) {

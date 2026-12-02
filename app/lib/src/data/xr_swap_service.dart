@@ -54,6 +54,7 @@ import 'store_log.dart';
 import 'trade_slots.dart';
 import 'tx_flow.dart';
 import 'wallet_repository.dart';
+import 'secure_store.dart';
 
 /// How many Sequentia blocks must still remain before T_seq for an asset leg funded NOW to be claimable
 /// by the maker in time (mirrors xrswap.js MIN_SEQ_CLAIM_WINDOW / the Go MinSeqFundWindow: 120 blocks,
@@ -1027,6 +1028,11 @@ class XrSwapService {
   /// record's settle/refund); [record] targets a specific one (the resume sheet). The return value is
   /// the targeted record when given, else the first record touched (compat).
   static Future<XrSwapRecord?> resume({void Function(String)? onStep, XrSwapRecord? record}) async {
+    // A session that cannot read its secure store drives nothing (SecureSession).
+    if (SecureSession.degraded) {
+      storeLog('xr_swap: resume skipped - secure store not readable this session');
+      return null;
+    }
     if (record != null) return _resumeOne(record, onStep: onStep);
     List<XrSwapRecord> recs;
     try {

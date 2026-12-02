@@ -53,6 +53,7 @@ import 'subswap_service.dart'
         kSubMinAnchorDepth;
 import 'trade_receipts.dart';
 import 'wallet_repository.dart';
+import 'secure_store.dart';
 
 /// CLN's default --max-cltv-expiry (blocks): our OWN hosted BTC node cannot route an HTLC whose total
 /// CLTV exceeds this, so it is the hard ceiling on any hold we could pay (web DEFAULT_NODE_MAX_CLTV).
@@ -687,6 +688,11 @@ class LspBridgeService {
   /// record's claim); [record] targets a specific one (the resume sheet). The return value is the
   /// targeted record when given, else the first record touched (compat).
   static Future<LspBridgeRecord?> resume({void Function(String)? onStep, LspBridgeRecord? record}) async {
+    // A session that cannot read its secure store drives nothing (SecureSession).
+    if (SecureSession.degraded) {
+      storeLog('lsp_bridge: resume skipped - secure store not readable this session');
+      return null;
+    }
     if (record != null) {
       final fresh = await LspBridgeStore.load(id: record.id);
       storeLog('bridge resume (targeted): id=${record.id} '

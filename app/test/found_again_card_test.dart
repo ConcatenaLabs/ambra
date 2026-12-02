@@ -2,6 +2,7 @@
 // Dismiss, in plain words; and, when the secure store cannot be opened, a screen that offers no way
 // to create a wallet.
 
+import 'package:ambra/src/data/secure_store.dart';
 import 'package:ambra/src/data/trade_slots.dart';
 import 'package:ambra/src/screens/found_again_card.dart';
 import 'package:ambra/src/screens/storage_unavailable_screen.dart';
@@ -13,15 +14,20 @@ void main() {
     final items = [
       FoundAgain(listKey: 'ambra.subswaps', record: {'id': 'r1', 'broadcastAt': DateTime.utc(2026, 8, 3, 12).millisecondsSinceEpoch}),
       const FoundAgain(listKey: 'ambra.bridges', record: {'id': 'b1'}),
+      const FoundAgain(listKey: 'ambra.ln.takes', record: {'id': 'l1'}),
     ];
     await t.pumpWidget(MaterialApp(home: Scaffold(body: ListView(children: [FoundAgainCard(load: () async => items)]))));
     await t.pumpAndSettle();
     expect(find.text(FoundAgainWords.title), findsOneWidget);
     expect(find.textContaining("can't tell whether"), findsOneWidget);
-    expect(find.text('A Lightning swap, started 3 Aug 2026'), findsOneWidget);
-    expect(find.text('A bridge transfer, started before this update'), findsOneWidget);
+    expect(find.text('A swap between Lightning and the chain, started 3 Aug 2026'), findsOneWidget);
+    expect(find.text('An asset bought with Bitcoin over Lightning, started before this update'), findsOneWidget);
     expect(find.byKey(const ValueKey('foundAgainResume-r1')), findsOneWidget);
     expect(find.byKey(const ValueKey('foundAgainDismiss-b1')), findsOneWidget);
+    // A Lightning trade locked nothing here: no Resume that would do nothing, and it says what to do.
+    expect(find.byKey(const ValueKey('foundAgainResume-l1')), findsNothing);
+    expect(find.text(FoundAgainWords.lightningNote), findsOneWidget);
+    expect(find.byKey(const ValueKey('foundAgainDismiss-l1')), findsOneWidget);
     // No machinery in what it says.
     for (final w in t.widgetList<Text>(find.byType(Text))) {
       expect(w.data ?? '', isNot(matches(RegExp(r'preimage|HTLC|encrypted|mirror|listKey', caseSensitive: false))));
@@ -34,13 +40,35 @@ void main() {
     expect(find.byKey(const ValueKey('foundAgain')), findsNothing);
   });
 
-  testWidgets('the storage screen offers Try again and a restore, and no new wallet', (t) async {
+  testWidgets('Dismiss says coins can be lost', (t) async {
+    final items = [const FoundAgain(listKey: 'ambra.subswaps', record: {'id': 'r1'})];
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: ListView(children: [FoundAgainCard(load: () async => items)]))));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('foundAgainDismiss-r1')));
+    await t.pumpAndSettle();
+    expect(find.text(FoundAgainWords.dismissBody), findsOneWidget);
+    expect(FoundAgainWords.dismissBody, contains('coins can be lost'));
+  });
+
+  testWidgets('the storage screen says to close and reopen, and warns before a restore; no new wallet', (t) async {
+    // The store did not open: nothing can be written, so no restore is offered.
+    SecureSession.state = SecureState.unavailable;
     await t.pumpWidget(const MaterialApp(home: StorageUnavailableScreen()));
     await t.pumpAndSettle();
+    expect(find.text('Restore from recovery phrase'), findsNothing);
+    // The store opened and refused the phrase itself: a restore can be written, after the warning.
+    SecureSession.state = SecureState.refused;
+    await t.pumpWidget(const MaterialApp(home: StorageUnavailableScreen(key: ValueKey('again'))));
+    await t.pumpAndSettle();
     expect(find.text(StorageUnavailableScreen.title), findsOneWidget);
-    expect(find.text('Try again'), findsOneWidget);
-    expect(find.text('Restore from recovery phrase'), findsOneWidget);
+    expect(find.textContaining('Close Ambra and open it again'), findsOneWidget);
+    expect(find.text('Try again'), findsNothing, reason: 'it cannot work in this session');
     expect(find.textContaining('Create'), findsNothing);
     expect(find.textContaining('new wallet'), findsNothing);
+    await t.tap(find.text('Restore from recovery phrase'));
+    await t.pumpAndSettle();
+    expect(find.text(StorageUnavailableScreen.restoreBody), findsOneWidget);
+    expect(StorageUnavailableScreen.restoreBody, contains('replaces the wallet on this phone'));
+    SecureSession.reset();
   });
 }

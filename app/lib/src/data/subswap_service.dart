@@ -1707,6 +1707,11 @@ class SubswapService {
   /// refunded twice concurrently. The internal D0->C handoff calls [_resumeInner] directly (already inside the
   /// guard) so the re-entrant continuation is not itself short-circuited.
   static Future<void> resume({void Function(String)? onStep}) async {
+    // A session that cannot read its secure store drives nothing (SecureSession).
+    if (SecureSession.degraded) {
+      storeLog('subswap: resume skipped - secure store not readable this session');
+      return;
+    }
     if (_drivingAll) return; // globally blocked (test seam): no storage is touched
     // The synchronous guard is PRIMED earlier, in shell's AWAITED startup ([SubswapStore.primeInFlight]).
     // [loadAll] keeps it current (a definitive read recounts; a read error fails safe and is swallowed

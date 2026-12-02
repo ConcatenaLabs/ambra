@@ -20,12 +20,15 @@ const kForbidden = [
   'aOptions',
   'iOptions',
   'it_nomads',
+  // The plugin's channel name, even built in pieces ('plugins.it_' 'nomads.com/flutter_' 'secure_storage').
+  'nomads',
+  'secure_storage',
 ];
 
 /// The offending lines of [content], the file at [path] (relative to the app). Comments are skipped:
 /// a comment builds no store.
 List<String> offences(String path, String content) {
-  if (path.replaceAll('\\', '/') == kStoreModule) return const [];
+  if (path.replaceAll('\\', '/') == kStoreModule) return moduleOffences(content);
   final out = <String>[];
   final lines = content.split('\n');
   for (var i = 0; i < lines.length; i++) {
@@ -34,6 +37,25 @@ List<String> offences(String path, String content) {
     if (kForbidden.any(l.contains)) out.add('$path:${i + 1}: ${l.trim()}');
   }
   return out;
+}
+
+/// The store module itself: exactly one store, and no other name for the class.
+List<String> moduleOffences(String content) {
+  final code = [for (final l in content.split('\n')) if (!l.trimLeft().startsWith('//')) l].join('\n');
+  final out = <String>[];
+  final stores = RegExp(r'FlutterSecureStorage\s*\(').allMatches(code).length;
+  if (stores != 1) out.add('$kStoreModule: $stores stores built (one allowed)');
+  if (RegExp(r'\btypedef\b').hasMatch(code)) out.add('$kStoreModule: a typedef (another name for the class)');
+  return out;
+}
+
+/// Native code: only the generated plugin registrant may name the plugin.
+List<String> nativeOffences(String path, String content) {
+  if (path.endsWith('GeneratedPluginRegistrant.java')) return const [];
+  return [
+    for (final t in const ['FlutterSecureStorage', 'it_nomads', 'secure_storage'])
+      if (content.contains(t)) '$path: names $t',
+  ];
 }
 
 void main() {
@@ -47,6 +69,13 @@ void main() {
     expect(files.map((f) => f.path.replaceAll('\\', '/')), contains(kStoreModule));
     final found = [for (final f in files) ...offences(f.path, f.readAsStringSync())];
     expect(found, isEmpty, reason: 'build every secure store from kSecureStorage ($kStoreModule)');
+  });
+
+  test('no native code of ours names the plugin', () {
+    final dir = Directory('android/app/src');
+    final files = dir.listSync(recursive: true).whereType<File>().where((f) => f.path.endsWith('.kt') || f.path.endsWith('.java')).toList();
+    expect(files, isNotEmpty);
+    expect([for (final f in files) ...nativeOffences(f.path, f.readAsStringSync())], isEmpty);
   });
 
   group('the scan sees a store built another way', () {
@@ -68,6 +97,21 @@ void main() {
     test('the import of the plugin', () {
       expect(offences('lib/a.dart', "import 'package:flutter_secure_storage/flutter_secure_storage.dart';"), hasLength(1));
     });
+    // The review's second four.
+    test('the channel name built in pieces, with no options (the plain mode)', () {
+      const planted = "const c = MethodChannel('plugins.it_' 'nomads.com/flutter_' 'secure_storage');";
+      expect(offences('lib/a.dart', planted), isNotEmpty);
+    });
+    test('a second store, or a typedef, inside the store module', () {
+      expect(offences(kStoreModule, 'const a = FlutterSecureStorage(x);\nconst b = FlutterSecureStorage();'), hasLength(1));
+      expect(offences(kStoreModule, 'const a = FlutterSecureStorage(x);\ntypedef Box = FlutterSecureStorage;'), hasLength(1));
+    });
+    test('native code naming the plugin', () {
+      expect(nativeOffences('android/app/src/main/kotlin/X.kt', 'FlutterSecureStorage()'), hasLength(1));
+      expect(nativeOffences('android/app/src/main/java/GeneratedPluginRegistrant.java', 'FlutterSecureStoragePlugin'), isEmpty);
+    });
+    // A found-again key built in pieces cannot be seen by text: found_again_guard_test drives every
+    // resume and watches the channel instead.
     test('the store module itself, and comments, are not offences', () {
       expect(offences(kStoreModule, 'const kSecureStorage = FlutterSecureStorage();'), isEmpty);
       expect(offences('lib/a.dart', '// flutter_secure_storage keeps both modes in one file'), isEmpty);

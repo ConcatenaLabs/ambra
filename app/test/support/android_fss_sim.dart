@@ -10,6 +10,8 @@
 // Host tests send Linux options, so the mode cannot be read off the channel: every key is in the
 // encrypted mode here unless [encryptedKey] says otherwise (Ambra now keeps every store in it).
 
+import 'dart:convert';
+
 import 'package:ambra/src/data/trade_slots.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -24,6 +26,13 @@ class AndroidFssSim {
   final List<String> log = [];
 
   bool Function(String key) encryptedKey = (_) => true;
+
+  /// Keys whose read the plugin refuses (a value it cannot decrypt): read throws, and so does readAll
+  /// while such a key is stored.
+  final Set<String> refuse = {};
+
+  /// Every key a read or containsKey asked for, in order.
+  final List<String> reads = [];
 
   bool _encMode(String? key) {
     if (!encryptedKey(key ?? '')) return false;
@@ -48,6 +57,13 @@ class AndroidFssSim {
     }
     final store = e ? enc : plain;
     log.add('${call.method} ${e ? 'enc' : 'plain'} $key');
+    if (call.method == 'read' || call.method == 'containsKey') reads.add(key ?? '');
+    if (call.method == 'read' && refuse.contains(key) && store.containsKey(key)) {
+      throw PlatformException(code: 'Exception encountered', message: 'read');
+    }
+    if (call.method == 'readAll' && store.keys.any(refuse.contains)) {
+      throw PlatformException(code: 'Exception encountered', message: 'readAll');
+    }
     switch (call.method) {
       case 'read':
         return store[key];
@@ -66,6 +82,28 @@ class AndroidFssSim {
         return null;
     }
     return null;
+  }
+
+  /// The plugin's file as it would be on disk now (synthetic: names only matter). Plain-mode entries
+  /// are named `<prefix>_<key>`; encrypted entries get a base64 name, as the encrypted mode's
+  /// encrypted names are; the two keyset entries are there once the encrypted mode has run.
+  String toXml({bool keysets = true}) {
+    const prefix = 'VGhpcyBpcyB0aGUgcHJlZml4IGZvciBhIHNlY3VyZSBzdG9yYWdlCg';
+    String esc(String v) => v.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
+    final b = StringBuffer("<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n");
+    if (keysets && enc.isNotEmpty) {
+      b.writeln('    <string name="__androidx_security_crypto_encrypted_prefs_key_keyset__">x</string>');
+      b.writeln('    <string name="__androidx_security_crypto_encrypted_prefs_value_keyset__">x</string>');
+    }
+    for (final k in enc.keys) {
+      final name = base64Encode(utf8.encode('encrypted-name:$k')).replaceAll('=', '');
+      b.writeln('    <string name="$name">v</string>');
+    }
+    for (final k in plain.keys) {
+      b.writeln('    <string name="${esc('${prefix}_$k')}">v</string>');
+    }
+    b.write('</map>\n');
+    return b.toString();
   }
 
   void install() =>

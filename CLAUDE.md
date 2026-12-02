@@ -117,15 +117,25 @@ without this path a payment out of such a planned coin is refused. Reads (`coins
 ## Every secure store is `kSecureStorage`
 
 Every secure store is `kSecureStorage` (`app/lib/src/data/secure_store.dart`), and nothing else in
-`app/lib/` names the plugin, its class or its options, not even in a per-call override. On Android
-the plugin keeps both of its modes in one file and moves the other mode's entries away whenever the
-encrypted mode is used, so a store in another mode loses what it saves (#295).
+the app, Dart or native, names the plugin, its channel or its options, not even in a per-call
+override. On Android the plugin keeps both of its modes in one file and moves the other mode's entries
+away whenever the encrypted mode is used, so a store in another mode loses what it saves (#295).
 `app/test/secure_store_test.dart` fails on any of it.
 
-A store that reads a list and writes it back, and has no file copy, goes through
-`guardedSecureRead` / `guardedSecureWrite`: when the secure store cannot be opened every read comes
-back empty, and the marker those keep is what stops a write computed from that empty read. A new
-such store uses them too, and a new trade list gets a line in `kTradeLists` (`trade_slots.dart`).
+`kSecureStorage` writes nothing in a session whose encrypted store did not open (`SecureSession`,
+decided once at start by `WalletRepository.load`). The verdict reads the plugin's own file
+(`StoreFile`): `app/test/store_file_test.dart` fails when a plugin upgrade changes the file name or the
+key prefix, so recheck `StoreFile` against the new plugin source before upgrading it.
+
+Every start state and what the app does in it is walked by `app/test/start_states_test.dart`. A change
+to the start path, the upgrade or a store changes a cell there first. In particular:
+- A store that reads a list and writes it back, and has no file copy, goes through
+  `guardedSecureRead` / `guardedSecureWrite`, or `TradeListStore` with `marked: true`.
+- A store whose records the app acts on without a tap goes through found-again at the upgrade, and its
+  resume checks `SecureSession.degraded` first. A new trade list gets a line in `kTradeLists`
+  (`trade_slots.dart`).
+- A flow that moves coins writes its reclaim record first and reads it back from both copies
+  (`PlacedOrders.putBeforeFunding`).
 
 ## Three things that get forgotten
 

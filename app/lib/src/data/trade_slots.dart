@@ -46,6 +46,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -58,7 +59,9 @@ import 'subswap_service.dart' show SubswapStore;
 import 'xr_swap_service.dart' show XrSwapStore;
 import 'secure_store.dart';
 import 'node_config.dart' show kNodeKeys, kNodeResetByUpdateKey;
-import 'wallet_repository.dart';
+import 'channel_move_service.dart' show ChannelMove, ChannelMoveStore;
+import 'placed_orders.dart' show kPlacedOrdersKey;
+import 'wallet_repository.dart' show WalletRepository;
 
 /// NOT a product limit — a runaway backstop (web swap.js MAX_CONCURRENT_TRADES, same value).
 /// Rail-crossing trades are independent per-record state machines and there is no principled
@@ -156,12 +159,20 @@ class FileTradeMirror implements TradeMirrorTarget {
 class TradeListStore {
   /// One store per list key, shared: the services' stores and the found-again restore
   /// ([FoundAgainStore.restore]) go through the same instance, so they share its lock.
-  factory TradeListStore({required String listKey, required String legacyKey}) =>
-      _byKey.putIfAbsent(listKey, () => TradeListStore._(listKey, legacyKey));
-  TradeListStore._(this.listKey, this.legacyKey);
+  /// [marked]: the list also keeps a marker outside the secure store ([SecureMarkers]), so a read that
+  /// finds neither copy while the marker says it holds something throws [SecureStoreUnavailable].
+  factory TradeListStore({required String listKey, required String legacyKey, bool marked = false}) {
+    final s = _byKey.putIfAbsent(listKey, () => TradeListStore._(listKey, legacyKey, marked));
+    if (s.legacyKey != legacyKey || s.marked != marked) {
+      throw StateError('"$listKey" is already opened with other settings');
+    }
+    return s;
+  }
+  TradeListStore._(this.listKey, this.legacyKey, this.marked);
   static final Map<String, TradeListStore> _byKey = {};
   final String listKey;
   final String legacyKey;
+  final bool marked;
   static const _storage = kSecureStorage;
 
   /// The shared second persistence target (tests inject an in-memory fake).
@@ -205,14 +216,18 @@ class TradeListStore {
 
   /// Write [arr] to BOTH targets: secure storage first (authoritative), then the mirror (best-effort).
   Future<void> _writeList(List<dynamic> arr) async {
+    SecureSession.requireWritable(listKey);
     final enc = jsonEncode(arr);
     await _storage.write(key: listKey, value: enc);
+    if (marked) await SecureMarkers.set(listKey, arr.isNotEmpty);
     await _mirrorWrite(enc);
   }
 
   /// Delete the list from BOTH targets (empty-list tidy / explicit wipe).
   Future<void> _deleteList() async {
+    SecureSession.requireWritable(listKey);
     await _storage.delete(key: listKey);
+    if (marked) await SecureMarkers.set(listKey, false);
     await _mirrorDelete();
   }
 
@@ -241,20 +256,24 @@ class TradeListStore {
       secureErr = e;
       storeLog('secure-storage read THREW for "$listKey": $e - consulting the mirror');
     }
-    if (s != null && s.isNotEmpty) return s;
+    if (s != null && s.isNotEmpty) {
+      if (marked && _entryCount(s) > 0) await SecureMarkers.set(listKey, true);
+      return s;
+    }
     final m = await _mirrorRead();
     if (m == null || m.isEmpty || _entryCount(m) <= 0) {
       if (m != null && m.isNotEmpty && _entryCount(m) < 0) {
         storeLog('mirror blob for "$listKey" is undecodable - not adopted');
       }
       if (secureErr != null) throw secureErr; // no rescue: keep the original fail-safe contract
+      if (marked && await SecureMarkers.says(listKey)) throw SecureStoreUnavailable(listKey);
       return null;
     }
     storeLog('ADOPT-FROM-MIRROR for "$listKey": secure storage yielded '
         '${secureErr != null ? 'a read error' : 'no entries'} but the mirror holds ${_entryCount(m)} '
         'record(s) - serving the mirror copy and writing it back to secure storage');
     try {
-      await _storage.write(key: listKey, value: m);
+      if (!SecureSession.degraded) await _storage.write(key: listKey, value: m);
     } catch (e) {
       storeLog('write-back to secure storage failed for "$listKey" (mirror copy still served): $e');
     }
@@ -365,6 +384,28 @@ class TradeListStore {
         }
         await _writeList(arr);
       });
+
+  /// [upsert], then read the record back from BOTH copies: throws when either lacks it. For a record
+  /// that must exist before coins move.
+  Future<void> upsertVerified(Map<String, dynamic> json) async {
+    await upsert(json);
+    final want = jsonEncode(json);
+    bool holds(String? raw) {
+      try {
+        final d = jsonDecode(raw ?? '');
+        return d is List && d.any((e) => jsonEncode(e) == want);
+      } catch (_) {
+        return false;
+      }
+    }
+
+    if (!holds(await _storage.read(key: listKey))) {
+      throw StateError('the record did not read back from the secure store');
+    }
+    if (!holds(await TradeListStore.mirror.read(listKey))) {
+      throw StateError('the record did not read back from its file copy');
+    }
+  }
 
   /// Remove the entry whose id matches; the key is deleted (from both targets) once the list is empty.
   /// [reason] is the caller's stated cause, logged loudly — a record removal must never be silent.
@@ -504,8 +545,9 @@ const kTradeLists = <({String list, String legacy})>[
   (list: 'ambra.subswaps', legacy: 'ambra.subswap.active'),
 ];
 
-/// Set (in SharedPreferences), last, once the upgrade has run.
-const kOneModeUpgradedKey = 'ambra.storage.oneModeUpgraded';
+/// The channel moves' and the cross-chain swap's keys.
+const kChannelMovesKey = 'ambra.ln.channelMoves';
+const kCrossChainKey = 'ambra.xchain.active';
 
 /// The stores without a file mirror, whose markers the upgrade sets ([SecureMarkers]).
 const kMarkedStoreKeys = ['ambra.dex.placed', 'ambra.ln.channelMoves', 'ambra.dex.receipts', 'ambra.xchain.active'];
@@ -522,43 +564,94 @@ List<Map<String, dynamic>> _decodeMaps(String? raw) {
   return [];
 }
 
+/// Set (in SharedPreferences) at a first start of this app on a phone where nothing was kept before:
+/// there is nothing an earlier version left to sort out.
+const kOneModeFromStartKey = 'ambra.storage.oneModeFromStart';
+
+
+/// Called after each of the upgrade's writes (tests stop the upgrade there, as a kill would).
+@visibleForTesting
+Future<void> Function(String write)? debugUpgradeAfterWrite;
+
+Future<void> _wrote(String what) async {
+  final hook = debugUpgradeAfterWrite;
+  if (hook != null) await hook(what);
+}
+
 /// Once, at the first start of a version that keeps every store in one mode (before the node choice
 /// is loaded). An earlier version kept these stores in a mode whose entries the plugin moved into the
 /// encrypted copy, and whose deletes never reached that copy, so the copy holds records that version
 /// had finished or removed. For each trade list, the records in its file mirror (what that version
-/// itself read) are the live list; every other record of the encrypted copy, and the old
-/// single-record key, go to [foundAgainKey], which no resume reads, for the person to resume or
-/// dismiss. A node choice found in the encrypted copy is dropped, with its credentials, since the
-/// person may have reset it; the More screen says so once. The markers of the stores without a
-/// mirror are set from what they hold. Every step can run again, so a crash mid-way only repeats it;
-/// it is marked done last. It does nothing while the secure store cannot be opened.
+/// itself read) are the live list; every record only the encrypted copy holds, every encrypted version
+/// that differs from the mirror's, and the old single-record key go to [foundAgainKey], which no resume
+/// reads, for the person to resume or dismiss. A node choice found in the encrypted copy is dropped,
+/// with its credentials, since the person may have reset it; the More screen says so. Placed orders get
+/// their file copy, and every store without one gets its marker.
+///
+/// It runs only when this session's secure store is healthy ([SecureSession]). Every step can run
+/// again, so a kill mid-way only repeats it; its last write is a check value in the secure store, and
+/// the done flag is set at a later start once that reads back. It never marks itself done in a session
+/// whose secure store read entirely empty. It throws when a read is refused; `main` catches that.
 Future<void> oneModeUpgrade() async {
   final prefs = await SharedPreferences.getInstance();
-  if (prefs.getBool(kOneModeUpgradedKey) == true) return;
-  if (await WalletRepository.secureStorageUnavailable()) {
-    storeLog('one-mode upgrade: the secure store cannot be opened now - deferred to a later start');
+  if (SecureSession.state != SecureState.healthy) {
+    storeLog('one-mode upgrade: the secure store is not readable this session - nothing sorted or written');
     return;
   }
-  for (final l in kTradeLists) {
-    await _upgradeList(l.list, l.legacy);
+  if (prefs.getBool(kOneModeUpgradedKey) == true) {
+    await reconcileTradeLists();
+    return;
   }
-  var droppedNode = false;
-  for (final k in kNodeKeys) {
-    final v = await kSecureStorage.read(key: k);
-    if (v != null && v.isNotEmpty) droppedNode = true;
-    await kSecureStorage.delete(key: k);
+  if (await kSecureStorage.read(key: kOneModeCheckKey) == kOneModeCheckValue) {
+    await prefs.setBool(kOneModeUpgradedKey, true);
+    storeLog('one-mode upgrade: done');
+    await reconcileTradeLists();
+    return;
   }
-  if (droppedNode) {
-    await prefs.setBool(kNodeResetByUpdateKey, true);
-    storeLog('one-mode upgrade: a node choice from the earlier version was dropped');
+  final all = await kSecureStorage.readAll();
+  if (all.isEmpty) {
+    // Nothing to sort, or a store that did not open: never marked done here. A phone that kept
+    // nothing at all, outside the secure store either (no preference, no wallet scan store), is a first
+    // install.
+    if (prefs.getKeys().where((k) => !k.startsWith('ambra.storage.')).isEmpty &&
+        !await WalletRepository.anyScanStoreExists()) {
+      await prefs.setBool(kOneModeFromStartKey, true);
+      storeLog('one-mode upgrade: a first install - nothing to sort');
+    }
+    return;
   }
-  for (final k in kMarkedStoreKeys) {
-    final v = await kSecureStorage.read(key: k);
-    final holds = v != null && v.isNotEmpty && _decodeHolds(v);
-    await SecureMarkers.set(k, holds);
+  if (prefs.getBool(kOneModeFromStartKey) != true) {
+    for (final l in kTradeLists) {
+      await _upgradeList(l.list, l.legacy);
+    }
+    await _seedPlacedMirror();
+    await _setAsideChannelMoves();
+    await _markCrossChainCameBack();
+    // The notice before the deletes, so a kill between them cannot lose it.
+    final nodeHeld = <String>[];
+    for (final k in kNodeKeys) {
+      final v = await kSecureStorage.read(key: k);
+      if (v != null) nodeHeld.add(k);
+      if (v != null && v.isNotEmpty && prefs.getBool(kNodeResetByUpdateKey) != true) {
+        await prefs.setBool(kNodeResetByUpdateKey, true);
+        await _wrote('node notice');
+      }
+    }
+    for (final k in nodeHeld) {
+      await kSecureStorage.delete(key: k);
+      await _wrote('delete $k');
+    }
+    if (nodeHeld.isNotEmpty) storeLog('one-mode upgrade: a node choice from the earlier version was dropped');
+    final markerKeys = [...kMarkedStoreKeys, for (final k in all.keys) if (k.startsWith('ambra.sites.')) k];
+    for (final k in markerKeys) {
+      final v = await kSecureStorage.read(key: k);
+      await SecureMarkers.set(k, v != null && v.isNotEmpty && _decodeHolds(v));
+      await _wrote('marker $k');
+    }
   }
-  await prefs.setBool(kOneModeUpgradedKey, true);
-  storeLog('one-mode upgrade: done');
+  await kSecureStorage.write(key: kOneModeCheckKey, value: kOneModeCheckValue);
+  await _wrote('check');
+  storeLog('one-mode upgrade: sorted - done once the check reads back at the next start');
 }
 
 /// Whether a stored value holds anything: a non-empty list, or any other JSON value.
@@ -571,18 +664,119 @@ bool _decodeHolds(String raw) {
   }
 }
 
+/// The channel moves an earlier version kept: acted on without a tap at every start (the move is
+/// driven), so every one is set aside, to be resumed or dismissed by the person.
+Future<void> _setAsideChannelMoves() async {
+  final raw = await kSecureStorage.read(key: kChannelMovesKey);
+  if (raw == null || raw.isEmpty) return;
+  final moves = _decodeMaps(raw);
+  if (moves.isNotEmpty) {
+    final kept = _decodeMaps(await kSecureStorage.read(key: foundAgainKey(kChannelMovesKey)));
+    final keys = {for (final r in kept) _entryKey(r)};
+    for (final r in moves) {
+      if (keys.add(_entryKey(r))) kept.add(r);
+    }
+    await kSecureStorage.write(key: foundAgainKey(kChannelMovesKey), value: jsonEncode(kept));
+    await _wrote('found again $kChannelMovesKey');
+    storeLog('one-mode upgrade: ${moves.length} channel move(s) set aside as found again');
+  } else if (_entryCountOf(raw) < 0) {
+    storeLog('one-mode upgrade: the channel moves are undecodable - left as they are');
+    return;
+  }
+  await kSecureStorage.delete(key: kChannelMovesKey);
+  await _wrote('delete $kChannelMovesKey');
+}
+
+int _entryCountOf(String raw) => TradeListStore._entryCount(raw);
+
+/// The cross-chain swap an earlier version kept only shows until a tap: it stays, and says it came
+/// back with the update.
+Future<void> _markCrossChainCameBack() async {
+  final raw = await kSecureStorage.read(key: kCrossChainKey);
+  if (raw == null || raw.isEmpty) return;
+  try {
+    final d = jsonDecode(raw);
+    if (d is Map && d['cameBack'] != true) {
+      await kSecureStorage.write(key: kCrossChainKey, value: jsonEncode({...d, 'cameBack': true}));
+      await _wrote('came back $kCrossChainKey');
+    }
+  } catch (_) {}
+}
+
+/// At every healthy start once the upgrade is done: each trade list's two copies, compared record by
+/// record (by id, never one list over the other). The secure copy, written first, is the live list; a
+/// record only the file copy holds, or a version of it that differs, is set aside as found again.
+/// Placed orders, which only show until a tap, keep every record from either copy (a funded version
+/// over one not funded). Nothing is written when the copies agree.
+Future<void> reconcileTradeLists() async {
+  for (final l in kTradeLists) {
+    await _reconcile(l.list, setAside: true);
+  }
+  await _reconcile(kPlacedOrdersKey, setAside: false);
+}
+
+Future<void> _reconcile(String listKey, {required bool setAside}) async {
+  final secureRaw = await kSecureStorage.read(key: listKey);
+  final mirrorRaw = await TradeListStore.mirror.read(listKey);
+  if ((secureRaw ?? '') == (mirrorRaw ?? '')) return;
+  if ((secureRaw ?? '').isNotEmpty && TradeListStore._entryCount(secureRaw!) < 0) return; // corrupt: its own recovery
+  if ((mirrorRaw ?? '').isNotEmpty && TradeListStore._entryCount(mirrorRaw!) < 0) return; // left as it is
+  final sec = _decodeMaps(secureRaw);
+  final mir = _decodeMaps(mirrorRaw);
+  final secById = {for (final r in sec) '${r['id'] ?? ''}': r};
+  final live = <Map<String, dynamic>>[...sec];
+  final aside = <Map<String, dynamic>>[];
+  for (final m in mir) {
+    final s = secById['${m['id'] ?? ''}'];
+    if (s != null && jsonEncode(s) == jsonEncode(m)) continue;
+    if (!setAside) {
+      if (s == null) {
+        live.add(m);
+      } else if ('${s['covTxid'] ?? ''}'.isEmpty && '${m['covTxid'] ?? ''}'.isNotEmpty) {
+        live[live.indexOf(s)] = m;
+      }
+    } else {
+      aside.add(m);
+    }
+  }
+  if (aside.isNotEmpty) {
+    final kept = _decodeMaps(await kSecureStorage.read(key: foundAgainKey(listKey)));
+    final keys = {for (final r in kept) _entryKey(r)};
+    for (final r in aside) {
+      if (keys.add(_entryKey(r))) kept.add(r);
+    }
+    await kSecureStorage.write(key: foundAgainKey(listKey), value: jsonEncode(kept));
+    storeLog('reconcile "$listKey": ${aside.length} record(s) of the file copy set aside as found again');
+  }
+  final enc = jsonEncode(live);
+  if (live.isEmpty) {
+    if (secureRaw != null) await kSecureStorage.delete(key: listKey);
+    await TradeListStore.mirror.delete(listKey);
+  } else {
+    if (enc != secureRaw) await kSecureStorage.write(key: listKey, value: enc);
+    await TradeListStore.mirror.write(listKey, enc);
+  }
+}
+
+/// One record's identity in a found-again list: its id and its exact content, so two versions of one
+/// record are two entries.
+String _entryKey(Map<String, dynamic> r) => '${r['id'] ?? ''}#${jsonEncode(r)}';
+
 Future<void> _upgradeList(String listKey, String legacyKey) async {
   final secureRaw = await kSecureStorage.read(key: listKey);
   final mirrorRaw = await TradeListStore.mirror.read(listKey);
-  if (mirrorRaw != null && mirrorRaw.isNotEmpty && TradeListStore._entryCount(mirrorRaw) < 0) {
-    storeLog('one-mode upgrade: the mirror of "$listKey" is undecodable - list left as it is');
-    return;
+  final mirrorUnreadable = mirrorRaw != null && mirrorRaw.isNotEmpty && TradeListStore._entryCount(mirrorRaw) < 0;
+  if (mirrorUnreadable) {
+    // Fail closed: with no readable record of what the earlier version itself read, every encrypted
+    // record is set aside. The unreadable file is left as it is.
+    storeLog('one-mode upgrade: the mirror of "$listKey" is undecodable - every encrypted record set aside');
   }
-  final mirror = _decodeMaps(mirrorRaw);
-  final live = {for (final r in mirror) '${r['id'] ?? ''}'};
+  final mirror = mirrorUnreadable ? <Map<String, dynamic>>[] : _decodeMaps(mirrorRaw);
+  final live = {for (final r in mirror) '${r['id'] ?? ''}': jsonEncode(r)};
   final found = <Map<String, dynamic>>[
     for (final r in _decodeMaps(secureRaw))
-      if (!live.contains('${r['id'] ?? ''}')) r,
+      // Only in the encrypted copy, or a different version of a live record: set aside, never dropped.
+      if (live['${r['id'] ?? ''}'] != jsonEncode(r)) r,
   ];
   final legacyRaw = await kSecureStorage.read(key: legacyKey);
   if (legacyRaw != null && legacyRaw.isNotEmpty) {
@@ -597,28 +791,54 @@ Future<void> _upgradeList(String listKey, String legacyKey) async {
       storeLog('one-mode upgrade: the old record under "$legacyKey" is undecodable - left in place');
     }
   }
-  // (1) The found-again list first, deduplicated by id, so a crash after it loses nothing.
+  // (1) The found-again list first, deduplicated by id and content, so a kill after it loses nothing.
   if (found.isNotEmpty) {
     final kept = _decodeMaps(await kSecureStorage.read(key: foundAgainKey(listKey)));
-    final ids = {for (final r in kept) '${r['id'] ?? ''}'};
+    final keys = {for (final r in kept) _entryKey(r)};
     for (final r in found) {
-      if (ids.add('${r['id'] ?? ''}')) kept.add(r);
+      if (keys.add(_entryKey(r))) kept.add(r);
     }
     await kSecureStorage.write(key: foundAgainKey(listKey), value: jsonEncode(kept));
+    await _wrote('found again $listKey');
     storeLog('one-mode upgrade: ${found.length} record(s) of "$listKey" set aside as found again');
   }
-  // (2) The live list is the mirror's.
+  // (2) The live list is the mirror's (none, when the mirror cannot be read).
   if (mirror.isEmpty) {
-    await kSecureStorage.delete(key: listKey);
-  } else {
+    if (secureRaw != null) {
+      await kSecureStorage.delete(key: listKey);
+      await _wrote('delete $listKey');
+    }
+  } else if (secureRaw != mirrorRaw) {
     await kSecureStorage.write(key: listKey, value: mirrorRaw!);
+    await _wrote('live $listKey');
   }
   // (3) The old single-record key, now set aside, goes.
   if (legacyRaw != null && legacyRaw.isNotEmpty) {
     try {
-      if (jsonDecode(legacyRaw) is Map) await kSecureStorage.delete(key: legacyKey);
+      if (jsonDecode(legacyRaw) is Map) {
+        await kSecureStorage.delete(key: legacyKey);
+        await _wrote('delete $legacyKey');
+      }
     } catch (_) {}
   }
+}
+
+/// Placed orders had no file copy before this version: give every entry its id and write the copy.
+Future<void> _seedPlacedMirror() async {
+  final raw = await kSecureStorage.read(key: kPlacedOrdersKey);
+  final items = _decodeMaps(raw);
+  if (items.isEmpty) return;
+  for (final r in items) {
+    if ('${r['id'] ?? ''}'.isEmpty) r['id'] = '${r['covenantSpkHex'] ?? ''}';
+    r['cameBack'] = true; // its row says it came back with the update
+  }
+  final enc = jsonEncode(items);
+  if (enc != raw) {
+    await kSecureStorage.write(key: kPlacedOrdersKey, value: enc);
+    await _wrote('placed ids');
+  }
+  await TradeListStore.mirror.write(kPlacedOrdersKey, enc);
+  await _wrote('placed mirror');
 }
 
 /// A record the one-mode upgrade set aside: in the encrypted copy but not in the live list, so the
@@ -628,6 +848,9 @@ class FoundAgain {
   final String listKey;
   final Map<String, dynamic> record;
   String get id => '${record['id'] ?? ''}';
+
+  /// This entry among the found-again records (two versions of one record are two entries).
+  String get entryKey => _entryKey(record);
 
   /// When the record was made, from the first time field it carries, or null.
   DateTime? get when {
@@ -646,11 +869,14 @@ class FoundAgain {
 class FoundAgainStore {
   FoundAgainStore._();
 
+  /// Every list whose records can be found again: the six trade lists and the channel moves.
+  static List<String> get listKeys => [for (final l in kTradeLists) l.list, kChannelMovesKey];
+
   static Future<List<FoundAgain>> all() async {
     final out = <FoundAgain>[];
-    for (final l in kTradeLists) {
-      for (final r in _decodeMaps(await kSecureStorage.read(key: foundAgainKey(l.list)))) {
-        out.add(FoundAgain(listKey: l.list, record: r));
+    for (final k in listKeys) {
+      for (final r in _decodeMaps(await kSecureStorage.read(key: foundAgainKey(k)))) {
+        out.add(FoundAgain(listKey: k, record: r));
       }
     }
     return out;
@@ -658,7 +884,7 @@ class FoundAgainStore {
 
   static Future<void> _drop(FoundAgain f) async {
     final kept = _decodeMaps(await kSecureStorage.read(key: foundAgainKey(f.listKey)))
-      ..removeWhere((r) => '${r['id'] ?? ''}' == f.id);
+      ..removeWhere((r) => _entryKey(r) == f.entryKey);
     if (kept.isEmpty) {
       await kSecureStorage.delete(key: foundAgainKey(f.listKey));
     } else {
@@ -675,9 +901,15 @@ class FoundAgainStore {
   /// Put [f] back in its live list (the caller then runs that list's resume). Written to the live list
   /// first, then dropped here, so a crash between the two leaves it in both, never in neither.
   static Future<void> restore(FoundAgain f) async {
-    final legacy = kTradeLists.firstWhere((l) => l.list == f.listKey).legacy;
-    await TradeListStore(listKey: f.listKey, legacyKey: legacy).upsert(f.record);
+    if (f.listKey == kChannelMovesKey) {
+      await ChannelMoveStore.put(ChannelMove.fromJson(f.record));
+    } else {
+      final legacy = kTradeLists.firstWhere((l) => l.list == f.listKey).legacy;
+      await TradeListStore(listKey: f.listKey, legacyKey: legacy).upsert(f.record);
+    }
     await _drop(f);
+    // The submarine guard counts live records; count again with this one in.
+    if (f.listKey == 'ambra.subswaps') await SubswapStore.loadAll();
     storeLog('found again: "${f.listKey}" record ${f.id} put back to be resumed');
   }
 }

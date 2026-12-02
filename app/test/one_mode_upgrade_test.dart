@@ -41,7 +41,7 @@ SubswapRecord buyRec(String id, SubState state) => SubswapRecord(
       makerRefundPub: '02${'11' * 32}',
     );
 
-PlacedCovenant order(String txid) => PlacedCovenant(
+PlacedCovenant order(String txid, {int createdMs = 1}) => PlacedCovenant(
       covTxid: txid,
       covVout: 0,
       pay: 'aa' * 32,
@@ -49,11 +49,11 @@ PlacedCovenant order(String txid) => PlacedCovenant(
       sellAtoms: '1000',
       recvAtoms: '2000',
       makerIndex: 7,
-      covenantSpkHex: '5120${'cc' * 32}',
+      covenantSpkHex: '5120${txid.padRight(64, '0')}',
       preparedJson: '{"recipe":"$txid"}',
       expiryLocktime: 123456,
       posted: true,
-      createdMs: 1,
+      createdMs: createdMs,
     );
 
 /// NodeConfig hands the node's credentials to the core, so its tests need the host library (CI builds it).
@@ -78,7 +78,9 @@ void releasedAppState() {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  tearDown(SecureSession.reset);
   setUp(() {
+    SecureSession.reset();
     SharedPreferences.setMockInitialValues({});
     sim = AndroidFssSim()..install();
     mirror = MemMirror();
@@ -112,11 +114,13 @@ void main() {
       releasedAppState();
       await oneModeUpgrade();
       final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getBool(kOneModeUpgradedKey), isTrue);
-      // A crash before the done-flag: the step runs again over what it already did.
-      await prefs.remove(kOneModeUpgradedKey);
+      expect(prefs.getBool(kOneModeUpgradedKey), isNull, reason: 'done only once the check reads back');
+      // A crash before the check value: the steps run again over what they already did.
+      sim.enc.remove(kOneModeCheckKey);
       await oneModeUpgrade();
       expect((await FoundAgainStore.all()).length, 2);
+      await oneModeUpgrade(); // the next start reads the check back
+      expect(prefs.getBool(kOneModeUpgradedKey), isTrue);
       // Done: a record set aside later is left alone.
       sim.enc['ambra.subswaps'] = jsonEncode([buyRec('new', SubState.claiming).toJson()]);
       await oneModeUpgrade();
@@ -210,12 +214,20 @@ void main() {
 
   group('a session whose secure store cannot be opened', () {
     test('order A, a fallback session that cannot place B, a healthy start: both orders', () async {
+      sim.enc['ambra.mnemonic'] = 'test phrase';
+      await WalletRepository.instance.load();
       await PlacedOrders.put(order('a1'));
       sim.restartEngine(fail: true);
+      await WalletRepository.instance.load(); // this start: the phrase does not read
+      expect(SecureSession.degraded, isTrue);
+      await expectLater(PlacedOrders.put(order('b2', createdMs: 2)), throwsA(isA<SecureStoreUnavailable>()));
+      // Even with no file copy, a marked list that reads empty is refused, never written over.
+      mirror.files.clear();
+      SecureSession.reset();
       await expectLater(PlacedOrders.list(), throwsA(isA<SecureStoreUnavailable>()));
-      await expectLater(PlacedOrders.put(order('b2')), throwsA(isA<SecureStoreUnavailable>()));
       sim.restartEngine();
-      await PlacedOrders.put(order('b2'));
+      await WalletRepository.instance.load();
+      await PlacedOrders.put(order('b2', createdMs: 2));
       expect((await PlacedOrders.list()).map((o) => o.covTxid), ['b2', 'a1']);
     });
 

@@ -1,34 +1,52 @@
 import 'package:flutter/material.dart';
 
-import '../data/wallet_repository.dart';
+import '../data/secure_store.dart' show SecureSession, SecureState;
 import '../theme/theme.dart';
 import '../widgets/widgets.dart';
 import 'recover_screen.dart';
 
 /// Shown instead of the welcome screen when this phone holds a wallet (its marker says so) but the
-/// secure store cannot read the phrase now. It offers Retry and a restore from the recovery phrase,
-/// and no way to create a wallet: one created now would replace the one this phone holds at its next
-/// healthy start.
+/// secure store cannot read the phrase in this session (the plugin's fallback lasts the engine's life,
+/// so only closing the app helps). Where the store opened but refused the phrase, it offers a restore
+/// that warns it replaces the wallet. Never a way to create one: a wallet created now would replace
+/// the one this phone holds at its next healthy start.
 class StorageUnavailableScreen extends StatefulWidget {
   const StorageUnavailableScreen({super.key});
 
   static const title = "Ambra can't open its secure storage";
   static const body =
-      'Your wallet is still on this phone, but Ambra cannot read it right now, so it shows nothing and '
-      'changes nothing. Try again; if this keeps happening, restart the phone. You can also restore '
-      'the wallet from its recovery phrase.';
+      'Your wallet may still be on this phone, but Ambra cannot read it in this session, so it shows '
+      'nothing and changes nothing. Close Ambra and open it again; if this keeps happening, restart the '
+      'phone.';
+  static const restoreTitle = 'Restore from a recovery phrase?';
+  static const restoreBody =
+      'Restoring replaces the wallet on this phone. Do it only with this wallet\'s own recovery phrase, or '
+      'if the wallet that was here is no longer needed.';
 
   @override
   State<StorageUnavailableScreen> createState() => _StorageUnavailableScreenState();
 }
 
 class _StorageUnavailableScreenState extends State<StorageUnavailableScreen> {
-  bool _busy = false;
-
-  Future<void> _retry() async {
-    setState(() => _busy = true);
-    await WalletRepository.instance.load();
-    if (mounted) setState(() => _busy = false);
+  Future<void> _restore() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        backgroundColor: AmbraColors.panel,
+        title: const Text(StorageUnavailableScreen.restoreTitle, style: AmbraText.title),
+        content: const Text(StorageUnavailableScreen.restoreBody, style: AmbraText.muted),
+        actions: [
+          GhostButton(label: 'Cancel', onPressed: () => Navigator.pop(context, false)),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Restore', style: TextStyle(color: AmbraColors.amber2, fontWeight: FontWeight.w700)),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && mounted) {
+      await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const RecoverScreen()));
+    }
   }
 
   @override
@@ -45,23 +63,17 @@ class _StorageUnavailableScreenState extends State<StorageUnavailableScreen> {
                 const Text(StorageUnavailableScreen.body, style: AmbraText.muted),
               ]),
             ),
-            BottomActionBar(children: [
-              PrimaryButton(
-                key: const ValueKey('storageRetry'),
-                label: 'Try again',
-                icon: Icons.refresh,
-                busy: _busy,
-                onPressed: _busy ? null : _retry,
-              ),
-              const SizedBox(height: 10),
-              SecondaryButton(
-                label: 'Restore from recovery phrase',
-                icon: Icons.key,
-                onPressed: _busy
-                    ? null
-                    : () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const RecoverScreen())),
-              ),
-            ]),
+            // A restore can be written only where the store opened and refused the phrase itself; where
+            // it did not open, nothing can be written, so no button is offered that cannot work.
+            if (SecureSession.state == SecureState.refused)
+              BottomActionBar(children: [
+                SecondaryButton(
+                  key: const ValueKey('storageRestore'),
+                  label: 'Restore from recovery phrase',
+                  icon: Icons.key,
+                  onPressed: _restore,
+                ),
+              ]),
           ]),
         ),
       ),

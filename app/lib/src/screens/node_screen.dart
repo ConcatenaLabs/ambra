@@ -5,6 +5,7 @@ import '../data/format.dart';
 import '../data/node_config.dart';
 import '../theme/theme.dart';
 import '../widgets/widgets.dart';
+import '../data/secure_store.dart' show SecureStoreUnavailable;
 
 /// Switch the backend node Ambra syncs from. The default is the public Sequentia
 /// testnet node; users can point it at their own.
@@ -93,7 +94,17 @@ class _NodeScreenState extends State<NodeScreen> {
       return;
     }
     setState(() => _saving = true);
-    await NodeConfig.instance.setOrigin(origin, token: _token.text.trim(), user: _user.text.trim(), pass: _pass.text);
+    try {
+      await NodeConfig.instance.setOrigin(origin, token: _token.text.trim(), user: _user.text.trim(), pass: _pass.text);
+    } on SecureStoreUnavailable catch (e) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _error = '$e';
+        });
+      }
+      return;
+    }
     if (!mounted) return;
     Navigator.of(context).pop();
     ScaffoldMessenger.of(context)
@@ -101,7 +112,12 @@ class _NodeScreenState extends State<NodeScreen> {
   }
 
   Future<void> _reset() async {
-    await NodeConfig.instance.resetToDefault();
+    try {
+      await NodeConfig.instance.resetToDefault();
+    } on SecureStoreUnavailable catch (e) {
+      if (mounted) setState(() => _error = '$e');
+      return;
+    }
     if (!mounted) return;
     setState(() {
       _url.text = NodeConfig.instance.origin;

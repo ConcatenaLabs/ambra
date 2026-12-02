@@ -15,8 +15,8 @@ re-read into the core only to derive/sign, and never persisted by the core.
 The secure store is opened in one mode, from one constant (`app/lib/src/data/secure_store.dart`,
 `kSecureStorage`). On Android the plugin keeps every entry in one preferences file, and a store
 opened in another mode loses what it writes as soon as the encrypted one is used, so
-`app/test/secure_store_test.dart` fails if anything else in the app names the plugin or its
-options. What the secure store holds:
+`app/test/secure_store_test.dart` fails if anything else in the app, Dart or native, names the
+plugin, its channel or its options. What the secure store holds:
 
 - the recovery phrase and the app lock's setting;
 - the leaf wallet's operator and node password, and site pairings (each with its secret key);
@@ -24,29 +24,55 @@ options. What the secure store holds:
 - developer mode's trade records: DEX receipts, placed covenant orders, pending channel moves,
   the cross-chain swap in progress, and the trade lists of sub-asset buys and sells, rail-crossing
   swaps, bridge transfers, Lightning takes and submarine swaps (their secrets and refund data).
-  Each trade list is also written to a plain file under the app's documents directory, read when
-  the secure copy is empty.
+  Each trade list, and the placed orders, are also written to a plain file under the app's documents
+  directory.
 
 What it does not hold: default mode's trade records, preimages included, are kept in
 SharedPreferences (`app/lib/src/screens/user_composer.dart`), with the drafts and the settings
 that are not secret (hints, display choices). The wallet's scanned state and the leaf wallet's
 database live in the app's data directory.
 
-When the secure store cannot be opened, the plugin reads every entry as missing for the rest of
-that session. The app tells that apart from an empty store by markers kept outside it (in
-SharedPreferences, holding no secret): one that a wallet exists, and one per store without a file
-copy that it holds something. A wallet marked but unreadable shows "Ambra can't open its secure
-storage", with Try again and a restore from the recovery phrase, and no way to create a wallet. A
-store marked but read empty refuses to be read or written, so nothing is ever written over it from
-an empty read.
+**When the secure store does not open.** If its key cannot be used, the plugin falls back to its
+plain store for the rest of the session: every encrypted entry reads as missing, and anything written
+lands in the plain store, which the plugin later moves over the newer encrypted value. So the app
+decides once, at start and before any write, whether the store opened (`WalletRepository.load`):
 
-An app that ran with two modes left entries in the encrypted copy under their old names,
-including some it had finished or deleted, since its deletes reached only the other copy. At the
-first start of an app with one mode, `oneModeUpgrade` (`app/lib/src/data/trade_slots.dart`) keeps
-each trade list as its file copy holds it, sets every other record of that list, and each old
-single-record key, aside as found again, and drops a node choice found there with its
-credentials. Nothing set aside is resumed by itself: the Swap tab lists each one, in either mode,
-with Resume and Dismiss, and More's node row says once that the custom node setting was reset.
+1. the phrase, or the check value the one-mode upgrade writes last, reads back: it opened;
+2. a check value confirmed at an earlier start that does not read now: it did not open;
+3. otherwise the plugin's own file decides: encrypted entries on disk that the plugin did not
+   return mean it did not open; a file that is missing or not understood gives no verdict;
+4. with no verdict, a wallet that may be here (a marker kept outside the secure store, or, on an
+   install from before the marker, the balances cache or a wallet scan store never synced) and does
+   not read means it did not open.
+
+In a session where it did not open, nothing at all is written to the secure store, no resume runs,
+and the app shows "Ambra can't open its secure storage" and asks to close Ambra and open it again;
+it never offers to create a wallet. Where the store opened but refused the phrase itself, the screen
+also offers a restore from the recovery phrase, warning that it replaces the wallet on this phone.
+Where the store opened and holds no phrase, there is no wallet, and the welcome screen offers Create.
+A session in which any other read is refused runs no resume and writes none of the trade records.
+
+A placed covenant order is recorded before its coins move: the order is stored, and read back from
+both of its copies, before the covenant is funded, and the funding is refused if that fails. A record whose funding never reaches the chain clears itself after an hour.
+
+**Records an earlier version left.** An app that ran with two modes left entries in the encrypted
+copy under their old names, including some it had finished or deleted, since its deletes reached only
+the other copy. At the first start of an app with one mode, `oneModeUpgrade`
+(`app/lib/src/data/trade_slots.dart`) sorts them out:
+
+- each trade list is kept as its file copy holds it, and every other record of that list (only in the
+  encrypted copy, a different version of a kept record, an old single-record key, or every record
+  when the file copy is missing or unreadable) is set aside as found again;
+- every pending channel move is set aside too, since the app drives those by itself;
+- placed orders and a cross-chain swap, which only show until the person acts, stay, marked as come
+  back with the update;
+- a node choice is dropped with its credentials.
+
+At every later start the two copies of each trade list are compared record by record: the secure copy
+stays live, and a record that only the file copy holds, or holds differently, is set aside. Nothing set
+aside is resumed by itself: the Swap tab lists each one, in either mode, with Resume (use it only for a
+trade that may still be in progress) and Dismiss (which warns that coins can be lost), and More's node
+row says that the custom node setting was reset once the More tab has been in front of the person.
 
 The app lock (biometric or device PIN, `local_auth`) is opt-in (More > Security).
 When enabled it gates opening the app on cold start and re-engages whenever the app

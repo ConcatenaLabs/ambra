@@ -11,6 +11,7 @@ import '../rust/api.dart' as core;
 import '../theme/theme.dart';
 import '../widgets/widgets.dart';
 import '../data/pretty_error.dart';
+import 'my_orders_screen.dart' show kCameBackNote;
 
 /// RESUME + REFUND surface for an in-flight cross-chain swap (BTC locked, Sequentia asset
 /// incoming). Lifts are STARTED by the order-book courier (CrossLiftScreen); this screen is
@@ -264,6 +265,11 @@ class _XchainSwapScreenState extends State<XchainSwapScreen> {
           child: Text('No cross-chain swap is in progress. Start one from the Swap tab by taking a resting Bitcoin offer.',
               style: AmbraText.muted)));
     } else {
+      if (r.cameBack) {
+        children
+          ..add(const AmbraCard(child: Text(kCameBackNote, style: AmbraText.muted)))
+          ..add(const SizedBox(height: 14));
+      }
       children.addAll(_stepView(r));
     }
     return children;

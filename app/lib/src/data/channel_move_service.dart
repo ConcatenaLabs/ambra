@@ -301,6 +301,11 @@ class ChannelMoveService {
   /// channels back into view. A node that then reports a deposit that never became a channel gets
   /// that channel, as the move it was asked for; nothing is deposited again.
   static Future<void> recoverFromNodes({void Function(String)? onStep}) async {
+    // A session that cannot read its secure store drives nothing (SecureSession).
+    if (SecureSession.degraded) {
+      storeLog('channel_move: resume skipped - secure store not readable this session');
+      return;
+    }
     if (!LightningService.instance.configured) return;
     final m = await WalletRepository.instance.readMnemonic();
     if (m == null) return;
@@ -359,6 +364,11 @@ class ChannelMoveService {
   /// node's channel. The device signer is attached first — the hosted node is keyless, so a move
   /// driven without it cannot be co-signed.
   static Future<void> resume({void Function(String)? onStep}) async {
+    // A session that cannot read its secure store drives nothing (SecureSession).
+    if (SecureSession.degraded) {
+      storeLog('channel_move: resume skipped - secure store not readable this session');
+      return;
+    }
     if (!LightningService.instance.configured) return;
     final recs = await ChannelMoveStore.list();
     if (recs.isEmpty) return;

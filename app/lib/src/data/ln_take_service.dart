@@ -27,6 +27,8 @@ import 'lightning_service.dart';
 import 'lsp_client.dart';
 import 'trade_receipts.dart';
 import 'trade_slots.dart';
+import 'secure_store.dart';
+import 'store_log.dart';
 
 /// The LSP's /swap timeout (LspClient.swap posts with a 90s timeout). A persisted in-flight record OLDER
 /// than this can no longer be racing a live POST in any process, so restart-resolution may judge it.
@@ -364,6 +366,11 @@ class LnTakeService {
   /// Every other record yields the "did not settle · funds are safe" banner verdict — honest, because
   /// a pure-LN take commits nothing client-side.
   static Future<List<LnStaleVerdict>> resolveStaleAll({int? nowMs}) async {
+    // A session that cannot read its secure store drives nothing (SecureSession).
+    if (SecureSession.degraded) {
+      storeLog('ln_take: resume skipped - secure store not readable this session');
+      return const [];
+    }
     final recs = await LnTakeStore.loadAll();
     final out = <LnStaleVerdict>[];
     for (final rec in recs) {

@@ -1,15 +1,18 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:local_auth/local_auth.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'secure_store.dart';
 
-/// A marker, outside the secure store, that this phone holds a wallet. With it, a session in which
-/// the secure store cannot be opened (the phrase reads as missing) is told apart from a phone with
-/// no wallet.
+/// A marker, outside the secure store, that this phone holds a wallet: written `true` when a wallet
+/// is read or saved, `false` when it is removed. With it, a session in which the secure store cannot
+/// be opened (the phrase reads as missing) is told apart from a phone with no wallet.
 const kWalletPresentKey = 'ambra.wallet.present';
 
-/// Written only once a wallet has synced, and cleared when the wallet is removed: an install from
-/// before [kWalletPresentKey] is known to hold a wallet by it.
+/// Written at every sync and cleared when a wallet is removed: on an install from before
+/// [kWalletPresentKey], a wallet that synced is known by it.
 const _kBalancesCache = 'ambra.cache.balances';
 
 /// Owns the non-custodial secret and the app-lock state.
@@ -32,38 +35,129 @@ class WalletRepository extends ChangeNotifier {
   bool unlocked = false;
   bool lockEnabled = false; // opt-in app lock (off by default)
 
-  /// The phone holds a wallet (its marker says so) but the secure store cannot read the phrase: the
-  /// app shows that, offers Retry and a restore from the phrase, and creates or overwrites nothing.
+  /// This phone may hold a wallet whose phrase the secure store cannot read now: the app shows that
+  /// ("Close Ambra and open it again", and a restore that warns it replaces the wallet), and creates or
+  /// overwrites nothing.
   bool storageUnavailable = false;
 
-  /// Whether the marker (or, before it existed, the balances cache) says this phone holds a wallet.
-  static Future<bool> walletMarked() async {
+  /// Where the core keeps each wallet's scan store (`<support>/<network>/enc_cache/<id>/`); tests
+  /// point it elsewhere.
+  static Future<String> Function() supportDir = () async => (await getApplicationSupportDirectory()).path;
+
+  /// Whether this phone may hold a wallet, from what is kept outside the secure store. The marker
+  /// decides once written. Before it (every install from an earlier version): the balances cache,
+  /// written at every sync; or a wallet scan store that was never synced, which the core creates the
+  /// first time it builds a wallet, before any network answer (every version from 0.7.9). A wallet
+  /// removed after syncing leaves files in its scan store and no cache, so it does not count.
+  static Future<bool> walletMayExist() async {
     final p = await SharedPreferences.getInstance();
-    return p.getBool(kWalletPresentKey) == true || p.containsKey(_kBalancesCache);
+    final marker = p.getBool(kWalletPresentKey);
+    if (marker != null) return marker;
+    if (p.containsKey(_kBalancesCache)) return true;
+    return unsyncedScanStoreExists();
   }
 
-  /// True when a wallet is marked but its phrase cannot be read: the secure store did not open.
-  static Future<bool> secureStorageUnavailable() async {
-    if (!await walletMarked()) return false;
+  /// Any wallet scan store at all: a wallet was built on this phone at some time.
+  static Future<bool> anyScanStoreExists() async {
     try {
-      return !await kSecureStorage.containsKey(key: _kMnemonic);
-    } catch (_) {
-      return true;
-    }
+      final root = Directory(await supportDir());
+      if (!root.existsSync()) return false;
+      for (final net in root.listSync().whereType<Directory>()) {
+        final cache = Directory('${net.path}/enc_cache');
+        if (cache.existsSync() && cache.listSync().whereType<Directory>().isNotEmpty) return true;
+      }
+    } catch (_) {}
+    return false;
   }
 
+  /// A wallet scan store that holds no file: a wallet built and never synced.
+  static Future<bool> unsyncedScanStoreExists() async {
+    try {
+      final root = Directory(await supportDir());
+      if (!root.existsSync()) return false;
+      for (final net in root.listSync().whereType<Directory>()) {
+        final cache = Directory('${net.path}/enc_cache');
+        if (!cache.existsSync()) continue;
+        for (final w in cache.listSync().whereType<Directory>()) {
+          if (w.listSync(recursive: true).whereType<File>().isEmpty) return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  /// Decides this session's secure store ([SecureSession.state]) and whether a wallet is here, before
+  /// any write of the session. Never throws. The store opened this session when, in this order:
+  /// 1. the phrase reads back; or the upgrade's check value reads back (only the encrypted store holds
+  ///    either);
+  /// 2. it did NOT open when the check value was confirmed at an earlier start and does not read now;
+  /// 3. with no check value ever confirmed, the plugin's file decides ([StoreFile]): encrypted entries
+  ///    on disk that the plugin did not return mean it did not open;
+  /// 4. with no verdict from the file, a wallet that may be here ([walletMayExist]) and does not read
+  ///    means it did not open.
+  /// The storage screen needs positive evidence of a store that did not open, or a refused read; with
+  /// none, there is no wallet here and the welcome screen offers Create.
   Future<void> load() async {
-    bool has;
+    var refused = false;
+    var has = false;
     try {
-      has = await _storage.containsKey(key: _kMnemonic);
+      has = ((await _storage.read(key: _kMnemonic)) ?? '').isNotEmpty;
     } catch (_) {
-      has = false;
+      refused = true;
     }
-    final marked = await walletMarked();
-    if (has) await (await SharedPreferences.getInstance()).setBool(kWalletPresentKey, true);
-    storageUnavailable = !has && marked;
+    var lock = false;
+    if (has) {
+      try {
+        lock = (await _storage.read(key: _kLockEnabled)) == '1';
+      } catch (_) {
+        refused = true;
+        lock = true; // fail closed: the app lock is asked for
+      }
+    }
+    bool? opened = has ? true : null;
+    if (opened == null && !refused) {
+      try {
+        if (await _storage.read(key: kOneModeCheckKey) == kOneModeCheckValue) opened = true;
+      } catch (_) {
+        refused = true;
+      }
+    }
+    if (opened == null && !refused) {
+      final prefs = await SharedPreferences.getInstance();
+      if (prefs.getBool(kOneModeUpgradedKey) == true) {
+        opened = false; // the check value was confirmed before and is not readable now
+      } else {
+        Set<String>? returned;
+        try {
+          returned = (await _storage.readAll()).keys.toSet();
+        } catch (_) {
+          refused = true;
+        }
+        if (returned != null) {
+          switch (await StoreFile.check(returned)) {
+            case StoreFileVerdict.didNotOpen:
+              opened = false;
+            case StoreFileVerdict.opened:
+              opened = true;
+            case StoreFileVerdict.unknown:
+              opened = await walletMayExist() ? false : null;
+          }
+        }
+      }
+    }
+    if (has) {
+      try {
+        await (await SharedPreferences.getInstance()).setBool(kWalletPresentKey, true);
+      } catch (_) {}
+    }
+    SecureSession.state = refused
+        ? SecureState.refused
+        : opened == false
+            ? SecureState.unavailable
+            : SecureState.healthy;
+    storageUnavailable = !has && SecureSession.state != SecureState.healthy;
     hasWallet = has;
-    lockEnabled = has && (await _storage.read(key: _kLockEnabled)) == '1';
+    lockEnabled = has && lock;
     // Locked on cold start only if a wallet exists AND the user opted into the
     // app lock; otherwise the wallet opens directly.
     unlocked = !(hasWallet && lockEnabled);
@@ -94,7 +188,7 @@ class WalletRepository extends ChangeNotifier {
   Future<void> removeWallet() async {
     await _storage.delete(key: _kMnemonic);
     await _storage.delete(key: _kLockEnabled);
-    await (await SharedPreferences.getInstance()).remove(kWalletPresentKey);
+    await (await SharedPreferences.getInstance()).setBool(kWalletPresentKey, false);
     storageUnavailable = false;
     hasWallet = false;
     lockEnabled = false;

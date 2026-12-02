@@ -12,6 +12,7 @@ import 'trade_receipts.dart';
 import 'store_log.dart';
 import 'trade_slots.dart';
 import 'wallet_repository.dart';
+import 'secure_store.dart';
 
 /// T safety delta over the funding chain's current tip (parent-chain blocks for the BTC shape,
 /// Sequentia blocks for the mixed same-chain shape), matching the maker's BtcLocktimeDelta so the
@@ -712,6 +713,11 @@ class SubassetBuyService {
   /// each record is driven INDEPENDENTLY (concurrently) so one stuck counterparty never blocks
   /// another's settle/refund (the web resumeBuy over activeBuys, Promise.all).
   static Future<void> resume() async {
+    // A session that cannot read its secure store drives nothing (SecureSession).
+    if (SecureSession.degraded) {
+      storeLog('subasset_buy: resume skipped - secure store not readable this session');
+      return;
+    }
     List<SubBuyRecord> recs;
     try {
       recs = await SubBuyStore.activeAll();

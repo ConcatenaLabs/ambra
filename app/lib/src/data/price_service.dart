@@ -22,7 +22,11 @@ class PriceService extends ChangeNotifier {
   bool get hasPrices => _prices.isNotEmpty;
 
   Future<void> load() async {
-    _ref = (await _storage.read(key: _kRef)) ?? 'USD';
+    try {
+      _ref = (await _storage.read(key: _kRef)) ?? 'USD';
+    } catch (_) {
+      SecureSession.state = SecureState.refused; // USD this session; the choice is not written over
+    }
     await refreshPrices();
   }
 
@@ -33,10 +37,11 @@ class PriceService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Shown at once; saved only in a session that can save it.
   Future<void> setRef(String r) async {
     _ref = r;
-    await _storage.write(key: _kRef, value: r);
     notifyListeners();
+    if (!SecureSession.degraded) await _storage.write(key: _kRef, value: r);
   }
 
   List<String> refOptions() {
