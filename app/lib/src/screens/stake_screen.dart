@@ -313,7 +313,7 @@ class _StakeScreenState extends State<StakeScreen> {
   Widget _plainBody() {
     return Column(children: [
       Expanded(
-        child: ListView(key: const ValueKey('stakePlain'), padding: const EdgeInsets.all(20), children: [
+        child: stakeScrollBody(key: const ValueKey('stakePlain'), children: [
           _section(StakeWords.whatTitle, StakeWords.what, key: const ValueKey('stakeWhat')),
           _section(StakeWords.howMuchTitle, StakeWords.howMuch('40,000', formatAtoms('$_tseqHeld', 8)), key: const ValueKey('stakeHowMuch')),
           _section(StakeWords.whereTitle, StakeWords.where),
@@ -368,7 +368,7 @@ class _StakeScreenState extends State<StakeScreen> {
             ? _plainBody()
             : Column(children: [
           Expanded(
-            child: ListView(padding: const EdgeInsets.all(20), children: [
+            child: stakeScrollBody(children: [
               const Text(
                 'Bond Sequence (tSEQ) to participate in block production. Stake weight = the amount '
                 '(no benefit to a longer lock). It uses the network minimum unbonding period.',
@@ -1492,15 +1492,19 @@ class _RewardsCardState extends State<RewardsCard> {
             return _Kv(t['asset'] as String, '$mature spendable$maturing');
           }),
         const SizedBox(height: 16),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Convert my staking rewards automatically', style: AmbraText.body),
-          value: _rc.enabled,
-          onChanged: (v) async {
-            setState(() => _rc.enabled = v);
-            await _rc.save();
-            widget.onChanged?.call();
-          },
+        // Its own Material, so the tile's ink paints above the card's colour.
+        Material(
+          type: MaterialType.transparency,
+          child: SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Convert my staking rewards automatically', style: AmbraText.body),
+            value: _rc.enabled,
+            onChanged: (v) async {
+              setState(() => _rc.enabled = v);
+              await _rc.save();
+              widget.onChanged?.call();
+            },
+          ),
         ),
         const Text(
           'Once this is on, the wallet sells without asking again. It never converts more than '
@@ -1654,6 +1658,16 @@ String formatDay(DateTime d) {
   final l = d.toLocal();
   return '${l.day} ${months[l.month - 1]} ${l.year}';
 }
+
+/// The Stake screen's content with every section built at once, scrolled into view or not. A
+/// `ListView` builds only what is near the screen, and the question and a due reminder reach the
+/// pool and stake sections through their keys: a section not built has no state, so its step would
+/// silently not open (seen on a device: Take back and a due reminder did nothing).
+Widget stakeScrollBody({Key? key, required List<Widget> children}) => SingleChildScrollView(
+      key: key,
+      padding: const EdgeInsets.all(20),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children),
+    );
 
 /// What a stake's line adds when its owner chose to take it back once it unlocks: that it will be
 /// asked, or that its lock has passed; null otherwise.
