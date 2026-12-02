@@ -899,7 +899,7 @@ module that implements it.
   the web wallet and the extension bond with are both looked up on the explorer, along
   with unbonding outputs not yet returned. Unbonding takes two steps. Once a stake's lock
   has passed, **Unbond** moves it into an unbonding output of the same key (the fee, at
-  most 1% of the stake, comes out of it); once the unbonding period has passed (2,016
+  most 1% of the stake, its size at the wallet's rate, comes out of it); once the unbonding period has passed (2,016
   Bitcoin blocks after the Bitcoin block the unbond's block anchors to), **Return to
   wallet** pays it to a fresh address of the wallet. Where each stake stands is read
   from the chain every time, so a reorg moves it back (`ambra_core/src/staking.rs`).
@@ -910,22 +910,40 @@ module that implements it.
   each declared pool shows whether it is producing (the pool board's verdicts), its share of
   all stake, its members and what it pays, and none is picked for them. The two steps of
   taking a stake back read **Take back** and **Return to wallet**. Tokens held in the Ark
-  are moved out to the wallet's address first when a stake or a first pool membership needs
-  them (`app/lib/src/data/on_chain_need.dart`). Developer mode shows the staking key, lock
+  are moved out to the wallet's address when a stake or a first pool membership needs them
+  (`app/lib/src/data/on_chain_need.dart`); for a membership, only after the person has
+  confirmed the join, whose confirmation says so. Developer mode shows the staking key, lock
   heights and the pools' keys and full payout policies.
-- A stake in no pool makes no blocks and earns nothing, so the wallet asks about it once
-  (`app/lib/src/data/idle_stake.dart`): on the Stake screen, and once at start-up. The
-  question offers the smallest pool producing its share (spreading stake keeps any one
-  pool from holding too much of it) and **Take it back** for a stake whose lock has
-  passed, or says when a locked stake can be taken back, beside **Not now**. Each answer
-  goes through the step it names, with that step's own confirmation; the wallet never
-  joins a pool or takes a stake back by itself, and an answered question does not return.
+- A stake in no pool makes no blocks and earns nothing, so the wallet asks about it
+  (`app/lib/src/data/idle_stake.dart`): when the Stake screen opens, and once at start-up
+  on Balance, only while the wallet is unlocked and that screen is in front, and only from
+  a reading in which the pool board and every lookup answered (a lookup that fails is
+  never taken for "in no pool"). The question lists up to three pools producing blocks,
+  those producing their share first and the smallest first (spreading stake keeps any one
+  pool from holding too much of it), each with its share and what it pays, for the person
+  to pick; it offers **Take back** for one stake whose lock has passed, naming its amount,
+  and for a locked stake says the date it can be taken back and that its coins are free
+  about two weeks after that; and **Not now**. A choice goes through the step it names,
+  with that step's own confirmation, and nothing happens from the question alone. A
+  completed join, a stake actually taken back, or **Not now** is remembered and not asked
+  again; a question dismissed with Back or a tap outside it, or a step cancelled at its
+  confirmation, is asked again at the next opening.
 - Joining or moving to a pool creates a record that carries the staking key's signed
-  statement over it, which the chain requires of every new record. Its fee is paid in
-  tSEQ, the coins it moves, sized from the transaction at the wallet's usual rate and the
-  node's rate for tSEQ. A join whose record was never mined leaves its coin at the
-  staking key: the wallet counts it, says so on the Stake screen, and the next join
-  finishes from it with a fresh statement.
+  statement over it, which the chain requires of every new record. A membership always
+  holds enough to pay for its next step, as the node wallet keeps its own: a join puts in
+  the dust floor and eleven moves' fees at the rate in force, or 0.001 tSEQ if that is
+  more, and a join or move that would leave less than the dust floor and one move's fee
+  is refused before anything is signed. A move refused for that says so and points to
+  leaving the pool, which returns what the membership holds, then joining the other;
+  leaving costs less than a move, so it stays possible. These transactions, and taking a
+  stake back and returning it, pay their fee in tSEQ, the coins they move, sized from the
+  transaction at the wallet's usual rate and the node's rate for tSEQ; a refusal is shown
+  in its own words. A coin at the staking key counts as a join's only when a transaction
+  this wallet sent paid it (a join made with the same phrase in another Sequentia wallet
+  included); a pool's payout, a block's reward or anyone else's coin there is never
+  counted or used. A join whose record was never mined leaves its coin at the staking
+  key: the wallet counts it, says so on the Stake screen, and the next join finishes from
+  it with a fresh statement.
 - Faucet screen requesting BTC, tSEQ, USDX, EURX, GOLD, SILVR, or OILX from the public
   testnet faucet, once per wallet, with what the wallet has already received shown on
   its buttons.

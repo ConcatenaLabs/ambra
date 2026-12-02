@@ -88,22 +88,33 @@ class StakeWords {
   static String unfinishedJoin(String amount) =>
       'Joining a pool did not finish. The $amount tSEQ set aside for it is still yours and counted in your '
       'balance; joining a pool uses it.';
+  static String unfinishedJoinInPool(String amount) =>
+      'An earlier join did not finish. The $amount tSEQ set aside for it is still yours and counted in your '
+      'balance; it is used if you leave this pool and join one again.';
 
   // A stake in no pool (asked once per stake).
   static const idleTitle = 'Your stake is not making blocks';
   static String idleBody(String amount) =>
       'Your $amount tSEQ stake is in no pool, so it makes no blocks and earns nothing: a phone cannot make '
       'blocks itself. What would you like to do with it?';
-  static String idleJoin(String pool) => 'Join $pool';
-  static const idleJoinWhy =
-      'One of the smallest pools producing its share. Spreading stake keeps any one pool from holding too much of it.';
-  static const idleNoPool = 'No pool is producing right now, so there is none to join yet.';
-  static const idleTakeBack = 'Take it back';
+  static const idleJoinIntro =
+      'Join a pool. These pools are producing blocks, the smallest first: spreading stake keeps any one pool '
+      'from holding too much of it.';
+  static const idleJoinPick = 'Choose a pool above to join it.';
+  static const idleNoPool = 'No pool is producing blocks right now, so there is none to join yet.';
+  static String idleTakeBack(String amount) => 'Take back $amount tSEQ';
   static const idleTakeBackWhy =
       'It stops counting as stake, and is ready to return to your wallet about two weeks later.';
-  static String idleLocked(String status) => '$status: it can be taken back from then.';
+  static const idleTakeBackOne = 'This takes back one stake; any other stays as it is.';
+  static String idleLocked(String amount, String date) =>
+      '$amount tSEQ can be taken back from about $date, and its coins are free about two weeks after that.';
+  static String idleLockedUndated(String amount) =>
+      '$amount tSEQ is still locked. Its unlock date could not be read just now; the Stake screen shows it.';
   static const idleNotNow = 'Not now';
-  static const idleNotNowWhy = 'Choose a pool here whenever you like.';
+  static const idleNotNowWhy = 'You can choose a pool on the Stake screen whenever you like.';
+  static const joinMovesOut =
+      'Your tSEQ for this is in the Ark, so what joining needs is moved out to your wallet first, with its own '
+      'small network fee.';
 
   // A pool as the list shows it.
   static String poolName(String key) => 'Pool ${key.substring(0, 8)}';
@@ -178,16 +189,20 @@ class StakeWords {
         left,
         noStakeYet,
         unfinishedJoin('0.001005'),
+        unfinishedJoinInPool('0.001005'),
         idleTitle,
         idleBody('40,000'),
-        idleJoin('Pool 0000aaaa'),
-        idleJoinWhy,
+        idleJoinIntro,
+        idleJoinPick,
         idleNoPool,
-        idleTakeBack,
+        idleTakeBack('40,000'),
         idleTakeBackWhy,
-        idleLocked('Locked until about 1 Jan 2027'),
+        idleTakeBackOne,
+        idleLocked('40,000', '1 Jan 2027'),
+        idleLockedUndated('40,000'),
         idleNotNow,
         idleNotNowWhy,
+        joinMovesOut,
         poolName('0000aaaa'),
         producing,
         missingSome,

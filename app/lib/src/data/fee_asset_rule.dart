@@ -19,6 +19,7 @@
 import '../rust/api.dart' as core;
 import 'api_client.dart';
 import 'config.dart';
+import 'pool_refusal.dart';
 
 /// The node's rate for [hex] from its fee-rate feed, or null when the node does
 /// not accept [hex] for fees.
@@ -118,8 +119,8 @@ Future<core.FeeAsset> walletFeeParam(String mnemonic,
   return feeAssetParam(f.asset, f.rate);
 }
 
-/// What a pool membership's own transactions (its record created, moved or left)
-/// pay their fee in: tSEQ, at the node's rate for it. They spend only the staking
+/// What a pool membership's own transactions (its record created, moved or left), and a stake's
+/// unbond and claim, pay their fee in: tSEQ, at the node's rate for it. They spend only the staking
 /// key's tSEQ, so there is no other asset to pay in; when the node takes no tSEQ for
 /// fees they cannot be made, and that is said, never worked around. The core sizes
 /// each fee from the transaction itself.
@@ -131,13 +132,14 @@ Future<core.FeeAsset> poolFeeParam() async {
 /// [poolFeeParam] from rates already read.
 core.FeeAsset poolFeeFrom(Map<String, BigInt> rates) {
   final rate = feeRateFor(rates, SeqAssets.policy);
-  if (rate == null) throw Exception(noPoolFeeMessage);
+  if (rate == null) throw PoolRefusal(noPoolFeeMessage);
   return feeAssetParam(SeqAssets.policy, rate);
 }
 
-/// Why a pool cannot be joined, moved or left while the node takes no tSEQ for fees.
+/// Why a pool cannot be joined, moved or left, nor a stake taken back, while the node takes no
+/// tSEQ for fees.
 const noPoolFeeMessage =
-    'The network is not taking tSEQ for fees right now, and joining, moving or leaving a pool pays its fee in tSEQ. Try again later.';
+    'The network is not taking tSEQ for fees right now, and joining, moving or leaving a pool, or taking a stake back, pays its fee in tSEQ. Try again later.';
 
 /// A fee rate typed in the fee asset's own units per vByte, as the reference
 /// atoms per kvB the core takes: r × 10^precision × rate / 1e5.

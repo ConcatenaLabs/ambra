@@ -813,9 +813,18 @@ Future<String> buildStakeTx({
   feeAsset: feeAsset,
 );
 
+/// What a join pays the staking key at the rate in force: a record that can pay
+/// for eleven moves (never less than 0.001 tSEQ) and the fee of creating it
+/// ([`crate::staking::PoolCosts::join_payment`]). `fee` as for
+/// [`broadcast_delegation`].
+Future<BigInt> joinCost({required String esploraUrl, required FeeAsset fee}) =>
+    RustLib.instance.api.crateApiJoinCost(esploraUrl: esploraUrl, fee: fee);
+
 /// Join a pool, step one: an unsigned PSET in which this wallet pays its
 /// staking key (m/2/0) the record's value and the fee of the transaction that
-/// creates the record, for the normal review-and-sign flow. Hand the signed
+/// creates the record ([`join_cost`]; `pool_fee` is the node's rate for the
+/// Sequence token, `fee_asset` the payment's own fee), for the normal
+/// review-and-sign flow. Hand the signed
 /// PSET to [`broadcast_delegation`], which creates the record from that coin.
 ///
 /// This creates a FIRST delegation. Moving to another pool must spend the old
@@ -827,12 +836,14 @@ Future<String> buildDelegateTx({
   required String signerPubkey,
   double? feeRateSatKvb,
   FeeAsset? feeAsset,
+  required FeeAsset poolFee,
 }) => RustLib.instance.api.crateApiBuildDelegateTx(
   mnemonic: mnemonic,
   esploraUrl: esploraUrl,
   signerPubkey: signerPubkey,
   feeRateSatKvb: feeRateSatKvb,
   feeAsset: feeAsset,
+  poolFee: poolFee,
 );
 
 /// Join a pool, step two: finalize the signed PSET from [`build_delegate_tx`],
@@ -877,9 +888,10 @@ Future<String?> delegateWithKeyCoin({
 );
 
 /// The Sequence token a join paid the staking key that no record has spent
-/// (none, unless a join was interrupted), in atoms. It is the holder's: the
-/// wallet counts it, and the next join finishes from it with
-/// [`delegate_with_key_coin`]. The wallet's own scan never sees that key.
+/// (none, unless a join was interrupted), in atoms: coins at that key paid by a
+/// transaction this wallet sent, never a pool's payout or a block's reward. It
+/// is the holder's: the wallet counts it, and the next join finishes from it
+/// with [`delegate_with_key_coin`]. The wallet's own scan never sees that key.
 Future<BigInt> waitingJoinAtoms({
   required String mnemonic,
   required String esploraUrl,
@@ -954,36 +966,42 @@ Future<List<StakeEntry>> listStakes({
 
 /// Unbond the stake at `txid:vout` once its lock has passed: the raw signed
 /// transaction moving it into the unbonding output of the same key, its fee
-/// taken out of the stake. Broadcast it with [`broadcast_stake_step`].
+/// (its size at the wallet's rate, in tSEQ at `fee`'s rate, at most 1% of the
+/// stake) taken out of the stake. Broadcast it with [`broadcast_stake_step`].
 Future<String> buildUnbond({
   required String mnemonic,
   required String esploraUrl,
   required String anchorUrl,
   required String txid,
   required int vout,
+  required FeeAsset fee,
 }) => RustLib.instance.api.crateApiBuildUnbond(
   mnemonic: mnemonic,
   esploraUrl: esploraUrl,
   anchorUrl: anchorUrl,
   txid: txid,
   vout: vout,
+  fee: fee,
 );
 
 /// Claim the unbonding output at `txid:vout` back into the wallet once the
 /// unbonding depth has passed: the raw signed transaction paying it to a fresh
-/// address of the wallet. Broadcast it with [`broadcast_stake_step`].
+/// address of the wallet, its fee (its size at the wallet's rate, in tSEQ at
+/// `fee`'s rate) taken out of it. Broadcast it with [`broadcast_stake_step`].
 Future<String> buildUnbondClaim({
   required String mnemonic,
   required String esploraUrl,
   required String anchorUrl,
   required String txid,
   required int vout,
+  required FeeAsset fee,
 }) => RustLib.instance.api.crateApiBuildUnbondClaim(
   mnemonic: mnemonic,
   esploraUrl: esploraUrl,
   anchorUrl: anchorUrl,
   txid: txid,
   vout: vout,
+  fee: fee,
 );
 
 /// Broadcast an unbond or a claim. Returns its txid. The next sync rescans,

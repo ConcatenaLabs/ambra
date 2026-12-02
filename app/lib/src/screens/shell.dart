@@ -1,9 +1,7 @@
-import 'dart:convert';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:http/http.dart' as http;
 import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
@@ -268,35 +266,42 @@ class _BalanceTabState extends State<BalanceTab> {
   static bool _idleAskedThisRun = false;
 
   /// Once per run, after the stakes are first read: a stake in no pool whose question has never
-  /// been answered is asked about here (Sequentia #446), and the answer is carried out on the Stake
-  /// screen with its own confirmation. The delegation is read again with the pool board's signers
-  /// as probes first, so that a membership this device never made is not taken for none.
+  /// been answered is asked about here (Sequentia #446), by the same [IdleFlow] as the Stake screen,
+  /// from a fresh reading in which every lookup answered, and only while the wallet is unlocked and
+  /// Balance is in front. Joining or taking back opens the Stake screen, which carries the choice
+  /// out with its own confirmation and remembers it only once done; "Not now" is remembered here; a
+  /// dismissed question is not, and is asked at the next opening.
   Future<void> _askIdleAtStartup(String m) async {
     final h = StakeHoldings.instance;
     if (_idleAskedThisRun || h.readAt == null || h.error != null || h.stakes.isEmpty) return;
     _idleAskedThisRun = true;
     try {
-      final store = await PrefsIdleAnswers.open();
-      final r = await http.get(Uri.parse(Backend.pools)).timeout(const Duration(seconds: 20));
-      if (r.statusCode != 200) return;
-      final pools = poolChoicesFrom(jsonDecode(r.body));
-      final hints = (await SharedPreferences.getInstance()).getStringList(StakeHoldings.hintKey) ?? const <String>[];
-      final d = await core.findDelegation(
-          mnemonic: m, esploraUrl: Backend.esplora, probeSigners: {...hints, for (final p in pools) p.signer}.toList());
-      final idle = idleStakes(h.stakes, delegated: d != null, waitingJoin: h.waitingJoin, answered: store.read());
-      if (idle.isEmpty || !mounted) return;
-      final offered = smallestProducingFirst(pools);
-      final answer = await askAboutIdleStake(context, idle: idle, pool: offered.isEmpty ? null : offered.first);
-      if (answer == null || answer == IdleAnswer.notNow) {
-        await markAnswered(store, idle);
-        return;
-      }
-      if (!mounted) return;
-      unawaited(Navigator.of(context).push(MaterialPageRoute(builder: (_) => StakeScreen(then: answer))));
+      final flow = IdleFlow(
+        read: () => readIdleLive(m),
+        store: await PrefsIdleAnswers.open(),
+        canAsk: () =>
+            mounted && widget.isActive && WalletRepository.instance.unlocked && (ModalRoute.of(context)?.isCurrent ?? false),
+        ask: (idle, offered, r) => askAboutIdleStake(context, idle: idle, offered: offered, reading: r),
+        join: (pool) => _carryOut(IdleChoice.join(pool)),
+        takeBack: (stake) => _carryOut(IdleChoice.takeBack(stake)),
+      );
+      final outcome = await flow.run();
+      debugPrint('[balance] the question about a stake in no pool at start-up: ${outcome.name}');
+      // Not asked (locked, or another screen in front): it may be asked again later this run. A
+      // reading that failed is not retried until the next opening.
+      if (outcome == IdleOutcome.notAsked) _idleAskedThisRun = false;
     } catch (_) {
-      // A question that cannot be asked now is asked on the Stake screen instead.
+      _idleAskedThisRun = false;
     }
   }
+
+  /// Open the Stake screen to carry out [choice]; it remembers the answer once the step is done.
+  Future<bool> _carryOut(IdleChoice choice) async {
+    if (!mounted) return false;
+    unawaited(Navigator.of(context).push(MaterialPageRoute(builder: (_) => StakeScreen(then: choice))));
+    return false;
+  }
+
 
   core.WalletSync? _sync;
   /// When the scan that gave [_sync] began: a board the leaf wallet broadcast before it is held

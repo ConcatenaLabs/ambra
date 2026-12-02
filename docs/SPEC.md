@@ -91,8 +91,8 @@ on-chain; leaves; Lightning, the wallet's own channels (`node_key` present, stat
 `CHANNELD_*`) at `balance_units` (its share, the reserve included), falling back to
 `spendable_units`; and, for the Sequence token, what is staked at the staking key m/2/0
 (bonded stakes under the time lock and the height lock, unbonding outputs not yet
-returned, the delegation record, and the coin a join paid the staking key that no record
-has spent yet; `app/lib/src/data/stakes.dart`, read from the explorer
+returned, the delegation record, and a coin this wallet paid the staking key for a join
+that no record has spent yet; `app/lib/src/data/stakes.dart`, read from the explorer
 at most every five minutes and at once on the stake screen). What a payment may use is
 still `spendable_units`. More > Mode is one setting, kept for each wallet
 (`ambra.mode.<fingerprint>`), user mode by default. User mode shows one figure per row
@@ -200,14 +200,21 @@ Generated bindings live in `app/lib/src/rust/`; the Rust source of truth is
   `staker_public_key`, `build_stake_tx` (enforces the 40,000 tSEQ minimum and a
   time-based CSV of ~15 days).
 - Staking pools (chain-independent logic in `ambra_core/src/staking.rs`):
-  `build_delegate_tx` (the wallet pays its staking key m/2/0 a record's value
-  and a reserve toward its fee, 100,500 atoms) then `broadcast_delegation` (creates
-  the record from that coin and broadcasts both), `delegate_with_key_coin` (finishes
-  a join whose record never went out, or was not mined before its statement expired,
-  from the coin its payment left at the staking key), `waiting_join_atoms` (that coin,
-  counted in what is staked), `find_delegation`, `build_delegation_spend` (move or
-  leave, signed the way the next block's height requires; refuses when the chain tip
-  cannot be read). Every transaction that creates a record (a join, a move) carries the
+  `join_cost` (what a join pays its staking key m/2/0 at the rate in force: a record
+  of the dust floor plus eleven move fees, or 0.001 tSEQ if that is more, and the fee
+  of creating it), `build_delegate_tx` (that payment) then `broadcast_delegation`
+  (creates the record from that coin and broadcasts both), `delegate_with_key_coin`
+  (finishes a join whose record never went out, or was not mined before its statement
+  expired, from a coin at the staking key that a transaction this wallet sent paid and
+  that still covers a record), `waiting_join_atoms` (such coins, counted in what is
+  staked; never a coinbase, a payout or another wallet's coin), `find_delegation` (an
+  explorer answer it could not read is an error, never "no delegation"),
+  `build_delegation_spend` (move or leave, signed the way the next block's height
+  requires; refuses when the chain tip cannot be read, and refuses, before signing, a
+  move that would leave the record less than the dust floor and one move's fee, or a
+  leave it cannot pay). Every cost is measured from the transaction's real shape
+  (`staking::pool_costs`); a refusal the person can act on carries the mark
+  `[refusal] ` and plain words, and the app shows it as written. Every transaction that creates a record (a join, a move) carries the
   staking key's statement over it: an `OP_RETURN` signed (BIP340) over the chain's
   genesis, the record's script, the transaction's first input and an expiry 144 blocks
   past the tip, which the chain requires of every new record from its
@@ -215,7 +222,8 @@ Generated bindings live in `app/lib/src/rust/`; the Rust source of truth is
   built just before its broadcast, so a statement never expires on the phone. These
   transactions pay their fee in tSEQ, the coins they move: their own size at the
   wallet's rate (2,000 reference atoms per 1000 vbytes) at the node's rate for tSEQ,
-  passed in as `fee` and refused when the node takes no tSEQ for fees.
+  passed in as `fee` and refused when the node takes no tSEQ for fees. `build_unbond`
+  and `build_unbond_claim` below pay the same way (an unbond at most 1% of the stake).
 - Stakes (same module): `list_stakes` (every coin of the staking key that is still the
   holder's Sequence token: bonds under the time lock `(1<<22)|2532` and the height lock
   43,200, and unbonding outputs, each with its state: pending, bonded, unbondable,

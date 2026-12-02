@@ -21,8 +21,9 @@
 //! descriptor keys, not to that key, so a join is two transactions, mined
 //! together:
 //!
-//! 1. an ordinary wallet payment of [`DELEGATION_AUTHORIZATION_ATOMS`] to the
-//!    staking key's `P2WPKH` ([`add_delegation_authorization`]), reviewed and
+//! 1. an ordinary wallet payment to the staking key's `P2WPKH`
+//!    ([`add_delegation_authorization`]) of the record's value and the fee of
+//!    creating it, both sized at the rate in force ([`PoolCosts`]), reviewed and
 //!    signed like any other payment;
 //! 2. the record and its statement, funded by that coin and nothing else
 //!    ([`join_with_signed`]), signed with the staking key. It spends the coin
@@ -33,6 +34,16 @@
 //! finishes the join instead of a new payment ([`join_with_key_coin`]), with a
 //! statement signed afresh. No record transaction is ever kept to be sent later:
 //! each is built from the chain as it stands, just before it is broadcast.
+//!
+//! # What a membership holds
+//!
+//! Each move takes its fee out of the record, and a record that cannot pay for
+//! its next step is stuck. So, as the node wallet does, a record never holds
+//! less than the dust floor and the fee of one move at the rate in force
+//! ([`PoolCosts::least_record`]); a join makes it with ten moves more, or 0.001
+//! tSEQ if that is more ([`PoolCosts::join_record`]); and a join or move that
+//! would leave less is refused before the staking key signs. A leave costs less
+//! than a move, so a membership that cannot move can still be left.
 //!
 //! # Fees
 //!
@@ -69,27 +80,40 @@ use lwk_wollet::{
 
 use crate::api::DelegationRecord;
 
-/// The record's own value: enough to clear the dust floor and pay the fee for a
-/// handful of moves between pools, since each move takes its fee out of the
-/// record. All of it comes back when the delegation is reclaimed.
+/// The least a new record is made with: 0.001 tSEQ, unless the rate in force
+/// asks for more ([`PoolCosts::join_record`]). All of it comes back when the
+/// delegation is left.
 pub const DELEGATION_RECORD_ATOMS: u64 = 100_000; // 0.001 tSEQ
-
-/// What the payment to the staking key holds beyond the record, toward the fee
-/// of the transaction creating it. That fee is measured when the record is built
-/// ([`StakeFee`]): what the reserve does not cover comes out of the record, and
-/// what it leaves over goes into the record, from which leaving returns it.
-pub const DELEGATION_FEE_RESERVE_ATOMS: u64 = 500;
 
 /// Elements' default relay dust floor: refuse here rather than let the broadcast
 /// fail with something the user cannot act on.
 pub const DUST_FLOOR: u64 = 1_000;
 
-/// What the wallet pays the staking key's `P2WPKH` to join: the record and the
-/// reserve toward its fee. One fixed amount, because it is how a join's coin is
-/// told apart from the other coins paid to that key (a split pool pays its
-/// delegators there), including a coin an earlier join left waiting.
-pub const DELEGATION_AUTHORIZATION_ATOMS: u64 =
-    DELEGATION_RECORD_ATOMS + DELEGATION_FEE_RESERVE_ATOMS;
+/// How many moves a new record can pay for beyond the one it always keeps in
+/// hand, as the node wallet sizes its own records (`DefaultDelegationRecordAmount`:
+/// dust plus eleven spend fees at the rate in force).
+pub const RECORD_MOVES: u64 = 10;
+
+/// What marks a refusal the wallet explains in plain words: the app shows the
+/// text after it as written, in either mode, and never as a connection fault.
+pub const REFUSAL_MARK: &str = "[refusal] ";
+
+/// A refusal in plain words ([`REFUSAL_MARK`]).
+pub fn refusal(text: &str) -> anyhow::Error {
+    anyhow!("{REFUSAL_MARK}{text}")
+}
+
+/// A move that would leave a membership unable to pay for one more step.
+pub const MOVE_UNAFFORDABLE: &str = "This pool membership no longer holds enough to pay for a move at today's network fees. \
+Leave this pool, which returns what the membership holds to your wallet, then join the other one.";
+
+/// A leave the membership cannot pay for at the rate in force.
+pub const LEAVE_UNAFFORDABLE: &str = "At today's network fees, leaving this pool costs more than the membership holds. \
+Your stake is not affected and can still be taken back; the membership can be left once fees are lower.";
+
+/// Coins set aside for a join that no longer cover a membership.
+pub const JOIN_COIN_SHORT: &str = "The coins set aside for joining a pool do not cover a membership at today's network fees. \
+Try again once fees are lower.";
 
 /// The rate the wallet pays every Sequentia transaction at, in reference atoms
 /// per 1000 vbytes, as [`crate::api`] applies it to a payment it builds.
@@ -116,8 +140,9 @@ impl StakeFee {
 
     pub fn new(reference_kvb: u64, sequence_rate: u64) -> Result<StakeFee> {
         if sequence_rate == 0 {
-            return Err(anyhow!(
-                "the node takes no tSEQ for fees now, and a pool membership's own transactions can pay only in tSEQ"
+            return Err(refusal(
+                "The network is not taking tSEQ for fees right now, and joining, moving or leaving a pool, \
+                 or taking a stake back, pays its fee in tSEQ. Try again later.",
             ));
         }
         if reference_kvb == 0 {
@@ -149,15 +174,15 @@ pub fn vsize_of(raw_hex: &str) -> Result<u64> {
     Ok(tx.vsize() as u64)
 }
 
-/// Build a transaction whose fee is its own size at `fee`: once to measure it,
-/// then again at the fee that size needs, with one vbyte to spare because a
-/// signature over different bytes can be a byte longer. Checked against the
-/// size of what is returned.
+/// Build a transaction whose fee is its own size at `fee`: once with no fee to
+/// measure its real shape, then again at the fee that size needs, with one vbyte
+/// to spare because a signature over different bytes can be a byte longer.
+/// Checked against the size of what is returned.
 fn sized_to_fee(
     fee: &StakeFee,
     mut build: impl FnMut(u64) -> Result<(String, Txid)>,
 ) -> Result<(String, Txid)> {
-    let (mut raw, mut id) = build(fee.atoms(400))?;
+    let (mut raw, mut id) = build(0)?;
     for _ in 0..3 {
         let fee_atoms = fee.atoms(vsize_of(&raw)? + 1);
         (raw, id) = build(fee_atoms)?;
@@ -166,6 +191,113 @@ fn sized_to_fee(
         }
     }
     Err(anyhow!("could not settle this transaction's fee against its size"))
+}
+
+/// The fee a raw transaction pays, in atoms of its explicit fee output.
+pub fn fee_paid(raw_hex: &str) -> Result<u64> {
+    let tx: Transaction = lwk_wollet::elements::encode::deserialize(
+        &Vec::<u8>::from_hex(raw_hex).map_err(|e| anyhow!("{e:?}"))?,
+    )
+    .map_err(|e| anyhow!("{e:?}"))?;
+    tx.output
+        .iter()
+        .find(|o| o.is_fee())
+        .and_then(|o| o.value.explicit())
+        .ok_or_else(|| anyhow!("no explicit fee output"))
+}
+
+/// What a membership's transactions cost at a rate, in atoms of the Sequence
+/// token, measured from their real shapes signed for the block after a tip:
+/// the record's creation (no change), a move (the record, its statement, the
+/// fee) and a leave (the coins back to a `P2WPKH`, the fee).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PoolCosts {
+    pub create: u64,
+    pub move_: u64,
+    pub leave: u64,
+}
+
+impl PoolCosts {
+    /// The least a record may hold after a join or a move: the dust floor and
+    /// the fee of one move, so that it can always pay for its next step (the
+    /// node wallet's `MinDelegationRecordAmount`). A leave costs less than a
+    /// move, so a record holding this can always be left.
+    pub fn least_record(&self) -> u64 {
+        DUST_FLOOR + self.move_
+    }
+
+    /// What a new record is made with: the least it may hold and
+    /// [`RECORD_MOVES`] moves more, or [`DELEGATION_RECORD_ATOMS`] if that is more.
+    pub fn join_record(&self) -> u64 {
+        (self.least_record() + RECORD_MOVES * self.move_).max(DELEGATION_RECORD_ATOMS)
+    }
+
+    /// What a join pays the staking key: the record and the fee of creating it.
+    pub fn join_payment(&self) -> u64 {
+        self.join_record() + self.create
+    }
+
+    /// The least a coin at the staking key must hold to make a record from it.
+    pub fn least_join_coin(&self) -> u64 {
+        self.least_record() + self.create
+    }
+}
+
+/// [`PoolCosts`] at `fee` for the block after `tip`, measured by building each
+/// shape with keys and coins of no one's.
+pub fn pool_costs(chain: &StakeChain, tip: u32, fee: &StakeFee) -> Result<PoolCosts> {
+    let key = |b: u8| SecretKey::from_slice(&[b; 32]).expect("a valid key");
+    let (controller, pool_a, pool_b) = (key(1), public_bytes(&key(2)), public_bytes(&key(3)));
+    let big = 1_000_000_000u64;
+    let txid = delegation_txid_from_hex(&"07".repeat(32)).map_err(|e| anyhow!("{e:?}"))?;
+    let expiry_height = chain.statement_expiry(tip)?;
+    let signing = chain.signing_after(tip)?;
+    let (create_raw, _) = sized_to_fee(fee, |f| {
+        build_delegation_create_tx(&DelegationCreatePlan {
+            coin_txid: txid,
+            coin_vout: 0,
+            coin_value: big,
+            asset: chain.asset(),
+            controller_secret: controller,
+            signer: pool_a.clone(),
+            record_value: big - f,
+            change_spk: Script::new(),
+            fee_atoms: f,
+            dust_floor: DUST_FLOOR,
+            locktime: tip,
+            genesis_hash: chain.genesis(),
+            expiry_height,
+        })
+        .map_err(|e| anyhow!("{e:?}"))
+    })?;
+    let spend = |rotate_to: Option<Vec<u8>>| {
+        sized_to_fee(fee, |f| {
+            build_delegation_spend_tx(&DelegationSpendPlan {
+                record_txid: txid,
+                record_vout: 0,
+                record_value: big,
+                asset: chain.asset(),
+                current_signer: pool_a.clone(),
+                controller_secret: controller,
+                rotate_to: rotate_to.clone(),
+                reclaim_spk: p2wpkh_script_pubkey(&pool_b),
+                fee_atoms: f,
+                dust_floor: DUST_FLOOR,
+                locktime: tip,
+                signing,
+                genesis_hash: chain.genesis(),
+                expiry_height,
+            })
+            .map_err(|e| anyhow!("{e:?}"))
+        })
+    };
+    let (move_raw, _) = spend(Some(pool_b.clone()))?;
+    let (leave_raw, _) = spend(None)?;
+    Ok(PoolCosts {
+        create: fee_paid(&create_raw)?,
+        move_: fee_paid(&move_raw)?,
+        leave: fee_paid(&leave_raw)?,
+    })
 }
 
 /// The chain a staking operation is for.
@@ -216,8 +348,8 @@ impl StakeChain {
     /// refused.
     pub fn statement_expiry(&self, tip: u32) -> Result<u32> {
         if tip == 0 {
-            return Err(anyhow!(
-                "could not read the chain's height, which a pool membership's signature names; try again"
+            return Err(refusal(
+                "Could not read the chain's current height, which this step is signed for. Try again in a moment.",
             ));
         }
         Ok(tip
@@ -237,8 +369,8 @@ impl StakeChain {
     /// invalid, so 0 is refused rather than signed for.
     pub fn signing_after(&self, tip: u32) -> Result<StakeRecordSigning> {
         if tip == 0 {
-            return Err(anyhow!(
-                "could not read the chain's height, which decides how this is signed; try again"
+            return Err(refusal(
+                "Could not read the chain's current height, which decides how this step is signed. Try again in a moment.",
             ));
         }
         Ok(StakeRecordSigning::for_next_block(
@@ -272,17 +404,16 @@ pub fn public_bytes(secret: &SecretKey) -> Vec<u8> {
 /// such a record, and it would mean nothing anyway.
 pub fn check_signer(controller: &[u8], signer: &[u8]) -> Result<()> {
     if controller == signer {
-        return Err(anyhow!(
-            "that is this wallet's own staking key; delegating to yourself is what already happens with no pool at all"
-        ));
+        return Err(refusal("That is this wallet's own key, not a pool's."));
     }
     Ok(())
 }
 
-/// The first step of a join: the wallet pays the staking key's `P2WPKH` the
-/// record's value and the fee of the transaction that will create it.
-pub fn add_delegation_authorization(builder: TxBuilder, controller: &[u8]) -> TxBuilder {
-    builder.add_record_authorization(controller, DELEGATION_AUTHORIZATION_ATOMS)
+/// The first step of a join: the wallet pays the staking key's `P2WPKH`
+/// `atoms`, the record's value and the fee of the transaction that will create
+/// it ([`PoolCosts::join_payment`] at the rate in force).
+pub fn add_delegation_authorization(builder: TxBuilder, controller: &[u8], atoms: u64) -> TxBuilder {
+    builder.add_record_authorization(controller, atoms)
 }
 
 /// A coin of the staking key: an explicit Sequence token output at its `P2WPKH`.
@@ -297,10 +428,11 @@ pub struct KeyCoin {
 /// with the staking key's statement over it, valid for the
 /// [`StakeChain::statement_blocks`] blocks after `tip`. Returns `(raw_hex, txid)`.
 ///
-/// The fee is the transaction's size at `fee`. Whatever the coin holds beyond
-/// the fee and [`DELEGATION_RECORD_ATOMS`] goes to `change_spk` when it can be
-/// relayed on its own, and into the record otherwise, from which leaving returns
-/// it; a fee beyond the reserve comes out of the record.
+/// The fee is the transaction's size at `fee`. The record keeps the rest of the
+/// coin; a coin holding more than [`PoolCosts::join_record`] and a relayable
+/// amount besides sends the excess to `change_spk`. A coin that would leave the
+/// record less than [`PoolCosts::least_record`] is refused before anything is
+/// signed with the staking key.
 pub fn build_delegation_create(
     chain: &StakeChain,
     coin: &KeyCoin,
@@ -313,24 +445,23 @@ pub fn build_delegation_create(
     let controller = public_bytes(controller_secret);
     check_signer(&controller, signer)?;
     let expiry_height = chain.statement_expiry(tip)?;
+    let costs = pool_costs(chain, tip, fee)?;
+    if coin.value < costs.least_join_coin() {
+        return Err(refusal(JOIN_COIN_SHORT));
+    }
+    let target = costs.join_record();
+    // Change or not is decided once, from the measured cost of the shape without
+    // it, so that every build has the same shape and its fee is its own size.
+    let with_change = coin.value >= target + costs.create + 2 * DUST_FLOOR;
     sized_to_fee(fee, |fee_atoms| {
         let spare = coin
             .value
             .checked_sub(fee_atoms)
-            .filter(|spare| *spare >= DUST_FLOOR)
-            .ok_or_else(|| {
-                anyhow!(
-                    "the staking key's coin holds {} atoms, and a record needs {} beyond its fee of {} atoms",
-                    coin.value,
-                    DUST_FLOOR,
-                    fee_atoms
-                )
-            })?;
-        let record_value = if spare >= DELEGATION_RECORD_ATOMS + DUST_FLOOR {
-            DELEGATION_RECORD_ATOMS
-        } else {
-            spare
-        };
+            .ok_or_else(|| refusal(JOIN_COIN_SHORT))?;
+        let record_value = if with_change { target } else { spare };
+        if record_value < costs.least_record() {
+            return Err(refusal(JOIN_COIN_SHORT));
+        }
         build_delegation_create_tx(&DelegationCreatePlan {
             coin_txid: coin.txid,
             coin_vout: coin.vout,
@@ -350,8 +481,9 @@ pub fn build_delegation_create(
     })
 }
 
-/// The coin `authorization` paid the staking key for a record: exactly
-/// [`DELEGATION_AUTHORIZATION_ATOMS`] of the Sequence token at its `P2WPKH`.
+/// The coin `authorization`, this wallet's own payment, paid the staking key:
+/// its explicit Sequence token output at the key's `P2WPKH`, the largest if
+/// there are several.
 pub fn authorization_coin(
     chain: &StakeChain,
     authorization: &Transaction,
@@ -360,7 +492,7 @@ pub fn authorization_coin(
     let coins = find_key_coins(authorization, controller, chain.asset());
     coins
         .into_iter()
-        .find(|(_, v)| *v == DELEGATION_AUTHORIZATION_ATOMS)
+        .max_by_key(|(_, v)| *v)
         .map(|(vout, value)| KeyCoin {
             txid: authorization.txid(),
             vout,
@@ -407,13 +539,15 @@ pub fn join_with_signed(
 }
 
 /// Finish a join whose record never went out, or was never mined before its
-/// statement expired: create the record from the coin that join paid the
-/// staking key, exactly [`DELEGATION_AUTHORIZATION_ATOMS`] at its `P2WPKH`, with
-/// a statement signed now. Returns the record transaction's id, or `None` when
-/// there is no such coin and the join starts with a payment.
+/// statement expired: create the record from a coin that join paid the staking
+/// key ([`join_coins`]) holding at least [`PoolCosts::least_join_coin`] at the
+/// rate in force, the largest such, with a statement signed now. Returns the
+/// record transaction's id, or `None` when there is no such coin and the join
+/// starts with a payment.
 ///
-/// Other coins at that key (a split pool pays its delegators there) are left
-/// alone: they are not what the user asked to spend, and a payout can still be
+/// `sent` names the transactions this wallet sent. Other coins at that key (a
+/// split pool's payouts, a block's reward, anyone's payment) are left alone:
+/// they are not what the user asked to spend, and a reward can still be
 /// waiting out its maturity.
 pub fn join_with_key_coin(
     chain: &StakeChain,
@@ -422,11 +556,18 @@ pub fn join_with_key_coin(
     signer: &[u8],
     change_spk: Script,
     fee: &StakeFee,
+    sent: &std::collections::HashSet<Txid>,
 ) -> Result<Option<String>> {
     let controller = public_bytes(controller_secret);
     check_signer(&controller, signer)?;
-    let coin = match join_coins(chain, esplora_url, &controller)?.first() {
-        Some(c) => c.clone(),
+    let tip = tip_height(esplora_url);
+    let least = pool_costs(chain, tip, fee)?.least_join_coin();
+    let coin = match join_coins(chain, esplora_url, &controller, sent)?
+        .into_iter()
+        .filter(|c| c.value >= least)
+        .max_by_key(|c| c.value)
+    {
+        Some(c) => c,
         None => return Ok(None),
     };
     let (hex, _) = build_delegation_create(
@@ -435,20 +576,40 @@ pub fn join_with_key_coin(
         controller_secret,
         signer,
         change_spk,
-        tip_height(esplora_url),
+        tip,
         fee,
     )?;
     Ok(Some(broadcast(esplora_url, &hex)?))
 }
 
-/// The coins a join paid the staking key and no record has spent yet:
-/// [`DELEGATION_AUTHORIZATION_ATOMS`] each at its `P2WPKH`. The wallet's own
-/// descriptor never sees that key, so these are what the wallet must count and
-/// offer to finish; a coin a record spends in the mempool is not among them.
-pub fn join_coins(chain: &StakeChain, esplora_url: &str, controller: &[u8]) -> Result<Vec<KeyCoin>> {
+/// The coins a join paid the staking key and no record has spent yet: the
+/// explicit Sequence token coins at its `P2WPKH` that a transaction this wallet
+/// sent paid (`sent`, the wallet's own transactions that spend a coin of its
+/// own, never a block's reward). That is what makes a coin a join's, whatever
+/// its amount and whichever wallet of this phrase made the join. The wallet's
+/// own descriptor never sees that key, so these are what the wallet counts and
+/// finishes; a coin a record spends in the mempool is not among them.
+pub fn join_coins(
+    chain: &StakeChain,
+    esplora_url: &str,
+    controller: &[u8],
+    sent: &std::collections::HashSet<Txid>,
+) -> Result<Vec<KeyCoin>> {
     let mut coins = key_coins(chain, esplora_url, controller)?;
-    coins.retain(|c| c.value == DELEGATION_AUTHORIZATION_ATOMS);
+    coins.retain(|c| sent.contains(&c.txid));
     Ok(coins)
+}
+
+/// The transactions this wallet sent: those spending at least one of its own
+/// coins. A block's reward spends none, so it is never among them.
+pub fn sent_by_wallet(wollet: &Wollet) -> Result<std::collections::HashSet<Txid>> {
+    Ok(wollet
+        .transactions()
+        .map_err(|e| anyhow!("{e:?}"))?
+        .into_iter()
+        .filter(|t| !t.tx.is_coinbase() && t.inputs.iter().any(|i| i.is_some()))
+        .map(|t| t.txid)
+        .collect())
 }
 
 /// The unspent coins of the staking key at its `P2WPKH`, per the explorer.
@@ -654,10 +815,9 @@ pub fn find_delegation_from(
             Err(_) => continue,
         };
         let script = sequentia_delegation_script(controller, &signer);
-        let utxos = match scripthash_utxos(esplora_url, &scripthash(&script)) {
-            Ok(u) => u,
-            Err(_) => continue, // transient: the other signers still get their turn
-        };
+        // A probe that fails is a failed lookup, never "no record": the caller
+        // must not tell anyone they are in no pool from a reading it did not get.
+        let utxos = scripthash_utxos(esplora_url, &scripthash(&script))?;
         for (txid, vout, value, height) in utxos {
             let rec = DelegationRecord {
                 txid: txid.clone(),
@@ -725,8 +885,8 @@ pub fn build_delegation_spend(
     fee: &StakeFee,
 ) -> Result<(String, Txid)> {
     if !rec.confirmed {
-        return Err(anyhow!(
-            "the last delegation change has not confirmed yet; wait for it"
+        return Err(refusal(
+            "Your last pool change has not been confirmed yet. Try again once it has.",
         ));
     }
     let current_signer =
@@ -735,7 +895,23 @@ pub fn build_delegation_spend(
     let signing = chain.signing_after(tip)?;
     let expiry_height = chain.statement_expiry(tip)?;
     let record_txid = delegation_txid_from_hex(&rec.txid).map_err(|e| anyhow!("{e:?}"))?;
+    // Checked before the staking key signs anything: a move must leave a record
+    // that can pay for its own next step; a leave must leave a relayable amount.
+    let costs = pool_costs(chain, tip, fee)?;
+    let moving = rotate_to.is_some();
+    if moving && rec.value < costs.move_ + costs.least_record() {
+        return Err(refusal(MOVE_UNAFFORDABLE));
+    }
+    if !moving && rec.value < costs.leave + DUST_FLOOR {
+        return Err(refusal(LEAVE_UNAFFORDABLE));
+    }
     sized_to_fee(fee, |fee_atoms| {
+        if moving && rec.value.saturating_sub(fee_atoms) < costs.least_record() {
+            return Err(refusal(MOVE_UNAFFORDABLE));
+        }
+        if !moving && rec.value.saturating_sub(fee_atoms) < DUST_FLOOR {
+            return Err(refusal(LEAVE_UNAFFORDABLE));
+        }
         build_delegation_spend_tx(&DelegationSpendPlan {
             record_txid,
             record_vout: rec.vout,
@@ -773,15 +949,6 @@ const CSV_MASK: u32 = 0xffff;
 /// Bitcoin blocks an unbonding output waits before it can be claimed, counted
 /// from the anchor of the block that created it.
 pub const UNBOND_ANCHOR_DEPTH: u32 = 2016;
-
-/// The fee of an unbond (one stake in, the unbonding output and the fee out:
-/// 258 vB measured), taken out of the stake, in the Sequence token the stake
-/// holds. Capped by the chain at 1% of the stake.
-pub const UNBOND_FEE_ATOMS: u64 = 600;
-
-/// The fee of a claim (one unbonding output in, one wallet output: 235 vB
-/// measured), taken out of the coins claimed.
-pub const CLAIM_FEE_ATOMS: u64 = 500;
 
 /// Whether `csv` is a time-based relative lock.
 pub fn is_time_csv(csv: u32) -> bool {
@@ -1086,7 +1253,7 @@ pub fn staked_total(stakes: &[Stake]) -> u64 {
 fn signed_for_next_block(
     chain: &StakeChain,
     esplora_url: &str,
-    build: impl Fn(u32, StakeRecordSigning) -> Result<(String, Txid)>,
+    mut build: impl FnMut(u32, StakeRecordSigning) -> Result<(String, Txid)>,
 ) -> Result<(String, Txid)> {
     for _ in 0..3 {
         let tip = tip_height(esplora_url);
@@ -1109,26 +1276,35 @@ pub fn build_unbond(
     esplora_url: &str,
     staker_secret: &SecretKey,
     stake: &Stake,
+    fee: &StakeFee,
 ) -> Result<(String, Txid)> {
     if stake.phase != StakePhase::Unbondable {
-        return Err(anyhow!("this stake cannot be unbonded yet"));
+        return Err(refusal("This stake cannot be taken back yet."));
     }
-    let fee = UNBOND_FEE_ATOMS.min(lwk_wollet::sequentia_stake_records::unbond_fee_cap(stake.value));
+    let cap = lwk_wollet::sequentia_stake_records::unbond_fee_cap(stake.value);
     signed_for_next_block(chain, esplora_url, |tip, signing| {
-        build_unbond_tx(&UnbondPlan {
-            stakes: vec![StakeOutput {
-                txid: stake.txid,
-                vout: stake.vout,
-                value: stake.value,
-                script_pubkey: stake.script.clone(),
-            }],
-            asset: chain.asset(),
-            staker_secret: *staker_secret,
-            fee_atoms: fee,
-            locktime: tip,
-            signing,
+        sized_to_fee(fee, |fee_atoms| {
+            if fee_atoms > cap {
+                return Err(refusal(
+                    "At today's network fees, taking this stake back would cost more than the network allows \
+                     (1% of the stake). Try again once fees are lower.",
+                ));
+            }
+            build_unbond_tx(&UnbondPlan {
+                stakes: vec![StakeOutput {
+                    txid: stake.txid,
+                    vout: stake.vout,
+                    value: stake.value,
+                    script_pubkey: stake.script.clone(),
+                }],
+                asset: chain.asset(),
+                staker_secret: *staker_secret,
+                fee_atoms,
+                locktime: tip,
+                signing,
+            })
+            .map_err(|e| anyhow!("{e:?}"))
         })
-        .map_err(|e| anyhow!("{e:?}"))
     })
 }
 
@@ -1141,12 +1317,13 @@ pub fn build_claim(
     staker_secret: &SecretKey,
     unbonding: &Stake,
     destination: Script,
+    fee: &StakeFee,
 ) -> Result<(String, Txid)> {
     if unbonding.phase != StakePhase::Claimable {
-        return Err(anyhow!("this stake cannot be claimed yet"));
+        return Err(refusal("This stake is not ready to return to your wallet yet."));
     }
     signed_for_next_block(chain, esplora_url, |tip, signing| {
-        build_unbond_claim_tx(&UnbondClaimPlan {
+        sized_to_fee(fee, |fee_atoms| build_unbond_claim_tx(&UnbondClaimPlan {
             unbonding: vec![UnbondingOutput {
                 txid: unbonding.txid,
                 vout: unbonding.vout,
@@ -1155,12 +1332,12 @@ pub fn build_claim(
             asset: chain.asset(),
             staker_secret: *staker_secret,
             destination: destination.clone(),
-            fee_atoms: CLAIM_FEE_ATOMS,
+            fee_atoms,
             dust_floor: DUST_FLOOR,
             locktime: tip,
             signing,
         })
-        .map_err(|e| anyhow!("{e:?}"))
+        .map_err(|e| anyhow!("{e:?}")))
     })
 }
 
@@ -1213,7 +1390,10 @@ type Utxo = (String, u32, u64, Option<u32>);
 fn scripthash_utxos(esplora_url: &str, scripthash: &str) -> Result<Vec<Utxo>> {
     let resp = get(esplora_url, &format!("scripthash/{scripthash}/utxo"), 30)?;
     if !resp.status().is_success() {
-        return Ok(Vec::new()); // an unavailable probe is not a failed lookup
+        return Err(anyhow!(
+            "could not read your pool membership (the explorer answered {})",
+            resp.status()
+        ));
     }
     let list: serde_json::Value = resp.json().map_err(|e| anyhow!("{e:?}"))?;
     let mut out = Vec::new();
@@ -1298,7 +1478,7 @@ mod tests {
             .signing_after(0)
             .unwrap_err()
             .to_string();
-        assert!(e.contains("could not read the chain's height"), "{e}");
+        assert!(e.contains("Could not read the chain's current height"), "{e}");
     }
 
     /// The rates a node may hold for the Sequence token, from far below the
@@ -1391,20 +1571,21 @@ mod tests {
         let me = public_bytes(&sk);
         let pool = public_bytes(&SecretKey::from_slice(&[8u8; 32]).unwrap());
         let other = public_bytes(&SecretKey::from_slice(&[9u8; 32]).unwrap());
-        let coin = KeyCoin {
-            txid: Txid::from_slice(&[3u8; 32]).unwrap(),
-            vout: 1,
-            value: DELEGATION_AUTHORIZATION_ATOMS,
-        };
         let tip = 200_000;
         let mut old_fee_fails = false;
         for rate in SEQUENCE_RATES {
             for reference in [RELAY_FLOOR_KVB, WALLET_REFERENCE_RATE_KVB] {
                 let fee = StakeFee::new(reference, rate).unwrap();
+                let costs = pool_costs(&chain, tip, &fee).unwrap();
+                let coin = KeyCoin {
+                    txid: Txid::from_slice(&[3u8; 32]).unwrap(),
+                    vout: 1,
+                    value: costs.join_payment(),
+                };
                 let join = build_delegation_create(&chain, &coin, &sk, &pool, Script::new(), tip, &fee);
                 let mv = build_delegation_spend(
                     &chain,
-                    &record(DELEGATION_RECORD_ATOMS, &pool),
+                    &record(costs.join_record(), &pool),
                     &sk,
                     Some(other.clone()),
                     Script::new(),
@@ -1412,18 +1593,9 @@ mod tests {
                     &fee,
                 );
                 for (what, built) in [("join", join), ("move", mv)] {
-                    let (raw, _) = match built {
-                        Ok(b) => b,
-                        // At a rate that makes the fee all of the record, a
-                        // refusal is right; anything built must clear the floor.
-                        Err(e) => {
-                            assert!(
-                                fee.atoms(300) + DUST_FLOOR > DELEGATION_RECORD_ATOMS,
-                                "{what} at rate {rate}, {reference}/kvB: {e}"
-                            );
-                            continue;
-                        }
-                    };
+                    let (raw, _) = built.unwrap_or_else(|e| {
+                        panic!("{what} at rate {rate}, {reference}/kvB: {e}")
+                    });
                     let vsize = vsize_of(&raw).unwrap();
                     let paid = fee_of(&raw);
                     assert!(
@@ -1452,13 +1624,14 @@ mod tests {
         let chain = StakeChain::testnet();
         let sk = SecretKey::from_slice(&[7u8; 32]).unwrap();
         let pool = public_bytes(&SecretKey::from_slice(&[8u8; 32]).unwrap());
-        let coin = KeyCoin {
-            txid: Txid::from_slice(&[3u8; 32]).unwrap(),
-            vout: 1,
-            value: DELEGATION_AUTHORIZATION_ATOMS,
-        };
         for rate in [17_469_477, 100_000_000, 100_000_000_000] {
             let fee = StakeFee::at_node_rate(rate).unwrap();
+            let costs = pool_costs(&chain, 9, &fee).unwrap();
+            let coin = KeyCoin {
+                txid: Txid::from_slice(&[3u8; 32]).unwrap(),
+                vout: 1,
+                value: costs.join_payment(),
+            };
             let (raw, _) =
                 build_delegation_create(&chain, &coin, &sk, &pool, Script::new(), 9, &fee).unwrap();
             let tx: Transaction = lwk_wollet::elements::encode::deserialize(
@@ -1467,7 +1640,139 @@ mod tests {
             .unwrap();
             assert_eq!(tx.output.len(), 3, "record, statement, fee: no change");
             let record = tx.output[0].value.explicit().unwrap();
-            assert_eq!(record + fee_of(&raw), DELEGATION_AUTHORIZATION_ATOMS, "rate {rate}");
+            assert_eq!(record + fee_of(&raw), coin.value, "rate {rate}");
+            assert!(record >= costs.least_record() + RECORD_MOVES * costs.move_ - costs.move_, "rate {rate}");
+            assert!(record >= DELEGATION_RECORD_ATOMS - costs.move_, "rate {rate}");
+        }
+    }
+
+    /// The rates D1 is tested at: the testnet's when this was written, and 4
+    /// and 12 times lower.
+    const D1_RATES: [u64; 3] = [17_469_477, 17_469_477 / 4, 17_469_477 / 12];
+
+    fn value_out(raw: &str) -> u64 {
+        let tx: Transaction = lwk_wollet::elements::encode::deserialize(
+            &Vec::<u8>::from_hex(raw).unwrap(),
+        )
+        .unwrap();
+        tx.output[0].value.explicit().unwrap()
+    }
+
+    /// A record made by a join, moved until a move is refused, can still be
+    /// left; every move that is built leaves enough for one more step; the
+    /// refusal is the plain one, given before anything is signed.
+    #[test]
+    fn a_record_can_always_pay_for_its_next_step() {
+        let chain = StakeChain::testnet();
+        let sk = SecretKey::from_slice(&[7u8; 32]).unwrap();
+        let pools: Vec<Vec<u8>> =
+            (8u8..10).map(|b| public_bytes(&SecretKey::from_slice(&[b; 32]).unwrap())).collect();
+        let tip = 200_000;
+        for rate in D1_RATES {
+            let fee = StakeFee::at_node_rate(rate).unwrap();
+            let costs = pool_costs(&chain, tip, &fee).unwrap();
+            assert!(costs.leave < costs.move_, "a leave costs less than a move");
+            assert!(costs.join_record() >= DUST_FLOOR + 11 * costs.move_);
+            assert!(costs.join_record() >= DELEGATION_RECORD_ATOMS);
+            let coin = KeyCoin {
+                txid: Txid::from_slice(&[3u8; 32]).unwrap(),
+                vout: 1,
+                value: costs.join_payment(),
+            };
+            let (raw, _) =
+                build_delegation_create(&chain, &coin, &sk, &pools[0], Script::new(), tip, &fee).unwrap();
+            let mut value = value_out(&raw);
+            assert!(value >= costs.least_record(), "rate {rate}: joined with {value}");
+            let mut moves = 0;
+            loop {
+                let at = &pools[moves % 2];
+                let to = pools[(moves + 1) % 2].clone();
+                match build_delegation_spend(&chain, &record(value, at), &sk, Some(to), Script::new(), tip, &fee) {
+                    Ok((raw, _)) => {
+                        value = value_out(&raw);
+                        assert!(value >= costs.least_record(), "rate {rate}: move {moves} left {value}");
+                        moves += 1;
+                    }
+                    Err(e) => {
+                        assert_eq!(e.to_string(), format!("{REFUSAL_MARK}{MOVE_UNAFFORDABLE}"));
+                        break;
+                    }
+                }
+                assert!(moves < 10_000);
+            }
+            // Ten moves beyond the one kept in hand, as the node wallet sizes it;
+            // the real signatures can run a vbyte over the measured shape, so
+            // the tenth can fall just short.
+            assert!(moves >= RECORD_MOVES as usize - 1, "rate {rate}: only {moves} moves");
+            let at = &pools[moves % 2];
+            let (raw, _) = build_delegation_spend(
+                &chain,
+                &record(value, at),
+                &sk,
+                None,
+                p2wpkh_script_pubkey(&pools[1]),
+                tip,
+                &fee,
+            )
+            .unwrap_or_else(|e| panic!("rate {rate}: the leave after {moves} moves: {e}"));
+            assert!(value_out(&raw) >= DUST_FLOOR);
+            println!("rate {rate}: costs {costs:?}, join record {}, {moves} moves, then left with {value}", costs.join_record());
+        }
+    }
+
+    /// The first build is sized from the transaction's own shape: a leave the
+    /// chain would take (its fee and a relayable remainder) is built, where a
+    /// first build at a 400 vB fee refused it.
+    #[test]
+    fn a_small_record_can_still_be_left() {
+        let chain = StakeChain::testnet();
+        let sk = SecretKey::from_slice(&[7u8; 32]).unwrap();
+        let pool = public_bytes(&SecretKey::from_slice(&[8u8; 32]).unwrap());
+        for rate in D1_RATES {
+            let fee = StakeFee::at_node_rate(rate).unwrap();
+            let costs = pool_costs(&chain, 200_000, &fee).unwrap();
+            let value = costs.leave + DUST_FLOOR + fee.atoms(2);
+            assert!(value < fee.atoms(400) + DUST_FLOOR, "a 400 vB first build would refuse it");
+            build_delegation_spend(&chain, &record(value, &pool), &sk, None, p2wpkh_script_pubkey(&pool), 200_000, &fee)
+                .unwrap_or_else(|e| panic!("rate {rate}: {e}"));
+            let other = public_bytes(&SecretKey::from_slice(&[9u8; 32]).unwrap());
+            let e = build_delegation_spend(&chain, &record(value, &pool), &sk, Some(other), Script::new(), 200_000, &fee)
+                .unwrap_err()
+                .to_string();
+            assert_eq!(e, format!("{REFUSAL_MARK}{MOVE_UNAFFORDABLE}"), "a move from it is refused");
+        }
+    }
+
+    /// A coin too small to leave a record able to pay for a move is refused
+    /// with the plain refusal, before anything is signed.
+    #[test]
+    fn a_join_coin_short_of_the_reserve_is_refused() {
+        let chain = StakeChain::testnet();
+        let sk = SecretKey::from_slice(&[7u8; 32]).unwrap();
+        let pool = public_bytes(&SecretKey::from_slice(&[8u8; 32]).unwrap());
+        for rate in D1_RATES {
+            let fee = StakeFee::at_node_rate(rate).unwrap();
+            let costs = pool_costs(&chain, 200_000, &fee).unwrap();
+            let coin = KeyCoin {
+                txid: Txid::from_slice(&[3u8; 32]).unwrap(),
+                vout: 1,
+                value: costs.least_join_coin() - 1,
+            };
+            let e = build_delegation_create(&chain, &coin, &sk, &pool, Script::new(), 200_000, &fee)
+                .unwrap_err()
+                .to_string();
+            assert_eq!(e, format!("{REFUSAL_MARK}{JOIN_COIN_SHORT}"));
+        }
+    }
+
+    /// Plain words: no refusal the wallet writes names atoms, a record or the
+    /// staking key's coin.
+    #[test]
+    fn refusals_are_in_plain_words() {
+        for t in [MOVE_UNAFFORDABLE, LEAVE_UNAFFORDABLE, JOIN_COIN_SHORT] {
+            for w in ["atom", "record", "staking key"] {
+                assert!(!t.to_lowercase().contains(w), "{t:?} says {w}");
+            }
         }
     }
 
@@ -1476,7 +1781,7 @@ mod tests {
         let mut chain = StakeChain::testnet();
         assert_eq!(chain.statement_expiry(1_000).unwrap(), 1_144);
         let e = chain.statement_expiry(0).unwrap_err().to_string();
-        assert!(e.contains("could not read the chain's height"), "{e}");
+        assert!(e.contains("Could not read the chain's current height"), "{e}");
         chain.statement_blocks = 2;
         assert_eq!(chain.statement_expiry(1_000).unwrap(), 1_002);
         assert_eq!(
@@ -1493,7 +1798,7 @@ mod tests {
     #[test]
     fn a_node_that_takes_no_sequence_token_for_fees_is_refused() {
         let e = StakeFee::at_node_rate(0).unwrap_err().to_string();
-        assert!(e.contains("takes no tSEQ for fees"), "{e}");
+        assert!(e.contains("is not taking tSEQ for fees"), "{e}");
     }
 
     #[test]
@@ -1503,13 +1808,13 @@ mod tests {
         let coin = KeyCoin {
             txid: Txid::all_zeros(),
             vout: 0,
-            value: DELEGATION_AUTHORIZATION_ATOMS,
+            value: 1_000_000,
         };
         let fee = StakeFee::at_node_rate(100_000_000).unwrap();
         let e = build_delegation_create(&StakeChain::testnet(), &coin, &sk, &me, Script::new(), 5, &fee)
             .unwrap_err()
             .to_string();
-        assert!(e.contains("own staking key"), "{e}");
+        assert!(e.contains("this wallet's own key"), "{e}");
     }
 
     #[test]
@@ -1528,6 +1833,6 @@ mod tests {
             build_delegation_create(&StakeChain::testnet(), &coin, &sk, &pool, Script::new(), 5, &fee)
                 .unwrap_err()
                 .to_string();
-        assert!(e.contains("a record needs 1000 beyond its fee"), "{e}");
+        assert_eq!(e, format!("{REFUSAL_MARK}{JOIN_COIN_SHORT}"));
     }
 }

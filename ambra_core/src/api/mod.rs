@@ -2213,8 +2213,8 @@ fn controller_and_signer(
 fn sequence_fee(fee: &FeeAsset) -> Result<crate::staking::StakeFee> {
     let policy = *crate::sequentia_testnet().policy_asset();
     if AssetId::from_str(&fee.asset_id).map_err(rerr)? != policy {
-        return Err(err(
-            "a pool membership's own transactions pay their fee in tSEQ, the coins they move".to_string(),
+        return Err(crate::staking::refusal(
+            "This step pays its fee in tSEQ, the coins it moves, and in nothing else.",
         ));
     }
     debug_assert_eq!(
@@ -2235,9 +2235,22 @@ fn fresh_unblinded_spk(mnemonic: &str, esplora_url: &str) -> Result<lwk_wollet::
     })
 }
 
+/// What a join pays the staking key at the rate in force: a record that can pay
+/// for eleven moves (never less than 0.001 tSEQ) and the fee of creating it
+/// ([`crate::staking::PoolCosts::join_payment`]). `fee` as for
+/// [`broadcast_delegation`].
+pub fn join_cost(esplora_url: String, fee: FeeAsset) -> Result<u64> {
+    let fee = sequence_fee(&fee)?;
+    let chain = crate::staking::StakeChain::testnet();
+    let tip = crate::staking::tip_height(&esplora_url);
+    Ok(crate::staking::pool_costs(&chain, tip, &fee)?.join_payment())
+}
+
 /// Join a pool, step one: an unsigned PSET in which this wallet pays its
 /// staking key (m/2/0) the record's value and the fee of the transaction that
-/// creates the record, for the normal review-and-sign flow. Hand the signed
+/// creates the record ([`join_cost`]; `pool_fee` is the node's rate for the
+/// Sequence token, `fee_asset` the payment's own fee), for the normal
+/// review-and-sign flow. Hand the signed
 /// PSET to [`broadcast_delegation`], which creates the record from that coin.
 ///
 /// This creates a FIRST delegation. Moving to another pool must spend the old
@@ -2249,13 +2262,16 @@ pub fn build_delegate_tx(
     signer_pubkey: String,
     fee_rate_sat_kvb: Option<f32>,
     fee_asset: Option<FeeAsset>,
+    pool_fee: FeeAsset,
 ) -> Result<String> {
     let (secret, _signer) = controller_and_signer(&mnemonic, &signer_pubkey)?;
     let controller = crate::staking::public_bytes(&secret);
+    let atoms = join_cost(esplora_url.clone(), pool_fee)?;
     with_synced_wollet(&mnemonic, &esplora_url, |wollet| {
         let b = crate::staking::add_delegation_authorization(
             TxBuilder::new(crate::sequentia_testnet()),
             &controller,
+            atoms,
         );
         apply_fee_and_finish(b, wollet, fee_rate_sat_kvb, fee_asset.as_ref())
     })
@@ -2312,6 +2328,7 @@ pub fn delegate_with_key_coin(
     let fee = sequence_fee(&fee)?;
     let (secret, signer) = controller_and_signer(&mnemonic, &signer_pubkey)?;
     let change = fresh_unblinded_spk(&mnemonic, &esplora_url)?;
+    let sent = with_synced_wollet(&mnemonic, &esplora_url, crate::staking::sent_by_wallet)?;
     crate::staking::join_with_key_coin(
         &crate::staking::StakeChain::testnet(),
         &esplora_url,
@@ -2319,19 +2336,23 @@ pub fn delegate_with_key_coin(
         &signer,
         change,
         &fee,
+        &sent,
     )
 }
 
 /// The Sequence token a join paid the staking key that no record has spent
-/// (none, unless a join was interrupted), in atoms. It is the holder's: the
-/// wallet counts it, and the next join finishes from it with
-/// [`delegate_with_key_coin`]. The wallet's own scan never sees that key.
+/// (none, unless a join was interrupted), in atoms: coins at that key paid by a
+/// transaction this wallet sent, never a pool's payout or a block's reward. It
+/// is the holder's: the wallet counts it, and the next join finishes from it
+/// with [`delegate_with_key_coin`]. The wallet's own scan never sees that key.
 pub fn waiting_join_atoms(mnemonic: String, esplora_url: String) -> Result<u64> {
     let controller = crate::staking::public_bytes(&crate::staking::staker_secret(&mnemonic)?);
+    let sent = with_synced_wollet(&mnemonic, &esplora_url, crate::staking::sent_by_wallet)?;
     Ok(crate::staking::join_coins(
         &crate::staking::StakeChain::testnet(),
         &esplora_url,
         &controller,
+        &sent,
     )?
     .iter()
     .map(|c| c.value)
@@ -2498,34 +2519,41 @@ fn own_stake(
 
 /// Unbond the stake at `txid:vout` once its lock has passed: the raw signed
 /// transaction moving it into the unbonding output of the same key, its fee
-/// taken out of the stake. Broadcast it with [`broadcast_stake_step`].
+/// (its size at the wallet's rate, in tSEQ at `fee`'s rate, at most 1% of the
+/// stake) taken out of the stake. Broadcast it with [`broadcast_stake_step`].
 pub fn build_unbond(
     mnemonic: String,
     esplora_url: String,
     anchor_url: String,
     txid: String,
     vout: u32,
+    fee: FeeAsset,
 ) -> Result<String> {
+    let fee = sequence_fee(&fee)?;
     let stake = own_stake(&mnemonic, &esplora_url, &anchor_url, &txid, vout)?;
     let (raw, _) = crate::staking::build_unbond(
         &crate::staking::StakeChain::testnet(),
         &esplora_url,
         &crate::staking::staker_secret(&mnemonic)?,
         &stake,
+        &fee,
     )?;
     Ok(raw)
 }
 
 /// Claim the unbonding output at `txid:vout` back into the wallet once the
 /// unbonding depth has passed: the raw signed transaction paying it to a fresh
-/// address of the wallet. Broadcast it with [`broadcast_stake_step`].
+/// address of the wallet, its fee (its size at the wallet's rate, in tSEQ at
+/// `fee`'s rate) taken out of it. Broadcast it with [`broadcast_stake_step`].
 pub fn build_unbond_claim(
     mnemonic: String,
     esplora_url: String,
     anchor_url: String,
     txid: String,
     vout: u32,
+    fee: FeeAsset,
 ) -> Result<String> {
+    let fee = sequence_fee(&fee)?;
     let unbonding = own_stake(&mnemonic, &esplora_url, &anchor_url, &txid, vout)?;
     let destination = fresh_unblinded_spk(&mnemonic, &esplora_url)?;
     let (raw, _) = crate::staking::build_claim(
@@ -2534,6 +2562,7 @@ pub fn build_unbond_claim(
         &crate::staking::staker_secret(&mnemonic)?,
         &unbonding,
         destination,
+        &fee,
     )?;
     Ok(raw)
 }
