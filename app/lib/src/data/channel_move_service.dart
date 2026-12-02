@@ -70,9 +70,10 @@ String? movePhaseCopy(String? phase) {
   return _phaseCopy[p] ?? 'Working on your Lightning channel ($p)…';
 }
 
-/// A Move to Lightning whose deposit is already on the hosted node, and whose channel is therefore
-/// still owed. Holds no secret: the deposit was signed and broadcast before this is written, and
-/// the channel funding is signed by the device, not from anything in here.
+/// A Move to Lightning, written before its deposit is sent ([sent] false), and marked sent once the
+/// deposit is broadcast: from then its channel is owed. Holds no secret: the channel funding is signed
+/// by the device, not from anything in here. A record whose deposit was never sent clears itself
+/// ([ChannelMoveService.resume]).
 class ChannelMove {
   ChannelMove({
     required this.id,
@@ -83,7 +84,22 @@ class ChannelMove {
     required this.nodeKey,
     required this.pollPath,
     required this.startedMs,
+    this.sent = true,
   });
+
+  /// The deposit was broadcast. Records written by earlier versions were always written after it.
+  final bool sent;
+
+  ChannelMove markSent() => ChannelMove(
+        id: id,
+        chain: chain,
+        asset: asset,
+        ticker: ticker,
+        amountAtoms: amountAtoms,
+        nodeKey: nodeKey,
+        pollPath: pollPath,
+        startedMs: startedMs,
+      );
 
   /// Stable identity: one move in flight per hosted node, so re-driving upserts rather than piling up.
   final String id;
@@ -104,6 +120,7 @@ class ChannelMove {
         nodeKey: nodeKey,
         pollPath: poll,
         startedMs: startedMs,
+        sent: sent,
       );
 
   Map<String, dynamic> toJson() => {
@@ -115,6 +132,7 @@ class ChannelMove {
         'nodeKey': nodeKey,
         'pollPath': pollPath,
         'startedMs': startedMs,
+        if (!sent) 'sent': false,
       };
 
   static ChannelMove fromJson(Map<String, dynamic> j) => ChannelMove(
@@ -126,6 +144,7 @@ class ChannelMove {
         nodeKey: '${j['nodeKey'] ?? ''}',
         pollPath: j['pollPath']?.toString(),
         startedMs: (j['startedMs'] as num?)?.toInt() ?? 0,
+        sent: j['sent'] != false,
       );
 }
 
@@ -300,9 +319,9 @@ class ChannelMoveService {
   /// `tests/sequentia/test_keyless_open_interrupted.py`). Attaching the device brings it up and its
   /// channels back into view. A node that then reports a deposit that never became a channel gets
   /// that channel, as the move it was asked for; nothing is deposited again.
-  static Future<void> recoverFromNodes({void Function(String)? onStep}) async {
+  static Future<void> recoverFromNodes({void Function(String)? onStep, bool byPerson = false}) async {
     // A session that cannot read its secure store drives nothing (SecureSession).
-    if (SecureSession.degraded) {
+    if (!SecureSession.mayResume(byPerson: byPerson)) {
       storeLog('channel_move: resume skipped - secure store not readable this session');
       return;
     }
@@ -357,15 +376,37 @@ class ChannelMoveService {
     }
   }
 
+  /// How long a move written before its deposit waits for that deposit before it clears itself.
+  static const unsentTtl = Duration(hours: 1);
+
+  /// A move whose record was written before its deposit, and not marked sent: when the node holds the
+  /// amount, it was sent (the record is marked and driven); when the node holds none of it after
+  /// [unsentTtl], it never was, and the record clears itself; otherwise it waits. Returns the record
+  /// to drive, or null.
+  static Future<ChannelMove?> settleUnsent(ChannelMove rec, {int? nowMs, Future<NodeOnchain?> Function(String node)? onchain}) async {
+    final info = await (onchain ?? LspClient.nodeOnchain)(rec.nodeKey);
+    final amount = BigInt.tryParse(rec.amountAtoms) ?? BigInt.zero;
+    if (info != null && info.nodeUp && amount > BigInt.zero && info.onchainAtoms >= amount) {
+      final sent = rec.markSent();
+      await ChannelMoveStore.put(sent);
+      return sent;
+    }
+    final age = (nowMs ?? DateTime.now().millisecondsSinceEpoch) - rec.startedMs;
+    if (info != null && info.nodeUp && age > unsentTtl.inMilliseconds) {
+      await ChannelMoveStore.remove(rec.id, reason: 'deposit never sent');
+    }
+    return null;
+  }
+
   /// Re-drive every persisted move. Called on cold start, so a deposit that landed before the app
   /// was killed still gets its channel without the user having to know a channel was owed.
   ///
   /// Each record is driven INDEPENDENTLY: one node that will not come up must not hold up another
   /// node's channel. The device signer is attached first — the hosted node is keyless, so a move
   /// driven without it cannot be co-signed.
-  static Future<void> resume({void Function(String)? onStep}) async {
+  static Future<void> resume({void Function(String)? onStep, bool byPerson = false}) async {
     // A session that cannot read its secure store drives nothing (SecureSession).
-    if (SecureSession.degraded) {
+    if (!SecureSession.mayResume(byPerson: byPerson)) {
       storeLog('channel_move: resume skipped - secure store not readable this session');
       return;
     }
@@ -378,9 +419,15 @@ class ChannelMoveService {
       return;
     }
     storeLog('channel move resume: ${recs.length} record(s)');
-    for (final rec in recs) {
+    for (var rec in recs) {
       try {
         await LightningService.instance.connectNode(m, chain: rec.chain, asset: rec.asset);
+        if (!rec.sent) {
+          // Written before its deposit, which may never have been sent: the node says.
+          final unsent = await settleUnsent(rec);
+          if (unsent == null) continue;
+          rec = unsent;
+        }
         await drive(rec, onStep: onStep);
       } catch (e) {
         // The record stays: the funds are on the node and the next resume tries again.

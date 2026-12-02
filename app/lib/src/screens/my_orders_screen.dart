@@ -52,7 +52,7 @@ class _MyOrdersScreenState extends State<MyOrdersScreen> {
   Future<void> _load() async {
     try {
       // A record written before its funding whose funding was never learned: find it, or clear it.
-      await PlacedOrders.resolveUnfunded().catchError((Object _) {});
+      await PlacedOrders.resolveUnfunded(byPerson: true).catchError((Object _) {});
       final o = await PlacedOrders.list();
       if (mounted) {
         setState(() {

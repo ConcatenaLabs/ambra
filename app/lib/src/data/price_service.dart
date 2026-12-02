@@ -41,7 +41,7 @@ class PriceService extends ChangeNotifier {
   Future<void> setRef(String r) async {
     _ref = r;
     notifyListeners();
-    if (!SecureSession.degraded) await _storage.write(key: _kRef, value: r);
+    if (SecureSession.canWrite) await _storage.write(key: _kRef, value: r);
   }
 
   List<String> refOptions() {

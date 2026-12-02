@@ -79,6 +79,12 @@ void main() {
     // Every key is stored with the prefix, and readAll returns only names that carry it.
     expect(java, contains('return ELEMENT_PREFERENCES_KEY_PREFIX + "_" + key;'));
     expect(java, contains('if (keyWithPrefix.contains(ELEMENT_PREFERENCES_KEY_PREFIX)) {'));
+    // The encrypted mode encrypts names (deterministic AES-SIV) and values: the check counts encrypted
+    // entries by their base64 names. A host test reads the source, so it notices a plugin that stops
+    // asking for name encryption, not a library that would behave otherwise at run time.
+    expect(java, contains('EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV'),
+        reason: 'the plugin no longer encrypts names: the check could not tell encrypted entries apart');
+    expect(java, contains('EncryptedSharedPreferences.create('));
     final factory = File('$root/android/src/main/java/com/it_nomads/fluttersecurestorage/ciphers/StorageCipherFactory.java')
         .readAsStringSync();
     expect(factory, contains('ELEMENT_PREFERENCES_ALGORITHM_PREFIX = "FlutterSecureSAlgorithm"'));

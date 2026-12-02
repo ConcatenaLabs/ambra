@@ -62,7 +62,7 @@ class SecureStore {
   }
 
   static void _refuseIfNotOpened(String key) {
-    if (SecureSession.state == SecureState.unavailable) throw SecureStoreUnavailable(key);
+    if (!SecureSession.canWrite) throw SecureStoreUnavailable(key);
   }
 }
 
@@ -102,7 +102,6 @@ class StoreFile {
   static const algorithmNames = {'FlutterSecureSAlgorithmKey', 'FlutterSecureSAlgorithmStorage'};
 
   /// Where the file is: `<data>/shared_prefs/FlutterSecureStorage.xml` (tests point it elsewhere).
-  @visibleForTesting
   static Future<String?> Function() path = () async {
     if (!Platform.isAndroid) return null;
     return '${(await getApplicationSupportDirectory()).parent.path}/shared_prefs/$fileName.xml';
@@ -153,17 +152,36 @@ class StoreFile {
 
   /// Reads the file and decides. Call once at start, after the plugin's first read and before any
   /// write of the session.
+  /// The plugin writes with `apply()`, so its own move of plain entries into the encrypted store
+  /// reaches the disk a moment after its first read. While plain entries are on disk, the file is read
+  /// again after [settle]; if they are still moving, there is no verdict.
+  @visibleForTesting
+  static Duration settle = const Duration(milliseconds: 400);
+
   static Future<StoreFileVerdict> check(Set<String> returned) async {
     try {
       final p = await path();
       if (p == null) return StoreFileVerdict.unknown;
       final f = File(p);
       if (!f.existsSync()) return StoreFileVerdict.unknown;
-      return verdict(f.readAsStringSync(), returned);
+      var xml = f.readAsStringSync();
+      final first = parse(xml);
+      if (first != null && first.plain.isNotEmpty) {
+        await Future<void>.delayed(settle);
+        if (!f.existsSync()) return StoreFileVerdict.unknown;
+        xml = f.readAsStringSync();
+        final second = parse(xml);
+        if (second == null || second.encrypted != first.encrypted || !_sameSet(second.plain, first.plain)) {
+          return StoreFileVerdict.unknown; // the plugin's own move is still reaching the disk
+        }
+      }
+      return verdict(xml, returned);
     } catch (_) {
       return StoreFileVerdict.unknown;
     }
   }
+
+  static bool _sameSet(Set<String> a, Set<String> b) => a.length == b.length && a.containsAll(b);
 }
 
 /// What the app says when it cannot open its secure store and refuses to act on an empty read.
@@ -172,7 +190,11 @@ const kSecureStoreUnavailableMessage =
     'Close Ambra and open it again; if this keeps happening, restart the phone.';
 
 /// Set (in SharedPreferences) once the one-mode upgrade's check value has read back at a start.
-const kOneModeUpgradedKey = 'ambra.storage.oneModeUpgraded';
+const kOneModeUpgradedKey = 'ambra.storage.oneModeDone';
+
+/// Set (in SharedPreferences) at a first start of this app on a phone where nothing was kept before:
+/// there is nothing an earlier version left to sort out.
+const kOneModeFromStartKey = 'ambra.storage.oneModeFromStart';
 
 /// Written into the secure store as the upgrade's last write. The done flag is set at a later start,
 /// once this reads back: the secure store's writes reach the disk later than the flag's.
@@ -202,20 +224,40 @@ class SecureSession {
   /// The one-mode upgrade threw this session (it stays not done, and runs again at the next start).
   static bool upgradeFailed = false;
 
+  /// The background job's engine, which never decides its store: it may read, never write.
+  static bool backgroundReadOnly = false;
+
+  /// No automatic resume runs in a degraded session. Where the store opened (a value refused, or the
+  /// upgrade failed), the person's own Resume, claim and refund still run, and write.
   static bool get degraded => state != SecureState.healthy || upgradeFailed;
 
-  /// Throws [SecureStoreUnavailable] in a degraded session: called before every write to a store the
-  /// upgrade covers.
+  /// Whether anything may be written to the secure store this session: not where it did not open, and
+  /// not from the background job.
+  static bool get canWrite => state != SecureState.unavailable && !backgroundReadOnly;
+
+  /// Whether a resume may run: the person's own ([byPerson]) wherever the store can be written; an
+  /// automatic one only in a session that is not degraded.
+  static bool mayResume({required bool byPerson}) => canWrite && (byPerson || !degraded);
+
+  /// Throws [SecureStoreUnavailable] where nothing may be written: called before every write to a
+  /// store the upgrade covers.
   static void requireWritable(String key) {
-    if (degraded) throw SecureStoreUnavailable(key);
+    if (!canWrite) throw SecureStoreUnavailable(key);
   }
 
   /// A new start (tests).
   static void reset() {
     state = SecureState.healthy;
     upgradeFailed = false;
+    backgroundReadOnly = false;
   }
 }
+
+/// Said once in a session where the store opened but part of it could not be read: the automatic
+/// resumes are off, and the person's own still work.
+const kAutoResumePausedMessage =
+    'Ambra could not read part of what it saved on this phone, so in this session it is not picking up '
+    'your trades by itself. You can still open a trade and finish it yourself.';
 
 /// An empty read of a store whose marker says it holds something: the secure store could not be
 /// opened. Nothing may be computed from that read.

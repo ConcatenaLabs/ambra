@@ -122,8 +122,10 @@ override. On Android the plugin keeps both of its modes in one file and moves th
 away whenever the encrypted mode is used, so a store in another mode loses what it saves (#295).
 `app/test/secure_store_test.dart` fails on any of it.
 
-`kSecureStorage` writes nothing in a session whose encrypted store did not open (`SecureSession`,
-decided once at start by `WalletRepository.load`). The verdict reads the plugin's own file
+`kSecureStorage` writes nothing in a session whose encrypted store did not open, nor from the
+background job's engine (`SecureSession`, decided once at start by `WalletRepository.load`). A resume
+takes `byPerson`: an automatic one stays off in a degraded session, the person's own runs wherever the
+store can be written. The verdict reads the plugin's own file
 (`StoreFile`): `app/test/store_file_test.dart` fails when a plugin upgrade changes the file name or the
 key prefix, so recheck `StoreFile` against the new plugin source before upgrading it.
 
@@ -134,8 +136,11 @@ to the start path, the upgrade or a store changes a cell there first. In particu
 - A store whose records the app acts on without a tap goes through found-again at the upgrade, and its
   resume checks `SecureSession.degraded` first. A new trade list gets a line in `kTradeLists`
   (`trade_slots.dart`).
-- A flow that moves coins writes its reclaim record first and reads it back from both copies
-  (`PlacedOrders.putBeforeFunding`).
+- A flow that moves coins writes its record first and reads it back (`PlacedOrders.putBeforeFunding`,
+  the Move to Lightning in `shell.dart`).
+- Nothing of the app's data is backed up or transferred to another phone
+  (`android/app/src/main/res/xml/data_extraction_rules.xml`, `backup_rules.xml`); `no_backup_test.dart`
+  fails otherwise.
 
 ## Three things that get forgotten
 

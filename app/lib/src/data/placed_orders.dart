@@ -185,9 +185,9 @@ class PlacedOrders {
   /// For every record whose funding is not known: look for it at the covenant's address. Found, the
   /// record gets its funding transaction; not found after [kUnfundedOrderTtl], the record clears itself.
   /// A lookup that fails changes nothing.
-  static Future<void> resolveUnfunded({Future<http.Response> Function(Uri url)? get, int? nowMs}) async {
+  static Future<void> resolveUnfunded({Future<http.Response> Function(Uri url)? get, int? nowMs, bool byPerson = false}) async {
     final fetch = get ?? (Uri u) => http.get(u, headers: {...Backend.authHeaders}).timeout(const Duration(seconds: 20));
-    if (SecureSession.degraded) return;
+    if (!SecureSession.mayResume(byPerson: byPerson)) return;
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
     for (final rec in await list()) {
       if (rec.funded) continue;

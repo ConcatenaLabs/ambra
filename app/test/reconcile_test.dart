@@ -82,10 +82,9 @@ void main() {
     expect(sim.plain, isEmpty, reason: 'nothing written to the store in a session where it did not open');
     sim.restartEngine();
     await start();
-    // Reconciled record by record: the encrypted (newer) version live, the differing copy set aside.
+    // Reconciled record by record: the newer version (it holds the preimage) live, the older dropped.
     expect((await SubswapStore.loadAll()).single.state, SubState.claiming);
-    final aside = await FoundAgainStore.all();
-    expect(aside.single.record['state'], 'paying');
+    expect(await FoundAgainStore.all(), isEmpty);
     expect(jsonDecode(mirror.files['ambra.subswaps']!), [newer]);
   });
 

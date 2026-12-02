@@ -361,7 +361,7 @@ class SbtcPegService {
     required int tipHeight,
     required int Function() nextMakerIndex,
   }) async {
-    if (SecureSession.degraded) return; // a session that cannot read its secure store drives nothing
+    if (!SecureSession.mayResume(byPerson: false)) return; // automatic: off in a degraded session
     for (final rec in await PegPendingStore.list()) {
       try {
         if (rec.btcTxid == null || rec.btcTxid!.isEmpty) {

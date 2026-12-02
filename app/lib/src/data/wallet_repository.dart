@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'hidden_assets.dart' show HiddenAssets;
 import 'secure_store.dart';
 
 /// A marker, outside the secure store, that this phone holds a wallet: written `true` when a wallet
@@ -14,6 +15,16 @@ const kWalletPresentKey = 'ambra.wallet.present';
 /// Written at every sync and cleared when a wallet is removed: on an install from before
 /// [kWalletPresentKey], a wallet that synced is known by it.
 const _kBalancesCache = 'ambra.cache.balances';
+
+/// The open wallet's fingerprint (a hash of the phrase, not the phrase), kept outside the secure store
+/// so a wallet set up again knows whose trade copies it kept.
+const kWalletFingerprintKey = 'ambra.wallet.fingerprint';
+
+/// Starts in a row whose secure store did not open (or refused the phrase).
+const kFailedStartsKey = 'ambra.storage.failedStarts';
+
+/// Set when the wallet is set up again: the fingerprint of the wallet whose trade copies were kept.
+const kKeptCopiesOfKey = 'ambra.storage.keptCopiesOf';
 
 /// Owns the non-custodial secret and the app-lock state.
 ///
@@ -39,6 +50,12 @@ class WalletRepository extends ChangeNotifier {
   /// ("Close Ambra and open it again", and a restore that warns it replaces the wallet), and creates or
   /// overwrites nothing.
   bool storageUnavailable = false;
+
+  /// Starts in a row that showed the storage screen, this one included.
+  int failedStarts = 0;
+
+  /// From the second such start in a row, the storage screen offers to set the wallet up again.
+  bool get canSetUpAgain => storageUnavailable && failedStarts >= 2;
 
   /// Where the core keeps each wallet's scan store (`<support>/<network>/enc_cache/<id>/`); tests
   /// point it elsewhere.
@@ -147,7 +164,10 @@ class WalletRepository extends ChangeNotifier {
     }
     if (has) {
       try {
-        await (await SharedPreferences.getInstance()).setBool(kWalletPresentKey, true);
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool(kWalletPresentKey, true);
+        final phrase = await _storage.read(key: _kMnemonic);
+        if (phrase != null) await prefs.setString(kWalletFingerprintKey, HiddenAssets.fingerprintOf(phrase));
       } catch (_) {}
     }
     SecureSession.state = refused
@@ -156,6 +176,11 @@ class WalletRepository extends ChangeNotifier {
             ? SecureState.unavailable
             : SecureState.healthy;
     storageUnavailable = !has && SecureSession.state != SecureState.healthy;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      failedStarts = storageUnavailable ? (prefs.getInt(kFailedStartsKey) ?? 0) + 1 : 0;
+      await prefs.setInt(kFailedStartsKey, failedStarts);
+    } catch (_) {}
     hasWallet = has;
     lockEnabled = has && lock;
     // Locked on cold start only if a wallet exists AND the user opted into the
@@ -178,11 +203,37 @@ class WalletRepository extends ChangeNotifier {
 
   Future<void> persistNewWallet(String mnemonic) async {
     await _storage.write(key: _kMnemonic, value: mnemonic.trim());
-    await (await SharedPreferences.getInstance()).setBool(kWalletPresentKey, true);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(kWalletPresentKey, true);
+    await prefs.setString(kWalletFingerprintKey, HiddenAssets.fingerprintOf(mnemonic));
     storageUnavailable = false;
     hasWallet = true;
     unlocked = true;
     notifyListeners();
+  }
+
+  /// The way out of a secure store that does not open again (a lost keystore key, a phone moved to
+  /// another): moves only the plugin's file aside (renamed, never deleted), keeps the trade lists' file
+  /// copies and every other file, notes whose trade copies they are, and leaves the app to be closed. At
+  /// the next start the store opens empty, as on a fresh phone; a wallet restored from its recovery
+  /// phrase then takes its trade copies back (another phrase leaves them set aside). Without the phrase,
+  /// nothing on this phone can open the old wallet again.
+  Future<void> setUpAgain() async {
+    final path = await StoreFile.path();
+    if (path != null) {
+      final stamp = DateTime.now().toUtc().toIso8601String().replaceAll(RegExp(r'[^0-9T]'), '');
+      for (final p in [path, '$path.bak']) {
+        final f = File(p);
+        if (f.existsSync()) f.renameSync('$p.set-aside-$stamp');
+      }
+    }
+    final prefs = await SharedPreferences.getInstance();
+    final owner = prefs.getString(kWalletFingerprintKey);
+    if (owner != null) await prefs.setString(kKeptCopiesOfKey, owner);
+    await prefs.remove(kOneModeUpgradedKey); // a new, empty store: nothing an earlier version left in it
+    await prefs.setBool(kOneModeFromStartKey, true);
+    await prefs.setBool(kWalletPresentKey, false);
+    await prefs.remove(kFailedStartsKey);
   }
 
   Future<void> removeWallet() async {

@@ -365,9 +365,9 @@ class LnTakeService {
   ///     caller may refresh balances).
   /// Every other record yields the "did not settle · funds are safe" banner verdict — honest, because
   /// a pure-LN take commits nothing client-side.
-  static Future<List<LnStaleVerdict>> resolveStaleAll({int? nowMs}) async {
+  static Future<List<LnStaleVerdict>> resolveStaleAll({int? nowMs, bool byPerson = false}) async {
     // A session that cannot read its secure store drives nothing (SecureSession).
-    if (SecureSession.degraded) {
+    if (!SecureSession.mayResume(byPerson: byPerson)) {
       storeLog('ln_take: resume skipped - secure store not readable this session');
       return const [];
     }

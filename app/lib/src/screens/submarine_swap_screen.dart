@@ -148,7 +148,7 @@ class _SubmarineSwapScreenState extends State<SubmarineSwapScreen> {
       _status = 'Resuming your swap…';
     });
     try {
-      await SubswapService.resume(onStep: _onStep);
+      await SubswapService.resume(onStep: _onStep, byPerson: true);
       final rec = _rec != null ? await SubswapStore.load(id: _rec!.id) : await SubswapStore.load();
       if (!mounted) return;
       setState(() {

@@ -50,10 +50,31 @@ and the app shows "Ambra can't open its secure storage" and asks to close Ambra 
 it never offers to create a wallet. Where the store opened but refused the phrase itself, the screen
 also offers a restore from the recovery phrase, warning that it replaces the wallet on this phone.
 Where the store opened and holds no phrase, there is no wallet, and the welcome screen offers Create.
-A session in which any other read is refused runs no resume and writes none of the trade records.
+
+A store whose key is gone (a lost keystore key, an install carried to another phone) never opens
+again. From the second start in a row that shows the storage screen, it offers "Set up again from your
+recovery phrase": that moves only the plugin's file aside (it is renamed, not deleted), keeps the trade
+records' file copies and everything else, and closes the app. The next start finds a new, empty store,
+as on a fresh phone; the wallet restored from its phrase takes its trade copies back, and copies kept
+from another phrase are set aside as that wallet's and never resumed. Without the recovery phrase,
+nothing on the phone can open the old wallet again.
+
+Where the store opened but a value could not be read, or the one-time upgrade below failed, the app
+does not pick trades up by itself in that session and says so once; the person's own Resume, claim and
+refund still work. Nothing of the app's data leaves the phone by cloud backup or by a phone-to-phone
+transfer (`allowBackup="false"`, and `dataExtractionRules` / `fullBackupContent` excluding every
+domain): a wallet moves to another phone by its recovery phrase only.
 
 A placed covenant order is recorded before its coins move: the order is stored, and read back from
-both of its copies, before the covenant is funded, and the funding is refused if that fails. A record whose funding never reaches the chain clears itself after an hour.
+both of its copies, before the covenant is funded, and the funding is refused if that fails. A record
+whose funding never reaches the chain clears itself after an hour. A Move to Lightning is recorded
+the same way before its deposit is sent, refused in a session that could not read part of its store,
+and its record clears itself when the deposit never reached the node.
+
+Every trade record carries a revision that grows at each write. Where the two copies of a list hold two
+versions of one record, the higher revision is the live one and the lower is dropped: a trade record
+gains values as it moves on and loses none (a sub-asset buy clears a dead Lightning job's id before it
+re-issues it, which its resume repeats if an older version is kept).
 
 **Records an earlier version left.** An app that ran with two modes left entries in the encrypted
 copy under their old names, including some it had finished or deleted, since its deletes reached only
@@ -68,11 +89,12 @@ the other copy. At the first start of an app with one mode, `oneModeUpgrade`
   back with the update;
 - a node choice is dropped with its credentials.
 
-At every later start the two copies of each trade list are compared record by record: the secure copy
-stays live, and a record that only the file copy holds, or holds differently, is set aside. Nothing set
-aside is resumed by itself: the Swap tab lists each one, in either mode, with Resume (use it only for a
-trade that may still be in progress) and Dismiss (which warns that coins can be lost), and More's node
-row says that the custom node setting was reset once the More tab has been in front of the person.
+At every later start the two copies of each trade list are compared record by record: the newer
+version of a record both hold is live, and a record only the file copy holds is set aside. Nothing set
+aside is resumed by itself: the Swap tab lists each record that no live record shares an id with, in
+either mode, with Resume (use it only for a trade that may still be in progress; it never replaces a
+live record) and Dismiss (which warns that coins can be lost), and More's node row says that the custom
+node setting was reset once the More tab has been in front of the person.
 
 The app lock (biometric or device PIN, `local_auth`) is opt-in (More > Security).
 When enabled it gates opening the app on cold start and re-engages whenever the app

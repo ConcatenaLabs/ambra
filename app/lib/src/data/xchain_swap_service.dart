@@ -307,7 +307,7 @@ class XchainSwapService {
   /// persisting the txid before broadcast, that no-txid window is closed, so this is safe + minimal.
   static Future<XchainSwapRecord> resumeFunding(XchainSwapRecord r) async {
     // A session that cannot read its secure store drives nothing (SecureSession).
-    if (SecureSession.degraded) {
+    if (!SecureSession.canWrite) {
       storeLog('xchain_swap: resume skipped - secure store not readable this session');
       return r;
     }

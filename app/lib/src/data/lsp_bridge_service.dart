@@ -687,9 +687,9 @@ class LspBridgeService {
   /// store, EVERY non-terminal record is resumed INDEPENDENTLY (one stuck job never blocks another
   /// record's claim); [record] targets a specific one (the resume sheet). The return value is the
   /// targeted record when given, else the first record touched (compat).
-  static Future<LspBridgeRecord?> resume({void Function(String)? onStep, LspBridgeRecord? record}) async {
+  static Future<LspBridgeRecord?> resume({void Function(String)? onStep, LspBridgeRecord? record, bool byPerson = false}) async {
     // A session that cannot read its secure store drives nothing (SecureSession).
-    if (SecureSession.degraded) {
+    if (!SecureSession.mayResume(byPerson: byPerson)) {
       storeLog('lsp_bridge: resume skipped - secure store not readable this session');
       return null;
     }

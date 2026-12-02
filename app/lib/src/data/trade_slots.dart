@@ -60,8 +60,9 @@ import 'xr_swap_service.dart' show XrSwapStore;
 import 'secure_store.dart';
 import 'node_config.dart' show kNodeKeys, kNodeResetByUpdateKey;
 import 'channel_move_service.dart' show ChannelMove, ChannelMoveStore;
+import 'hidden_assets.dart' show HiddenAssets;
 import 'placed_orders.dart' show kPlacedOrdersKey;
-import 'wallet_repository.dart' show WalletRepository;
+import 'wallet_repository.dart' show WalletRepository, kKeptCopiesOfKey;
 
 /// NOT a product limit — a runaway backstop (web swap.js MAX_CONCURRENT_TRADES, same value).
 /// Rail-crossing trades are independent per-record state machines and there is no principled
@@ -273,7 +274,7 @@ class TradeListStore {
         '${secureErr != null ? 'a read error' : 'no entries'} but the mirror holds ${_entryCount(m)} '
         'record(s) - serving the mirror copy and writing it back to secure storage');
     try {
-      if (!SecureSession.degraded) await _storage.write(key: listKey, value: m);
+      if (SecureSession.canWrite) await _storage.write(key: listKey, value: m);
     } catch (e) {
       storeLog('write-back to secure storage failed for "$listKey" (mirror copy still served): $e');
     }
@@ -377,10 +378,14 @@ class TradeListStore {
         if (id.isEmpty) throw ArgumentError('trade record has no id');
         final arr = await _readArrOrEmpty();
         final i = arr.indexWhere((e) => e is Map && '${e['id'] ?? ''}' == id);
+        // Every write raises the record's revision: of two versions of one record, the higher is newer.
+        // (A copy: the caller's map is left as it was.)
+        final had = i >= 0 ? recordRev(arr[i] as Map) : 0;
+        final rec = {...json, 'rev': (had > recordRev(json) ? had : recordRev(json)) + 1};
         if (i >= 0) {
-          arr[i] = json;
+          arr[i] = rec;
         } else {
-          arr.add(json);
+          arr.add(rec);
         }
         await _writeList(arr);
       });
@@ -389,11 +394,12 @@ class TradeListStore {
   /// that must exist before coins move.
   Future<void> upsertVerified(Map<String, dynamic> json) async {
     await upsert(json);
-    final want = jsonEncode(json);
+    String bare(Map m) => jsonEncode({for (final e in m.entries) if (e.key != 'rev') e.key: e.value});
+    final want = bare(json);
     bool holds(String? raw) {
       try {
         final d = jsonDecode(raw ?? '');
-        return d is List && d.any((e) => jsonEncode(e) == want);
+        return d is List && d.any((e) => e is Map && bare(e) == want);
       } catch (_) {
         return false;
       }
@@ -564,9 +570,6 @@ List<Map<String, dynamic>> _decodeMaps(String? raw) {
   return [];
 }
 
-/// Set (in SharedPreferences) at a first start of this app on a phone where nothing was kept before:
-/// there is nothing an earlier version left to sort out.
-const kOneModeFromStartKey = 'ambra.storage.oneModeFromStart';
 
 
 /// Called after each of the upgrade's writes (tests stop the upgrade there, as a kill would).
@@ -599,8 +602,12 @@ Future<void> oneModeUpgrade() async {
     return;
   }
   if (prefs.getBool(kOneModeUpgradedKey) == true) {
-    await reconcileTradeLists();
-    return;
+    if (await kSecureStorage.read(key: kOneModeCheckKey) == kOneModeCheckValue) {
+      await reconcileTradeLists();
+      return;
+    }
+    // "Done" without a readable check value in a session whose store opened is not done.
+    await prefs.remove(kOneModeUpgradedKey);
   }
   if (await kSecureStorage.read(key: kOneModeCheckKey) == kOneModeCheckValue) {
     await prefs.setBool(kOneModeUpgradedKey, true);
@@ -703,6 +710,36 @@ Future<void> _markCrossChainCameBack() async {
   } catch (_) {}
 }
 
+/// After a wallet was set up again ([WalletRepository.setUpAgain]), at the first start where a wallet
+/// reads back: the trade lists' file copies kept from the old store are this wallet's again when its
+/// phrase is the same one, and are made live in the new store; from another phrase they are set aside,
+/// marked as another wallet's, and never resumed. Runs before any resume and before the reconcile.
+Future<void> settleKeptCopies() async {
+  final prefs = await SharedPreferences.getInstance();
+  final owner = prefs.getString(kKeptCopiesOfKey);
+  if (owner == null || !SecureSession.canWrite) return;
+  final phrase = await WalletRepository.instance.readMnemonic();
+  if (phrase == null || phrase.isEmpty) return; // no wallet yet: settled once one is restored
+  final same = HiddenAssets.fingerprintOf(phrase) == owner;
+  for (final k in [for (final l in kTradeLists) l.list, kPlacedOrdersKey]) {
+    final raw = await TradeListStore.mirror.read(k);
+    final records = _decodeMaps(raw);
+    if (records.isEmpty) continue;
+    if (same) {
+      await kSecureStorage.write(key: k, value: raw!);
+    } else {
+      final kept = _decodeMaps(await kSecureStorage.read(key: foundAgainKey(k)));
+      for (final r in records) {
+        kept.add({...r, 'otherWallet': true});
+      }
+      await kSecureStorage.write(key: foundAgainKey(k), value: jsonEncode(kept));
+      await TradeListStore.mirror.delete(k);
+    }
+    storeLog('set up again: ${records.length} kept record(s) of "$k" ${same ? 'are this wallet\'s again' : 'belong to another wallet - set aside'}');
+  }
+  await prefs.remove(kKeptCopiesOfKey);
+}
+
 /// At every healthy start once the upgrade is done: each trade list's two copies, compared record by
 /// record (by id, never one list over the other). The secure copy, written first, is the live list; a
 /// record only the file copy holds, or a version of it that differs, is set aside as found again.
@@ -729,14 +766,20 @@ Future<void> _reconcile(String listKey, {required bool setAside}) async {
   for (final m in mir) {
     final s = secById['${m['id'] ?? ''}'];
     if (s != null && jsonEncode(s) == jsonEncode(m)) continue;
-    if (!setAside) {
-      if (s == null) {
-        live.add(m);
-      } else if ('${s['covTxid'] ?? ''}'.isEmpty && '${m['covTxid'] ?? ''}'.isNotEmpty) {
+    if (s != null) {
+      // One record, one newest version: the newer is live, the older dropped. When that cannot be
+      // told (two versions from before revisions), the secure one stays live and the other is set aside
+      // (placed orders keep a funded version over one not funded).
+      final n = newerOf(s, m);
+      if (n == -1 || (!setAside && n == 0 && '${s['covTxid'] ?? ''}'.isEmpty && '${m['covTxid'] ?? ''}'.isNotEmpty)) {
         live[live.indexOf(s)] = m;
+      } else if (n == 0 && setAside) {
+        aside.add(m);
       }
+    } else if (!setAside) {
+      live.add(m);
     } else {
-      aside.add(m);
+      aside.add(m); // only the file copy holds it: never made live by itself
     }
   }
   if (aside.isNotEmpty) {
@@ -758,6 +801,31 @@ Future<void> _reconcile(String listKey, {required bool setAside}) async {
   }
 }
 
+/// A record's revision: raised at every write ([TradeListStore.upsert]); 0 on a record written before
+/// revisions.
+int recordRev(Map r) {
+  final v = r['rev'];
+  return v is num ? v.toInt() : 0;
+}
+
+bool _filled(Object? v) => !(v == null || v == '' || v == false || v == 0 || v == -1 || (v is List && v.isEmpty) || (v is Map && v.isEmpty));
+
+/// Which of two versions of one record is newer: 1 when [a] is, -1 when [b] is, 0 when it cannot be
+/// told. The higher revision is newer. Without revisions (records written before them), the version
+/// that holds a value in every field the other holds one, and more, is newer: a trade record gains
+/// values as it moves on and loses none, except a sub-asset buy, which clears a dead Lightning job's
+/// id before it re-issues the job; keeping that older version is harmless, since its resume finds the
+/// job dead and clears it again.
+int newerOf(Map a, Map b) {
+  final ra = recordRev(a), rb = recordRev(b);
+  if (ra != rb) return ra > rb ? 1 : -1;
+  final ka = {for (final e in a.entries) if (e.key != 'rev' && e.key != 'detail' && _filled(e.value)) e.key};
+  final kb = {for (final e in b.entries) if (e.key != 'rev' && e.key != 'detail' && _filled(e.value)) e.key};
+  if (ka.length > kb.length && ka.containsAll(kb)) return 1;
+  if (kb.length > ka.length && kb.containsAll(ka)) return -1;
+  return 0;
+}
+
 /// One record's identity in a found-again list: its id and its exact content, so two versions of one
 /// record are two entries.
 String _entryKey(Map<String, dynamic> r) => '${r['id'] ?? ''}#${jsonEncode(r)}';
@@ -772,12 +840,27 @@ Future<void> _upgradeList(String listKey, String legacyKey) async {
     storeLog('one-mode upgrade: the mirror of "$listKey" is undecodable - every encrypted record set aside');
   }
   final mirror = mirrorUnreadable ? <Map<String, dynamic>>[] : _decodeMaps(mirrorRaw);
-  final live = {for (final r in mirror) '${r['id'] ?? ''}': jsonEncode(r)};
-  final found = <Map<String, dynamic>>[
-    for (final r in _decodeMaps(secureRaw))
-      // Only in the encrypted copy, or a different version of a live record: set aside, never dropped.
-      if (live['${r['id'] ?? ''}'] != jsonEncode(r)) r,
-  ];
+  final liveById = {for (final r in mirror) '${r['id'] ?? ''}': r};
+  final found = <Map<String, dynamic>>[];
+  var replaced = false;
+  for (final r in _decodeMaps(secureRaw)) {
+    final m = liveById['${r['id'] ?? ''}'];
+    if (m == null) {
+      found.add(r); // only in the encrypted copy: set aside, never dropped
+    } else if (jsonEncode(m) != jsonEncode(r)) {
+      // Two versions of one live record: the newer one is live, the older dropped (it holds nothing
+      // the newer lacks); when that cannot be told, the file copy's stays live and the other is set aside.
+      switch (newerOf(r, m)) {
+        case 1:
+          mirror[mirror.indexOf(m)] = r;
+          replaced = true;
+        case -1:
+          break;
+        default:
+          found.add(r);
+      }
+    }
+  }
   final legacyRaw = await kSecureStorage.read(key: legacyKey);
   if (legacyRaw != null && legacyRaw.isNotEmpty) {
     try {
@@ -802,15 +885,23 @@ Future<void> _upgradeList(String listKey, String legacyKey) async {
     await _wrote('found again $listKey');
     storeLog('one-mode upgrade: ${found.length} record(s) of "$listKey" set aside as found again');
   }
-  // (2) The live list is the mirror's (none, when the mirror cannot be read).
+  // (2) The live list is the mirror's (none, when the mirror cannot be read), with the newer version
+  // of any record both copies hold; both copies are written with it.
   if (mirror.isEmpty) {
     if (secureRaw != null) {
       await kSecureStorage.delete(key: listKey);
       await _wrote('delete $listKey');
     }
-  } else if (secureRaw != mirrorRaw) {
-    await kSecureStorage.write(key: listKey, value: mirrorRaw!);
-    await _wrote('live $listKey');
+  } else {
+    final enc = replaced ? jsonEncode(mirror) : mirrorRaw!;
+    if (secureRaw != enc) {
+      await kSecureStorage.write(key: listKey, value: enc);
+      await _wrote('live $listKey');
+    }
+    if (replaced) {
+      await TradeListStore.mirror.write(listKey, enc);
+      await _wrote('mirror $listKey');
+    }
   }
   // (3) The old single-record key, now set aside, goes.
   if (legacyRaw != null && legacyRaw.isNotEmpty) {
@@ -852,6 +943,9 @@ class FoundAgain {
   /// This entry among the found-again records (two versions of one record are two entries).
   String get entryKey => _entryKey(record);
 
+  /// Kept from a wallet set up again on this phone, and another wallet is restored: never resumed here.
+  bool get otherWallet => record['otherWallet'] == true;
+
   /// When the record was made, from the first time field it carries, or null.
   DateTime? get when {
     for (final k in const ['startedMs', 'started_ms', 'createdMs', 'broadcastAt']) {
@@ -870,16 +964,26 @@ class FoundAgainStore {
   FoundAgainStore._();
 
   /// Every list whose records can be found again: the six trade lists and the channel moves.
-  static List<String> get listKeys => [for (final l in kTradeLists) l.list, kChannelMovesKey];
+  static List<String> get listKeys => [for (final l in kTradeLists) l.list, kChannelMovesKey, kPlacedOrdersKey];
 
+  /// The records set aside that their live list does not hold at all: a record whose id is live is
+  /// never listed (the live one is its newest version).
   static Future<List<FoundAgain>> all() async {
     final out = <FoundAgain>[];
     for (final k in listKeys) {
-      for (final r in _decodeMaps(await kSecureStorage.read(key: foundAgainKey(k)))) {
-        out.add(FoundAgain(listKey: k, record: r));
+      final aside = _decodeMaps(await kSecureStorage.read(key: foundAgainKey(k)));
+      if (aside.isEmpty) continue;
+      final live = await _liveIds(k);
+      for (final r in aside) {
+        if (!live.contains('${r['id'] ?? ''}')) out.add(FoundAgain(listKey: k, record: r));
       }
     }
     return out;
+  }
+
+  static Future<Set<String>> _liveIds(String listKey) async {
+    final raw = await kSecureStorage.read(key: listKey);
+    return {for (final r in _decodeMaps(raw)) '${r['id'] ?? ''}'};
   }
 
   static Future<void> _drop(FoundAgain f) async {
@@ -901,6 +1005,13 @@ class FoundAgainStore {
   /// Put [f] back in its live list (the caller then runs that list's resume). Written to the live list
   /// first, then dropped here, so a crash between the two leaves it in both, never in neither.
   static Future<void> restore(FoundAgain f) async {
+    if (f.otherWallet) throw StateError('This belongs to another wallet: restore that wallet to finish it.');
+    // Resume never replaces a live record: the live one is the newest version of it.
+    if ((await _liveIds(f.listKey)).contains(f.id)) {
+      await _drop(f);
+      storeLog('found again: "${f.listKey}" record ${f.id} is already live - not put back');
+      return;
+    }
     if (f.listKey == kChannelMovesKey) {
       await ChannelMoveStore.put(ChannelMove.fromJson(f.record));
     } else {

@@ -712,9 +712,9 @@ class SubassetBuyService {
   /// settle once the asset is held, or refund the BTC once past T_btc. Fire-and-forget from the shell;
   /// each record is driven INDEPENDENTLY (concurrently) so one stuck counterparty never blocks
   /// another's settle/refund (the web resumeBuy over activeBuys, Promise.all).
-  static Future<void> resume() async {
+  static Future<void> resume({bool byPerson = false}) async {
     // A session that cannot read its secure store drives nothing (SecureSession).
-    if (SecureSession.degraded) {
+    if (!SecureSession.mayResume(byPerson: byPerson)) {
       storeLog('subasset_buy: resume skipped - secure store not readable this session');
       return;
     }

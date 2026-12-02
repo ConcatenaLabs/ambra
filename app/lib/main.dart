@@ -15,7 +15,7 @@ import 'src/data/price_service.dart';
 import 'src/data/registry_service.dart';
 import 'src/data/secure_store.dart' show SecureSession;
 import 'src/data/site_service.dart';
-import 'src/data/trade_slots.dart' show oneModeUpgrade;
+import 'src/data/trade_slots.dart' show oneModeUpgrade, settleKeptCopies;
 import 'src/data/wallet_repository.dart';
 import 'src/rust/api.dart' as core;
 import 'src/rust/frb_generated.dart';
@@ -57,6 +57,8 @@ Future<void> main() async {
   // 2. Once, at the first start of a version with one secure-storage mode: set aside what an earlier
   //    version had finished, and drop a node choice it may have reset (trade_slots.dart).
   try {
+    // A wallet set up again takes back the trade copies it kept, before anything reads them.
+    await settleKeptCopies();
     await oneModeUpgrade();
   } catch (e) {
     SecureSession.upgradeFailed = true;
@@ -87,6 +89,8 @@ Future<void> main() async {
 @pragma('vm:entry-point')
 Future<void> leafSyncJob() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // This engine never decides whether the secure store opened: it may read it, never write to it.
+  SecureSession.backgroundReadOnly = true;
   const host = MethodChannel('ambra/leaf_job');
   Map<String, dynamic> out;
   try {

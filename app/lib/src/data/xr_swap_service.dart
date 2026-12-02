@@ -1027,9 +1027,9 @@ class XrSwapService {
   /// store, EVERY non-terminal record is resumed INDEPENDENTLY (one stuck maker never blocks another
   /// record's settle/refund); [record] targets a specific one (the resume sheet). The return value is
   /// the targeted record when given, else the first record touched (compat).
-  static Future<XrSwapRecord?> resume({void Function(String)? onStep, XrSwapRecord? record}) async {
+  static Future<XrSwapRecord?> resume({void Function(String)? onStep, XrSwapRecord? record, bool byPerson = false}) async {
     // A session that cannot read its secure store drives nothing (SecureSession).
-    if (SecureSession.degraded) {
+    if (!SecureSession.mayResume(byPerson: byPerson)) {
       storeLog('xr_swap: resume skipped - secure store not readable this session');
       return null;
     }

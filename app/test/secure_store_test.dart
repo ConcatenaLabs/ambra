@@ -39,15 +39,28 @@ List<String> offences(String path, String content) {
   return out;
 }
 
-/// The store module itself: exactly one store, and no other name for the class.
+/// The store module itself: exactly one store, its options given once, and no other name for the class.
 List<String> moduleOffences(String content) {
   final code = [for (final l in content.split('\n')) if (!l.trimLeft().startsWith('//')) l].join('\n');
   final out = <String>[];
   final stores = RegExp(r'FlutterSecureStorage\s*\(').allMatches(code).length;
   if (stores != 1) out.add('$kStoreModule: $stores stores built (one allowed)');
   if (RegExp(r'\btypedef\b').hasMatch(code)) out.add('$kStoreModule: a typedef (another name for the class)');
+  // The options are given once, in the store's constant: never per call.
+  for (final o in ['aOptions:', 'iOptions:', 'AndroidOptions(', 'IOSOptions(']) {
+    final n = o.allMatches(code).length;
+    if (n > 1) out.add('$kStoreModule: $o given $n times (once, in the constant)');
+  }
+  if (code.contains('defaultOptions')) out.add('$kStoreModule: per-call default options');
   return out;
 }
+
+/// A platform channel is named by a string literal, so the scan reads its name: a name built at run
+/// time (pieces of string, character codes) could be the plugin's.
+List<String> channelOffences(String path, String content) => [
+      for (final m in RegExp(r'(?:MethodChannel|EventChannel|BasicMessageChannel)\s*\(\s*([^,)]*)').allMatches(content))
+        if (!RegExp(r"^'[^']*'$").hasMatch(m.group(1)!.trim())) '$path: a channel named by ${m.group(1)!.trim()}',
+    ];
 
 /// Native code: only the generated plugin registrant may name the plugin.
 List<String> nativeOffences(String path, String content) {
@@ -69,6 +82,11 @@ void main() {
     expect(files.map((f) => f.path.replaceAll('\\', '/')), contains(kStoreModule));
     final found = [for (final f in files) ...offences(f.path, f.readAsStringSync())];
     expect(found, isEmpty, reason: 'build every secure store from kSecureStorage ($kStoreModule)');
+    final channels = [
+      for (final f in files)
+        if (!f.path.replaceAll('\\', '/').contains('lib/src/rust/')) ...channelOffences(f.path, f.readAsStringSync())
+    ];
+    expect(channels, isEmpty, reason: 'name every platform channel by a string literal');
   });
 
   test('no native code of ours names the plugin', () {
@@ -109,6 +127,18 @@ void main() {
     test('native code naming the plugin', () {
       expect(nativeOffences('android/app/src/main/kotlin/X.kt', 'FlutterSecureStorage()'), hasLength(1));
       expect(nativeOffences('android/app/src/main/java/GeneratedPluginRegistrant.java', 'FlutterSecureStoragePlugin'), isEmpty);
+    });
+    // The review's third set: a channel named by character codes or by pieces, and per-call options
+    // inside the store module.
+    test('a channel named by character codes, or by pieces of string', () {
+      expect(channelOffences('lib/a.dart', "const c = MethodChannel(String.fromCharCodes([112, 108]));"), hasLength(1));
+      expect(channelOffences('lib/a.dart', "const c = MethodChannel('plugins.it_' 'noma' 'ds.com');"), hasLength(1));
+      expect(channelOffences('lib/a.dart', "const c = MethodChannel('ambra/leaf_job');"), isEmpty);
+    });
+    test('per-call options inside the store module', () {
+      const module = 'const _plugin = FlutterSecureStorage(aOptions: AndroidOptions(x: true), iOptions: IOSOptions());\n'
+          '  _plugin.write(key: k, value: v, aOptions: AndroidOptions.defaultOptions);';
+      expect(offences(kStoreModule, module), isNotEmpty);
     });
     // A found-again key built in pieces cannot be seen by text: found_again_guard_test drives every
     // resume and watches the channel instead.

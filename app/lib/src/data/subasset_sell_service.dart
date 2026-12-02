@@ -521,9 +521,9 @@ class SubassetSellService {
   /// preimage known) or the nonce-recovery (asset possibly paid, response lost). The fund-recovery
   /// path. Records are driven INDEPENDENTLY (concurrently) so one stuck counterparty never blocks
   /// another's claim (the web resumeSell over activeSells).
-  static Future<void> resume() async {
+  static Future<void> resume({bool byPerson = false}) async {
     // A session that cannot read its secure store drives nothing (SecureSession).
-    if (SecureSession.degraded) {
+    if (!SecureSession.mayResume(byPerson: byPerson)) {
       storeLog('subasset_sell: resume skipped - secure store not readable this session');
       return;
     }

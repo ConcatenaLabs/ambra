@@ -15,9 +15,13 @@ class FoundAgainWords {
   FoundAgainWords._();
   static const title = 'Found again after the update';
   static const intro =
-      'An earlier version of Ambra saved these, and may have finished them. Ambra can\'t tell whether '
-      'they finished, so it leaves each one alone until you choose: Resume picks it up where it was; '
+      'Ambra kept these aside: an earlier version of Ambra saved them, or they were copies Ambra could not '
+      'match to the trades it lists. Ambra can\'t tell whether they finished, so it leaves each one alone '
+      'until you choose: Resume picks it up where it was, if you believe it may still be in progress; '
       'Dismiss forgets it.';
+  static const otherWalletNote =
+      'This belongs to another wallet that was on this phone. Restore that wallet\'s recovery phrase to '
+      'finish it; this wallet cannot.';
   static const resume = 'Resume';
   static const dismiss = 'Dismiss';
   static const dismissTitle = 'Dismiss this record?';
@@ -41,6 +45,7 @@ class FoundAgainWords {
         'ambra.bridges' => 'An asset bought with Bitcoin over Lightning',
         'ambra.ln.takes' => 'A Lightning trade',
         'ambra.ln.channelMoves' => 'A move of coins into a Lightning channel',
+        'ambra.dex.placed' => 'A resting order',
         _ => 'A trade',
       };
   static String _day(DateTime d) {
@@ -53,12 +58,12 @@ class FoundAgainWords {
 /// The resume of each list: the normal one, run on the tap for the record just put back. A
 /// Lightning trade has none (it locks nothing on the phone): its row offers Remove instead.
 Future<void> Function()? resumeFor(String listKey) => switch (listKey) {
-      'ambra.subswaps' => () => SubswapService.resume(),
-      'ambra.subasset.buys' => () => SubassetBuyService.resume(),
-      'ambra.subasset.sells' => () => SubassetSellService.resume(),
-      'ambra.xrswaps' => () async => XrSwapService.resume(),
-      'ambra.bridges' => () async => LspBridgeService.resume(),
-      'ambra.ln.channelMoves' => () => ChannelMoveService.resume(),
+      'ambra.subswaps' => () => SubswapService.resume(byPerson: true),
+      'ambra.subasset.buys' => () => SubassetBuyService.resume(byPerson: true),
+      'ambra.subasset.sells' => () => SubassetSellService.resume(byPerson: true),
+      'ambra.xrswaps' => () async => XrSwapService.resume(byPerson: true),
+      'ambra.bridges' => () async => LspBridgeService.resume(byPerson: true),
+      'ambra.ln.channelMoves' => () => ChannelMoveService.resume(byPerson: true),
       _ => null,
     };
 
@@ -151,8 +156,8 @@ class _FoundAgainCardState extends State<FoundAgainCard> {
             const SizedBox(height: 12),
             Text(FoundAgainWords.row(FoundAgainWords.kind(f.listKey), f.when), style: AmbraText.body),
             const SizedBox(height: 6),
-            if (resumeFor(f.listKey) == null) ...[
-              const Text(FoundAgainWords.lightningNote, style: AmbraText.sub),
+            if (f.otherWallet || resumeFor(f.listKey) == null) ...[
+              Text(f.otherWallet ? FoundAgainWords.otherWalletNote : FoundAgainWords.lightningNote, style: AmbraText.sub),
               const SizedBox(height: 6),
               GhostButton(
                 key: ValueKey('foundAgainDismiss-${f.id}'),

@@ -5768,7 +5768,7 @@ class _XrRecordSheetState extends State<_XrRecordSheet> {
             onPressed: _busy
                 ? null
                 : () => _run(() async {
-                      await XrSwapService.resume(record: widget.record, onStep: (s) {
+                      await XrSwapService.resume(record: widget.record, byPerson: true, onStep: (s) {
                         if (mounted) setState(() => _status = s);
                       });
                     }),
@@ -5956,7 +5956,7 @@ class _BridgeRecordSheetState extends State<_BridgeRecordSheet> {
             onPressed: _busy
                 ? null
                 : () => _run(() async {
-                      await LspBridgeService.resume(record: widget.record, onStep: (s) {
+                      await LspBridgeService.resume(record: widget.record, byPerson: true, onStep: (s) {
                         if (mounted) setState(() => _status = s);
                       });
                     }),
