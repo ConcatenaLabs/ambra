@@ -112,6 +112,9 @@ abstract class TradeMirrorTarget {
 /// The live mirror: one JSON file per store at `<app-docs>/trade-mirror/<listKey>.json` — app-internal,
 /// same-sandbox storage that does NOT ride the Android keystore, so a keystore invalidation cannot
 /// touch it. Errors propagate; the [TradeListStore] helpers make every mirror touch best-effort.
+/// The file calls are synchronous: Dart serves asynchronous file calls from the same worker threads as
+/// its DNS lookups, so on a network whose DNS never answers they wait behind those lookups for
+/// minutes. These files hold a few kilobytes, and the way back to a trade must not depend on the network.
 class FileTradeMirror implements TradeMirrorTarget {
   FileTradeMirror({this.dirName = 'trade-mirror'});
 
@@ -127,7 +130,7 @@ class FileTradeMirror implements TradeMirrorTarget {
     final fut = (() async {
       final docs = await getApplicationDocumentsDirectory();
       final d = Directory('${docs.path}/$dirName');
-      if (!await d.exists()) await d.create(recursive: true);
+      if (!d.existsSync()) d.createSync(recursive: true);
       return d;
     })();
     _dirFut = fut;
@@ -143,19 +146,19 @@ class FileTradeMirror implements TradeMirrorTarget {
   @override
   Future<String?> read(String listKey) async {
     final f = await _file(listKey);
-    if (!await f.exists()) return null;
-    return f.readAsString();
+    if (!f.existsSync()) return null;
+    return f.readAsStringSync();
   }
 
   @override
   Future<void> write(String listKey, String value) async {
-    await (await _file(listKey)).writeAsString(value, flush: true);
+    (await _file(listKey)).writeAsStringSync(value, flush: true);
   }
 
   @override
   Future<void> delete(String listKey) async {
     final f = await _file(listKey);
-    if (await f.exists()) await f.delete();
+    if (f.existsSync()) f.deleteSync();
   }
 }
 
