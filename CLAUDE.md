@@ -114,6 +114,13 @@ the faucet's leaf request, the developer-mode leaf panel and the user-mode Swap 
 without this path a payment out of such a planned coin is refused. Reads (`coins`, quotes shown before signing,
 `refusals`) may use `run`. Keep that one path.
 
+## Every secure store is `kSecureStorage`
+
+Build every `FlutterSecureStorage` from `kSecureStorage` (`app/lib/src/data/secure_store.dart`).
+On Android the plugin keeps both of its modes in one file and moves the other mode's entries away
+whenever the encrypted mode is used, so a store in another mode loses what it saves (#295).
+`app/test/secure_store_test.dart` fails on any other construction.
+
 ## Three things that get forgotten
 
 1. **Touching `ambra_core` means rebuilding the Android `.so`.**

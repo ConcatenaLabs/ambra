@@ -34,7 +34,6 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 
 import '../rust/api.dart' as core;
@@ -48,6 +47,7 @@ import 'store_log.dart';
 import 'trade_slots.dart';
 import 'tx_flow.dart';
 import 'wallet_repository.dart';
+import 'secure_store.dart';
 
 /// XcSub message type tags — byte-for-byte the seqdex xcourier_submarine.go constants + the web
 /// subswap.js XcSubType. An XcSub message rides the SAME sealed E2E courier as the cross lift.
@@ -533,7 +533,7 @@ class SubswapStore {
   SubswapStore._();
   static final TradeListStore _list =
       TradeListStore(listKey: 'ambra.subswaps', legacyKey: 'ambra.subswap.active');
-  static const _storage = FlutterSecureStorage();
+  static const _storage = kSecureStorage;
 
   /// The secure-storage slot the RETIRED RFQ reverse rail (its service and store, both deleted)
   /// used for its single in-flight record. That service and its screen are gone, so NOTHING in this

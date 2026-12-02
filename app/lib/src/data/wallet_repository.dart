@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:local_auth/local_auth.dart';
+import 'secure_store.dart';
 
 /// Owns the non-custodial secret and the app-lock state.
 ///
@@ -14,10 +15,7 @@ class WalletRepository extends ChangeNotifier {
   static const _kMnemonic = 'ambra.mnemonic';
   static const _kLockEnabled = 'ambra.lock.enabled';
 
-  final FlutterSecureStorage _storage = const FlutterSecureStorage(
-    aOptions: AndroidOptions(encryptedSharedPreferences: true),
-    iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock_this_device),
-  );
+  final FlutterSecureStorage _storage = kSecureStorage;
   final LocalAuthentication _auth = LocalAuthentication();
 
   bool loading = true;

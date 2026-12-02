@@ -5,6 +5,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../rust/api.dart' as core;
 import 'config.dart';
+import 'secure_store.dart';
 
 /// Which backend node Ambra talks to, plus optional HTTP-auth credentials for a
 /// private node. The default is the open public Sequentia testnet node. The
@@ -18,7 +19,7 @@ class NodeConfig extends ChangeNotifier {
   static const _kToken = 'ambra.node.token';
   static const _kUser = 'ambra.node.user';
   static const _kPass = 'ambra.node.pass';
-  final FlutterSecureStorage _storage = const FlutterSecureStorage();
+  final FlutterSecureStorage _storage = kSecureStorage;
 
   String _token = '';
   String _user = '';

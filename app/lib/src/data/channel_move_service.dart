@@ -28,7 +28,6 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'config.dart';
 import 'lightning_service.dart';
@@ -36,6 +35,7 @@ import 'lsp_client.dart';
 import 'seqln_keys.dart' as keys;
 import 'store_log.dart';
 import 'wallet_repository.dart';
+import 'secure_store.dart';
 
 /// What to SAY for each phase of a move. ONE map, covering every phase the LSP's channel-open
 /// worker reports and every phase the client adds — including the ones between the deposit and the
@@ -133,7 +133,7 @@ class ChannelMove {
 /// under one key, newest first, upserted by id.
 class ChannelMoveStore {
   static const _key = 'ambra.ln.channelMoves';
-  static const _storage = FlutterSecureStorage();
+  static const _storage = kSecureStorage;
 
   static Future<List<ChannelMove>> list() async {
     final s = await _storage.read(key: _key);

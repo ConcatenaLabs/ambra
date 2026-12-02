@@ -12,6 +12,18 @@ The seed never leaves the device. The 12-word mnemonic is stored in Android
 Keystore-backed encrypted preferences (iOS Keychain once iOS ships),
 re-read into the core only to derive/sign, and never persisted by the core.
 
+Everything else the app keeps secret or must not lose sits in the same secure store, in
+the same mode, built from one constant (`app/lib/src/data/secure_store.dart`,
+`kSecureStorage`): the app lock's setting, the leaf wallet's operator and node password,
+site pairings, the chosen node and its credentials, the reference currency, DEX receipts
+and placed orders, pending channel moves, trade slots, and the records of cross-chain and
+submarine swaps in progress (their secrets and refund data). On Android the secure store
+keeps all entries in one preferences file, and a store opened in another mode loses what it
+writes as soon as the encrypted one is used, so `app/test/secure_store_test.dart` fails if a
+store is built any other way. Settings that are not secret (hints, display choices) live in
+SharedPreferences; the wallet's scanned state and the leaf wallet's database live in the app's
+data directory.
+
 The app lock (biometric or device PIN, `local_auth`) is opt-in (More > Security).
 When enabled it gates opening the app on cold start and re-engages whenever the app
 is backgrounded, popping any sheet above the lock so nothing sensitive survives it.

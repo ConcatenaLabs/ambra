@@ -8,7 +8,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'dart:ui' show AppLifecycleState;
 import 'package:flutter/services.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -30,6 +29,7 @@ import 'price_service.dart';
 import 'vesting.dart';
 import 'wallet_cache.dart';
 import 'wallet_repository.dart';
+import 'secure_store.dart';
 
 /// A refusal by the leaf wallet, in the library's own words.
 class LeafRefusal implements Exception {
@@ -118,10 +118,7 @@ class LeafService extends ChangeNotifier {
   static final LeafService instance = LeafService._();
 
   static const _channel = MethodChannel('ambra/leaves');
-  static const _storage = FlutterSecureStorage(
-    aOptions: AndroidOptions(encryptedSharedPreferences: true),
-    iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock_this_device),
-  );
+  static const _storage = kSecureStorage;
   static const _kOperator = 'ambra.leaves.operator';
   static const _kNodePassword = 'ambra.leaves.node_password';
   static const tick = Duration(seconds: 60);

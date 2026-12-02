@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'secure_store.dart';
 
 /// A local receipt for one DEX trade this wallet did (a same-chain covenant fill,
 /// a cross-chain lift, an LN swap). Purely a local activity log so the user can
@@ -60,7 +60,7 @@ class TradeReceipt {
 class TradeReceipts {
   static const _key = 'ambra.dex.receipts';
   static const _cap = 50; // keep the log small (secure storage is size-limited)
-  static const _storage = FlutterSecureStorage();
+  static const _storage = kSecureStorage;
 
   static Future<List<TradeReceipt>> list() async {
     final s = await _storage.read(key: _key);

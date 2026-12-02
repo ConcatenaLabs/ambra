@@ -8,7 +8,6 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../rust/api.dart' as core;
@@ -24,6 +23,7 @@ import 'site_link.dart';
 import 'site_orders.dart';
 import 'wallet_cache.dart';
 import 'wallet_repository.dart';
+import 'secure_store.dart';
 
 class FfiSiteCrypto implements SiteCrypto {
   const FfiSiteCrypto();
@@ -46,7 +46,7 @@ class FfiSiteCrypto implements SiteCrypto {
 
 /// The pairings of the open wallet, in secure storage (each holds its pairing's secret key).
 class SecureSiteStore implements SiteStore {
-  static const _storage = FlutterSecureStorage(aOptions: AndroidOptions(encryptedSharedPreferences: true));
+  static const _storage = kSecureStorage;
   String get _key => 'ambra.sites.${DevMode.instance.tag ?? 'default'}';
   @override
   Future<List<SitePairing>> load() async {

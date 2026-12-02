@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'secure_store.dart';
 
 /// A same-chain COVENANT order this wallet placed (funded on-chain).
 ///
@@ -116,7 +116,7 @@ const int kVoutUnknown = -1;
 /// Persistent store of placed covenant orders (recorded before the post — see [PlacedCovenant]).
 class PlacedOrders {
   static const _key = 'ambra.dex.placed';
-  static const _storage = FlutterSecureStorage();
+  static const _storage = kSecureStorage;
 
   static Future<List<PlacedCovenant>> list() async {
     final s = await _storage.read(key: _key);

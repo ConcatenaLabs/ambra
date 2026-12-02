@@ -45,7 +45,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'store_log.dart';
@@ -55,6 +54,7 @@ import 'subasset_buy_service.dart' show SubBuyStore;
 import 'subasset_sell_service.dart' show SubSellStore;
 import 'subswap_service.dart' show SubswapStore;
 import 'xr_swap_service.dart' show XrSwapStore;
+import 'secure_store.dart';
 
 /// NOT a product limit — a runaway backstop (web swap.js MAX_CONCURRENT_TRADES, same value).
 /// Rail-crossing trades are independent per-record state machines and there is no principled
@@ -153,7 +153,7 @@ class TradeListStore {
   TradeListStore({required this.listKey, required this.legacyKey});
   final String listKey;
   final String legacyKey;
-  static const _storage = FlutterSecureStorage();
+  static const _storage = kSecureStorage;
 
   /// The shared second persistence target (tests inject an in-memory fake).
   static TradeMirrorTarget mirror = FileTradeMirror();

@@ -1,6 +1,5 @@
 import 'dart:convert';
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 
 import '../rust/api.dart' as core;
@@ -10,6 +9,7 @@ import 'cross_terms.dart';
 import 'seqob_client.dart' show CrossOffer;
 import 'wallet_repository.dart';
 import 'xchain_client.dart';
+import 'secure_store.dart';
 
 /// Bitcoin confirmation depth required on the SEQ leg's anchor before revealing
 /// the preimage (D). 1 = the same security as accepting that much BTC at 1 conf;
@@ -157,7 +157,7 @@ class XchainSwapRecord {
 class XchainStore {
   XchainStore._();
   static const _key = 'ambra.xchain.active';
-  static const _storage = FlutterSecureStorage();
+  static const _storage = kSecureStorage;
 
   static Future<XchainSwapRecord?> load() async {
     final s = await _storage.read(key: _key);
