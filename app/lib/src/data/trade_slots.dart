@@ -631,7 +631,7 @@ class FoundAgain {
 
   /// When the record was made, from the first time field it carries, or null.
   DateTime? get when {
-    for (final k in const ['createdMs', 'created', 'createdAt', 'startedMs', 'ts', 'at']) {
+    for (final k in const ['startedMs', 'started_ms', 'createdMs', 'broadcastAt']) {
       final v = record[k];
       final n = v is num ? v.toInt() : int.tryParse('$v');
       if (n == null || n <= 0) continue;

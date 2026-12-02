@@ -24,7 +24,8 @@ class FoundAgainWords {
       'Ambra forgets it and does nothing with it. If it was still in progress, resuming it is the only '
       'way this app can finish it.';
   static String resuming(String kind) => 'Resuming: $kind.';
-  static String row(String kind, DateTime? when) => when == null ? '$kind, date unknown' : '$kind, ${_day(when)}';
+  static String row(String kind, DateTime? when) =>
+      when == null ? '$kind, started before this update' : '$kind, started ${_day(when)}';
   static String kind(String listKey) => switch (listKey) {
         'ambra.subswaps' => 'A Lightning swap',
         'ambra.subasset.buys' => 'An asset bought over Lightning',

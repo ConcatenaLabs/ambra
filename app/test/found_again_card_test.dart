@@ -11,15 +11,15 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   testWidgets('each record set aside is listed in plain words, with Resume and Dismiss', (t) async {
     final items = [
-      FoundAgain(listKey: 'ambra.subswaps', record: {'id': 'r1', 'createdMs': DateTime.utc(2026, 8, 3, 12).millisecondsSinceEpoch}),
+      FoundAgain(listKey: 'ambra.subswaps', record: {'id': 'r1', 'broadcastAt': DateTime.utc(2026, 8, 3, 12).millisecondsSinceEpoch}),
       const FoundAgain(listKey: 'ambra.bridges', record: {'id': 'b1'}),
     ];
     await t.pumpWidget(MaterialApp(home: Scaffold(body: ListView(children: [FoundAgainCard(load: () async => items)]))));
     await t.pumpAndSettle();
     expect(find.text(FoundAgainWords.title), findsOneWidget);
     expect(find.textContaining("can't tell whether"), findsOneWidget);
-    expect(find.text('A Lightning swap, 3 Aug 2026'), findsOneWidget);
-    expect(find.text('A bridge transfer, date unknown'), findsOneWidget);
+    expect(find.text('A Lightning swap, started 3 Aug 2026'), findsOneWidget);
+    expect(find.text('A bridge transfer, started before this update'), findsOneWidget);
     expect(find.byKey(const ValueKey('foundAgainResume-r1')), findsOneWidget);
     expect(find.byKey(const ValueKey('foundAgainDismiss-b1')), findsOneWidget);
     // No machinery in what it says.
