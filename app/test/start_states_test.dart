@@ -57,8 +57,10 @@ Cell? expected(S s, H h, F f) {
   switch (s) {
     case S.s1:
       if (h == H.h0) return null; // nothing was written
+      // Values read, and with no plain names to check them against, none proves the store open.
+      if (f != F.file) return sc;
       if (wallet) return (shows: Shows.a, degraded: false);
-      return f == F.file || !evidence ? w : sc; // H4c: Create once the file says the store opened
+      return w;
     case S.s2:
       if (f == F.file) return w; // opened and empty: nothing to lose
       return evidence ? sc : w;
@@ -70,7 +72,9 @@ Cell? expected(S s, H h, F f) {
       return wallet ? sc : null; // no phrase stored to refuse
     case S.s4other:
       if (h == H.h0) return null;
-      return wallet ? (shows: Shows.a, degraded: true) : sc; // with no phrase, the refused read is the verdict
+      if (f != F.file) return sc;
+      // The records that read prove the store open: with its phrase, the wallet; with none, no wallet.
+      return wallet ? (shows: Shows.a, degraded: true) : (shows: Shows.w, degraded: true);
   }
 }
 
@@ -265,7 +269,8 @@ void main() {
             final n = sim.reads.length;
             await SubswapService.resume();
             expect(sim.reads.length, n, reason: 'a degraded session drives nothing by itself');
-            expect(sim.enc.containsKey(kOneModeCheckKey.name), isFalse);
+            // Where nothing proved the store open, the upgrade writes nothing.
+            if (!SecureSession.canWrite) expect(sim.enc.containsKey(kOneModeCheckKey.name), isFalse);
             if (SecureSession.state == SecureState.unavailable) {
               // The store did not open: nothing the upgrade covers is written.
               await expectLater(
@@ -322,20 +327,26 @@ void main() {
         expect(SecureSession.state, SecureState.unavailable, reason: h.name);
       }
     });
-    test('a file that says "did not open" never outweighs a phrase or a check value just read', () async {
+    test('a value proves the store open only where the plugin\'s file holds no plain entry of its key', () async {
       await setUpPhone(H.h3);
-      // A file whose plain names explain every key the plugin returns, with encrypted entries too.
+      // A file with a plain entry under every key the plugin returns, with encrypted entries too; and
+      // then the same file without the one under [free].
+      String? free;
       StoreFile.path = () async {
-        final x = File('${support.path}/lying.xml');
+        final x = File('${support.path}/plain-twins.xml');
         const prefix = StoreFile.keyPrefix;
-        x.writeAsStringSync('<map>${[for (final k in sim.enc.keys) '<string name="${prefix}_$k">v</string>'].join()}'
+        x.writeAsStringSync('<map>${[for (final k in sim.enc.keys) if (k != free) '<string name="${prefix}_$k">v</string>'].join()}'
             '<string name="QUJDREVGR0hJSktMTU5PUFFSU1RVVg">v</string></map>');
         return x.path;
       };
-      expect(await start(), Shows.a, reason: 'the phrase read back');
+      expect(await start(), Shows.sc, reason: 'every value read may be the plain store\'s');
+      expect(SecureSession.canWrite, isFalse);
+      free = kMnemonicKey.name;
+      expect(await start(), Shows.a, reason: 'the phrase read back with no plain entry');
       sim.enc.remove('ambra.mnemonic');
       sim.enc[kOneModeCheckKey.name] = kOneModeCheckValue;
-      expect(await start(), Shows.w, reason: 'the check value read back');
+      free = kOneModeCheckKey.name;
+      expect(await start(), Shows.w, reason: 'the check value read back with no plain entry, and no phrase');
       expect(SecureSession.state, SecureState.healthy);
     });
   });
@@ -468,12 +479,12 @@ void main() {
     });
 
     // Only the phrase refused, and the only other value that reads is a channel move or the
-    // cross-chain swap. A value that reads proves nothing (a store that did not open falls back to
-    // plain values that can read); only the check value, which only the encrypted store holds, does.
+    // cross-chain swap, with or without the check value. Neither has a plain entry, so it was read from
+    // the encrypted store: the store opened, and only the phrase is lost to this session.
     for (final only in [kChannelMovesKey, kCrossChainKey]) {
       for (final check in [false, true]) {
         test('only the phrase refused, and $only reads beside it ${check ? 'with' : 'without'} the check value: '
-            '${check ? 'Restore, never Set up again' : 'no Restore; Set up again after a restart'}', () async {
+            'Restore, never Set up again; the record stays where it is', () async {
           await setUpPhone(H.h0);
           SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true});
           sim.enc['ambra.mnemonic'] = kTestPhrase;
@@ -484,12 +495,19 @@ void main() {
           sim.refuse.add('ambra.mnemonic');
           for (var n = 1; n <= 3; n++) {
             if (n == 3) boot = 'i1:b2'; // the phone restarted
+            final before = sim.enc[only.name];
             expect(await start(), Shows.sc, reason: 'start $n');
-            expect(WalletRepository.instance.phraseUnreadable, check, reason: 'start $n');
-            expect(WalletRepository.instance.canSetUpAgain, !check && n == 3, reason: 'start $n');
-            expect(SecureSession.canWrite, check, reason: 'start $n');
+            expect(WalletRepository.instance.phraseUnreadable, isTrue, reason: 'start $n');
+            expect(WalletRepository.instance.canSetUpAgain, isFalse, reason: 'start $n');
+            expect(SecureSession.canWrite, isTrue, reason: 'start $n');
+            expect(sim.enc[only.name], before, reason: 'start $n: kept where it is, not sorted before the restore');
           }
-          expect(sim.enc[only.name], isNotNull, reason: 'still there, still readable');
+          await WalletRepository.instance.persistNewWallet(kTestPhrase);
+          expect(sim.enc['ambra.mnemonic'], kTestPhrase, reason: 'written over the refused phrase');
+          expect(sim.plain, isEmpty);
+          // Kept: where it is, or, as one Ambra cannot tell is the restored wallet's, listed on the Swap tab.
+          final listed = (await FoundAgainStore.all()).any((f) => f.listKey == only);
+          expect(sim.enc[only.name] != null || listed, isTrue);
         });
       }
     }
@@ -519,8 +537,9 @@ void main() {
     });
 
     test('a limit: only the phrase refused and only the per-wallet site pairings read: Set up again after a boot', () async {
-      // The pairings' key is named by the wallet's fingerprint, which only the phrase gives: the check
-      // cannot name it, so this phone is treated as one whose store did not open. It costs the pairings.
+      // The pairings' key is named by the wallet's fingerprint, which only the phrase gives, and the
+      // plugin refuses to list its keys while one value cannot be read: no read can name it, nothing
+      // proves the store open, and this phone is treated as one whose store did not open.
       await setUpPhone(H.h0);
       final sites = 'ambra.sites.$kTestWalletFp';
       SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true});

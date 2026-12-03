@@ -122,8 +122,9 @@ override. On Android the plugin keeps both of its modes in one file and moves th
 away whenever the encrypted mode is used, so a store in another mode loses what it saves (#295).
 `app/test/secure_store_test.dart` fails on any of it.
 
-`kSecureStorage` writes nothing in a session whose encrypted store did not open, nor from the
-background job's engine (`SecureSession`, decided once at start by `WalletRepository.load`), and never
+`kSecureStorage` writes nothing in a session where no value proved its encrypted store open (a value
+read back under a key with no entry in the plugin's plain store) unless nothing at all is kept, nor
+from the background job's engine (`SecureSession`, decided once at start by `WalletRepository.load`), and never
 writes or deletes a value whose read was refused in the session (`SecureSession.unreadable`). A resume
 takes `byPerson` and `onlyId`: an automatic one stays off in a degraded session, the person's own runs
 wherever the store can be written and drives only the record opened.
@@ -154,7 +155,7 @@ the source, resolves each key through the registry, and fails on a key outside t
 it is, and a test writes its records as an open wallet's (`test/flutter_test_config.dart`
 opens the test wallet before every test; a test that means "no wallet" says so). The way out counts
 restarts by Android's boot count and the install time (`FailureLedger`, the `ambra/boot` channel in
-`MainActivity.kt`). The verdict reads the plugin's own file
+`MainActivity.kt`). The proof and the verdict read the plugin's own file
 (`StoreFile`): `app/test/store_file_test.dart` fails when a plugin upgrade changes the file name or the
 key prefix, so recheck `StoreFile` against the new plugin source before upgrading it.
 

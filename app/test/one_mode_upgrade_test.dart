@@ -264,6 +264,8 @@ void main() {
 
     test('an install from before the marker is known by its balances cache', () async {
       SharedPreferences.setMockInitialValues({'ambra.cache.balances': '[]'});
+      // With no verdict from the plugin's file, which cannot be read here.
+      StoreFile.path = () async => '${Directory.systemTemp.path}/no-such-dir/${StoreFile.fileName}.xml';
       sim.restartEngine(fail: true);
       await WalletRepository.instance.load();
       expect(WalletRepository.instance.storageUnavailable, isTrue);

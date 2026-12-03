@@ -1,11 +1,21 @@
-// What each start offers, and when a restore may be written. Only the encrypted store proves it opened
-// (its check value reads back): a value that reads, or a read that is refused, proves nothing, because
-// a store that did not open falls back to the plugin's plain mode, whose stale values can read with
-// their own key or fail to.
+// What each start offers, and when anything may be written. A value read back proves the encrypted
+// store open exactly when the plugin's plain store holds no entry under its key: the plugin answers a
+// read from its encrypted store or, where that did not open, from its plain store, and there only
+// under a key with a plain entry. The plain entries' names are in the plugin's file. A value whose key
+// has a plain entry proves nothing; once a read has proved the store open, every read before it was
+// answered by the encrypted store too, as the plugin never goes back from its plain store.
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:ambra/src/data/secure_store.dart';
 import 'package:ambra/src/data/stored_registry.dart';
+import 'package:ambra/src/data/subswap_service.dart';
 import 'package:ambra/src/data/trade_slots.dart';
 import 'package:ambra/src/data/wallet_repository.dart';
+import 'package:ambra/src/rust/api/signer.dart' show LnNodeKeys;
+import 'package:ambra/src/rust/frb_generated.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -14,10 +24,38 @@ import 'support/test_wallet.dart';
 
 const _other = 'legal winner thank year wave sausage worth useful legal winner thank yellow';
 
+String _key(String kind, String m) => '02${sha256.convert(utf8.encode('$kind:${m.trim()}'))}';
+
+/// The core's derivations, with real shapes: each key is sha256 of its kind and the phrase.
+class _Keys implements RustLibApi {
+  @override
+  dynamic noSuchMethod(Invocation i) {
+    final n = i.memberName.toString();
+    final m = '${i.namedArguments[#mnemonic]}';
+    if (n.contains('XchainSeqClaimPubkey')) return Future.value(_key('seq', m));
+    if (n.contains('XchainBtcRefundPubkey')) return Future.value(_key('btcRefund', m));
+    if (n.contains('XchainBtcClaimPubkey')) return Future.value(_key('btcClaim', m));
+    if (n.contains('SeqlnDeriveNode') || n.contains('SeqlnDeriveAsset')) {
+      return LnNodeKeys(
+          transportPrivkey: Uint8List.fromList(sha256.convert(utf8.encode('node:${i.namedArguments[#node]}:${m.trim()}')).bytes),
+          signingSeed: 'x');
+    }
+    if (n.contains('DevicePubkey')) return '03${sha256.convert(i.namedArguments[#staticPrivkey] as List<int>)}';
+    throw UnimplementedError(n);
+  }
+}
+
+/// The plugin's file at a start: as the plugin left it, the same with a plain entry the plugin has
+/// already moved still on disk, or missing.
+enum _File { asLeft, lagging, missing }
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(() => RustLib.initMock(api: _Keys()));
   late AndroidFssSim sim;
+  late Directory dir;
   var boot = 'i1:b1';
+  var file = _File.asLeft;
   final repo = WalletRepository.instance;
 
   setUp(() {
@@ -25,8 +63,27 @@ void main() {
     TradeListStore.mirror = MemMirror();
     TradeListStore.kept = MemMirror();
     boot = 'i1:b1';
+    file = _File.asLeft;
     FailureLedger.bootMarker = () async => boot;
-    StoreFile.path = () async => null; // no file to read: the check value is the proof
+    WalletRepository.exitApp = () {};
+    dir = Directory.systemTemp.createTempSync('opened-proof-');
+    final made = dir;
+    addTearDown(() => made.deleteSync(recursive: true));
+    WalletRepository.supportDir = () async => made.path;
+    StoreFile.settle = Duration.zero;
+    StoreFile.path = () async {
+      final f = File('${made.path}/FlutterSecureStorage.xml');
+      switch (file) {
+        case _File.asLeft:
+          f.writeAsStringSync(sim.toXml());
+        case _File.lagging:
+          f.writeAsStringSync(sim.toXml().replaceFirst('</map>',
+              '    <string name="${StoreFile.keyPrefix}_${kMnemonicKey.name}">v</string>\n</map>'));
+        case _File.missing:
+          if (f.existsSync()) f.deleteSync();
+      }
+      return f.path;
+    };
     SecureSession.reset();
   });
 
@@ -35,10 +92,16 @@ void main() {
     SecureSession.reset();
     sim.restartEngine(fail: fail);
     await repo.load();
+    try {
+      await UnreadableLists.checkAtStart();
+      await oneModeUpgrade();
+      await stampOwners();
+    } catch (_) {
+      SecureSession.upgradeFailed = true;
+    }
   }
 
-  /// What the start offers: the wallet, Create, Restore, or Set up again (after a second boot), and
-  /// whether anything may be written.
+  /// What the start offers: the wallet, Create, Restore, Set up again (after a second boot), or restart.
   String offers() => repo.hasWallet
       ? 'the wallet'
       : !repo.storageUnavailable
@@ -49,7 +112,28 @@ void main() {
                   ? 'Set up again'
                   : 'restart';
 
-  test('the store does not open: restart, then Set up again at another boot; nothing is written', () async {
+  Iterable<String> plainWrites() => sim.log.where((l) => l.startsWith('write plain'));
+
+  Future<String> newTrade() async {
+    try {
+      await SubswapStore.save(SubswapRecord.fromJson({'id': 'new1', 'buy': true, 'state': 'starting'}));
+      return 'saved';
+    } catch (_) {
+      return 'refused';
+    }
+  }
+
+  /// An earlier version's swap in progress: in its list and the list's file copy, not yet stamped.
+  void earlierSwap() {
+    final r = jsonEncode([
+      {'id': 'sub1', 'buy': true, 'state': 'claiming', 'hashHex': 'ab' * 32,
+        'legRedeem': '21${_key('seq', kTestPhrase)}ac', 'seqLocktime': 999999},
+    ]);
+    sim.enc[kSubswapsKey.name] = r;
+    (TradeListStore.mirror as MemMirror).files[kSubswapsKey.name] = r;
+  }
+
+  test('1. store closed, nothing readable: restart, then Set up again at another boot; nothing written', () async {
     SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true, kOneModeUpgradedKey.name: true});
     sim.enc[kMnemonicKey.name] = kTestPhrase;
     sim.enc[kOneModeCheckKey.name] = kOneModeCheckValue;
@@ -63,39 +147,17 @@ void main() {
     expect(sim.plain, isEmpty);
   });
 
-  test('the store opens and only the phrase cannot be read: Restore, written over the phrase', () async {
-    SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true, kOneModeUpgradedKey.name: true});
-    sim.enc[kMnemonicKey.name] = kTestPhrase;
-    sim.enc[kOneModeCheckKey.name] = kOneModeCheckValue;
-    sim.refuse.add(kMnemonicKey.name);
-    await start();
-    expect(offers(), 'Restore');
-    expect(SecureSession.openedProven, isTrue);
-    expect(SecureSession.canWrite, isTrue);
-    await repo.persistNewWallet(_other);
-    expect(sim.enc[kMnemonicKey.name], _other);
-    expect(sim.plain, isEmpty);
-  });
-
-  test('the store opens and holds nothing: Create', () async {
-    SharedPreferences.setMockInitialValues({});
-    await start();
-    expect(offers(), 'Create');
-    expect(SecureSession.canWrite, isTrue);
-  });
-
-  test('a stale plain value reads beside a closed encrypted store: no Restore, nothing written', () async {
-    // The encrypted store does not open; the plugin falls back to its plain mode, where an earlier
-    // version's phrase cannot be read and its reference currency reads with the legacy key.
+  test('2. store closed, a stale plain value reads: restart, then Set up again; no Restore, nothing written',
+      () async {
+    // The plugin falls back to its plain store, where an earlier version's phrase cannot be read and its
+    // reference currency reads with the legacy key: a value under a key with a plain entry.
     SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true});
     sim.enc[kMnemonicKey.name] = kTestPhrase;
     sim.plain[kMnemonicKey.name] = 'a stale plain phrase';
     sim.plain[kRefCurrencyKey.name] = 'EUR';
     sim.refuse.add(kMnemonicKey.name);
     await start(fail: true);
-    expect(SecureSession.state, SecureState.refused);
     expect(await kSecureStorage.read(key: kRefCurrencyKey), 'EUR', reason: 'the stale value does read');
-    expect(repo.phraseUnreadable, isFalse);
     expect(SecureSession.openedProven, isFalse);
     expect(SecureSession.canWrite, isFalse);
     expect(offers(), 'restart');
@@ -104,12 +166,107 @@ void main() {
     expect(offers(), 'Set up again');
     await expectLater(repo.persistNewWallet(_other), throwsA(isA<SecureStoreUnavailable>()));
     expect(sim.plain[kMnemonicKey.name], 'a stale plain phrase', reason: 'no phrase written into the plain store');
-    expect(sim.log.where((l) => l.startsWith('write plain')), isEmpty);
+    expect(plainWrites(), isEmpty);
     expect(sim.enc[kMnemonicKey.name], kTestPhrase);
   });
 
-  test('a stale plain value beside an open encrypted store: the wallet opens; this session writes nothing plain',
-      () async {
+  test('3. store closed, a stale plain PHRASE reads: not a wallet, not healthy; nothing written in plain', () async {
+    SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true});
+    sim.enc[kMnemonicKey.name] = kTestPhrase;
+    earlierSwap();
+    sim.plain[kMnemonicKey.name] = kTestPhrase; // written by an earlier version's session in the plain store
+    await start(fail: true);
+    expect(SecureSession.state, isNot(SecureState.healthy));
+    expect(repo.hasWallet, isFalse);
+    expect(SecureSession.walletFp, isNull);
+    expect(offers(), 'restart');
+    expect(SecureSession.canWrite, isFalse);
+    expect(await newTrade(), 'refused');
+    await expectLater(repo.persistNewWallet(_other), throwsA(isA<SecureStoreUnavailable>()));
+    expect(plainWrites(), isEmpty);
+    expect(sim.plain.keys, [kMnemonicKey.name]);
+  });
+
+  test('4. store open, the phrase reads, the lock value refused, no check value: the upgrade runs, writes work, '
+      'the earlier swap is driven', () async {
+    SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true});
+    sim.enc[kMnemonicKey.name] = kTestPhrase;
+    sim.enc[kLockEnabledKey.name] = '0';
+    sim.refuse.add(kLockEnabledKey.name);
+    earlierSwap();
+    sim.enc[kSitesKeys.of(kTestWalletFp).name] = '[{"pairing":1}]';
+    await start();
+    expect(offers(), 'the wallet');
+    // The plugin cannot list its keys while the lock value is refused: the open wallet's pairings are
+    // still marked as holding something.
+    expect(await SecureMarkers.says(kSitesKeys.of(kTestWalletFp).name), isTrue);
+    expect(SecureSession.openedProven, isTrue);
+    expect(SecureSession.state, SecureState.refused);
+    expect(SecureSession.canWrite, isTrue);
+    expect(sim.enc[kOneModeCheckKey.name], kOneModeCheckValue, reason: 'the upgrade ran to its last write');
+    expect([for (final r in await SubswapStore.loadAll()) r.id], ['sub1']);
+    expect(SecureSession.mayResume(byPerson: true), isTrue, reason: 'the person can resume it');
+    final sub = (await SubswapStore.loadAll()).single;
+    await SubswapStore.save(sub);
+    expect(await newTrade(), 'saved');
+    expect(sim.enc[kSubswapsKey.name], contains('new1'));
+    expect(plainWrites(), isEmpty);
+    // The next start finds its check value: the upgrade is done.
+    await start();
+    expect((await SharedPreferences.getInstance()).getBool(kOneModeUpgradedKey.name), isTrue);
+  });
+
+  test('5. store open, the phrase refused, a record reads: Restore, records kept where they are, never Set up '
+      'again', () async {
+    SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true});
+    sim.enc[kMnemonicKey.name] = kTestPhrase;
+    sim.refuse.add(kMnemonicKey.name);
+    earlierSwap();
+    final kept = sim.enc[kSubswapsKey.name];
+    for (var n = 1; n <= 3; n++) {
+      if (n == 3) boot = 'i1:b2';
+      await start();
+      expect(offers(), 'Restore', reason: 'start $n');
+      expect(repo.canSetUpAgain, isFalse, reason: 'start $n');
+      expect(SecureSession.canWrite, isTrue, reason: 'start $n');
+      expect(sim.enc[kSubswapsKey.name], kept, reason: 'start $n: where it is');
+    }
+    expect(sim.log.where((l) => l.startsWith('write') || l.startsWith('delete')), isEmpty,
+        reason: 'the screen says Ambra changes nothing');
+    await repo.persistNewWallet(kTestPhrase);
+    expect(sim.enc[kMnemonicKey.name], kTestPhrase, reason: 'written over the refused phrase');
+    expect(sim.plain, isEmpty);
+    await start();
+    expect(offers(), 'the wallet');
+    expect([for (final r in await SubswapStore.loadAll()) r.id], ['sub1']);
+  });
+
+  test('6. store open, the phrase refused, nothing else reads: restart, then Set up again; nothing to prove '
+      'the store open, so nothing written', () async {
+    SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true});
+    sim.enc[kMnemonicKey.name] = kTestPhrase;
+    sim.refuse.add(kMnemonicKey.name);
+    await start();
+    expect(SecureSession.openedProven, isFalse);
+    expect(offers(), 'restart');
+    boot = 'i1:b2';
+    await start();
+    expect(offers(), 'Set up again');
+    await expectLater(repo.persistNewWallet(_other), throwsA(isA<SecureStoreUnavailable>()));
+    expect(sim.enc[kMnemonicKey.name], kTestPhrase);
+  });
+
+  test('7. store open, nothing kept: Create, and it can be written', () async {
+    SharedPreferences.setMockInitialValues({});
+    await start();
+    expect(offers(), 'Create');
+    expect(SecureSession.canWrite, isTrue);
+    await repo.persistNewWallet(kTestPhrase);
+    expect(sim.enc[kMnemonicKey.name], kTestPhrase);
+    expect(sim.plain, isEmpty);
+  });
+
+  test('8. store open, a stale plain value beside encrypted ones: the wallet; nothing written in plain', () async {
     SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true, kOneModeUpgradedKey.name: true});
     sim.enc[kMnemonicKey.name] = kTestPhrase;
     sim.enc[kOneModeCheckKey.name] = kOneModeCheckValue;
@@ -119,6 +276,84 @@ void main() {
     expect(offers(), 'the wallet');
     expect(SecureSession.openedProven, isTrue);
     await repo.setLockEnabled(true);
-    expect(sim.log.where((l) => l.startsWith('write plain')), isEmpty);
+    expect(await newTrade(), 'saved');
+    expect(plainWrites(), isEmpty);
+  });
+
+  test('9. store open, the phrase\'s plain entry still on disk and the check value reads: the wallet', () async {
+    // The plugin moved the plain phrase into the encrypted store, and the file has not caught up. The
+    // check value, with no plain entry, proves every read before it came from the encrypted store.
+    SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true, kOneModeUpgradedKey.name: true});
+    sim.enc[kMnemonicKey.name] = kTestPhrase;
+    sim.enc[kOneModeCheckKey.name] = kOneModeCheckValue;
+    file = _File.lagging;
+    await start();
+    expect(offers(), 'the wallet');
+    expect(SecureSession.canWrite, isTrue);
+    // Without the check value, the phrase's plain entry leaves nothing to prove the store open.
+    sim.enc.remove(kOneModeCheckKey.name);
+    SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true});
+    await start();
+    expect(offers(), 'restart');
+    expect(SecureSession.canWrite, isFalse);
+  });
+
+  test('10. the plugin\'s file cannot be read: no value proves the store open; nothing written', () async {
+    SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true, kOneModeUpgradedKey.name: true});
+    sim.enc[kMnemonicKey.name] = kTestPhrase;
+    sim.enc[kOneModeCheckKey.name] = kOneModeCheckValue;
+    file = _File.missing;
+    await start();
+    expect(offers(), 'restart');
+    expect(SecureSession.canWrite, isFalse);
+    expect(await newTrade(), 'refused');
+    // And with nothing outside the store to say a wallet is here: still nothing written.
+    SharedPreferences.setMockInitialValues({});
+    await start();
+    expect(offers(), 'restart');
+    expect(SecureSession.canWrite, isFalse);
+    expect(sim.log.where((l) => l.startsWith('write')), isEmpty);
+  });
+
+  group('the plain store\'s names, from the plugin\'s file', () {
+    const p = StoreFile.keyPrefix;
+    String map(List<String> plain) =>
+        '<map><string name="QUJDREVGR0hJSktMTU5PUFFSU1RVVg">v</string>'
+        '${[for (final k in plain) '<string name="${p}_$k">v</string>'].join()}</map>';
+    late File f;
+    setUp(() {
+      f = File('${dir.path}/FlutterSecureStorage.xml');
+      StoreFile.path = () async => f.path;
+    });
+
+    test('the names under the prefix, whatever else the file holds', () async {
+      f.writeAsStringSync(map(['ambra.refccy']).replaceFirst('<map>', '<map><string name="??odd">v</string>'));
+      expect(await StoreFile.plainNames(), {'ambra.refccy'});
+    });
+
+    test('a file being written: the copy kept aside is read too, and the names joined', () async {
+      f.writeAsStringSync(map(['ambra.refccy']));
+      File('${f.path}.bak').writeAsStringSync(map(['ambra.mnemonic']));
+      expect(await StoreFile.plainNames(), {'ambra.refccy', 'ambra.mnemonic'});
+      f.writeAsStringSync('<map><string name="half');
+      expect(await StoreFile.plainNames(), {'ambra.mnemonic'});
+    });
+
+    test('missing or not a preferences file: unknown; no plain store on the platform: none', () async {
+      expect(await StoreFile.plainNames(), isNull);
+      f.writeAsStringSync('<map><string name="half');
+      expect(await StoreFile.plainNames(), isNull);
+      StoreFile.path = () async => null;
+      expect(await StoreFile.plainNames(), isEmpty);
+    });
+
+    test('a move still reaching the disk: the file is read again after the settle', () async {
+      f.writeAsStringSync(map(['ambra.mnemonic']));
+      StoreFile.settle = const Duration(milliseconds: 50);
+      final names = StoreFile.plainNames();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      f.writeAsStringSync(map([]));
+      expect(await names, isEmpty);
+    });
   });
 }

@@ -49,8 +49,8 @@ class WalletRepository extends ChangeNotifier {
   /// phone restart ([FailureLedger]); until then it says to restart the phone.
   bool canSetUpAgain = false;
 
-  /// The store opened but the phrase in it cannot be read: other values still read. Restoring from the
-  /// phrase is the way out; nothing is set aside.
+  /// A value proved the encrypted store open, and the phrase in it cannot be read. Restoring from the
+  /// phrase is the way out, written over it; nothing is set aside.
   bool phraseUnreadable = false;
 
   /// Closes the app (tests replace it).
@@ -103,98 +103,115 @@ class WalletRepository extends ChangeNotifier {
   }
 
   /// Decides this session's secure store ([SecureSession.state]) and whether a wallet is here, before
-  /// any write of the session. Never throws. The store opened this session when, in this order:
-  /// 1. the phrase reads back; or the upgrade's check value reads back (only the encrypted store holds
-  ///    either);
-  /// 2. it did NOT open when the check value was confirmed at an earlier start and does not read now;
-  /// 3. with no check value ever confirmed, the plugin's file decides ([StoreFile]): encrypted entries
-  ///    on disk that the plugin did not return mean it did not open;
-  /// 4. with no verdict from the file, a wallet that may be here ([walletMayExist]) and does not read
-  ///    means it did not open.
-  /// The storage screen needs positive evidence of a store that did not open, or a refused read; with
-  /// none, there is no wallet here and the welcome screen offers Create.
+  /// any write of the session. Never throws.
+  ///
+  /// The proof that the encrypted store is open: a value read back whose key has no entry in the
+  /// plugin's plain store ([StoreFile.plainNames]). The plugin answers a read from its encrypted store
+  /// or, where that did not open, from its plain store, and there only under a key with a plain entry
+  /// (`FlutterSecureStorage.java:72-79`, `FlutterSecureStoragePlugin.java:144-153`). A value whose key
+  /// has a plain entry proves nothing. Once the encrypted store fails to open, the plugin stays in its
+  /// plain store for its life (`FlutterSecureStorage.java:56-58`, `:168-176`), so a read that proves it
+  /// open shows that every read before it was answered by the encrypted store too. The phrase is read
+  /// first, so with a proof, the phrase as read (a value, refused, or absent) is the encrypted store's.
+  /// - Proven: a phrase that reads is the wallet; a refused phrase is offered a restore, written over
+  ///   it; no phrase is no wallet, and the welcome screen offers Create. Writes are allowed.
+  /// - Not proven, with nothing read, nothing refused, and no sign of a store that did not open (a check
+  ///   value confirmed at an earlier start, the plugin's file, [walletMayExist]): nothing is kept that a
+  ///   write could replace, and the welcome screen offers Create.
+  /// - Otherwise not proven: nothing read is kept, nothing is written, and the storage screen asks to
+  ///   close Ambra, then, once that has failed in two boots, offers Set up again.
   Future<void> load() async {
     var refused = false;
-    var has = false;
+    var phraseRefused = false;
+    String? phrase;
     try {
-      has = ((await _storage.read(key: _kMnemonic)) ?? '').isNotEmpty;
+      phrase = await _storage.read(key: _kMnemonic);
     } catch (_) {
-      refused = true;
+      refused = phraseRefused = true;
     }
+    final plain = await StoreFile.plainNames();
+    var proven = false;
+    var readSome = false;
+    void saw(String key, String? value) {
+      if ((value ?? '').isEmpty) return;
+      readSome = true;
+      if (plain != null && !plain.contains(key)) proven = true;
+    }
+
+    saw(_kMnemonic.name, phrase);
+    final phraseReads = (phrase ?? '').isNotEmpty;
     var lock = false;
-    if (has) {
+    if (phraseReads) {
       try {
-        lock = (await _storage.read(key: _kLockEnabled)) == '1';
+        final v = await _storage.read(key: _kLockEnabled);
+        lock = v == '1';
+        saw(_kLockEnabled.name, v);
       } catch (_) {
         refused = true;
         lock = true; // fail closed: the app lock is asked for
       }
     }
-    bool? opened = has ? true : null;
-    var fileOnly = false;
-    // Proof that the ENCRYPTED store opened this session: the upgrade's check value, which only it holds,
-    // reads back, or the plugin's file shows the encrypted entries were returned ([StoreFile]). A value
-    // that merely reads proves nothing: a store that did not open falls back to the plugin's plain mode,
-    // whose stale values can read with their own key.
-    var encryptedOpened = false;
-    if (refused || has) {
-      try {
-        encryptedOpened = await _storage.read(key: kOneModeCheckKey) == kOneModeCheckValue;
-      } catch (_) {}
+    try {
+      saw(kOneModeCheckKey.name, await _storage.read(key: kOneModeCheckKey));
+    } catch (_) {
+      refused = true;
     }
-    if (opened == null && !refused) {
+    // Any other value of the store; where one cannot be read, every key of the registry alone.
+    Map<String, String>? all;
+    if (!proven) {
       try {
-        if (await _storage.read(key: kOneModeCheckKey) == kOneModeCheckValue) opened = encryptedOpened = true;
+        all = await _storage.readAll();
       } catch (_) {
         refused = true;
+        for (final k in kSecureKeysBesidesPhrase) {
+          try {
+            saw(k.name, await _storage.read(key: k));
+          } catch (_) {}
+          if (proven) break;
+        }
       }
+      all?.forEach(saw);
     }
-    if (opened == null && !refused) {
-      final prefs = await Prefs.getInstance();
-      if (prefs.getBool(kOneModeUpgradedKey) == true) {
+    bool? opened = proven ? true : null;
+    var fileOnly = false;
+    if (!proven && !refused) {
+      if (readSome) {
+        // Values read, each under a key the plain store also holds, or the file could not be read:
+        // they may all be the plain store's.
+        opened = false;
+      } else if ((await Prefs.getInstance()).getBool(kOneModeUpgradedKey) == true) {
         opened = false; // the check value was confirmed before and is not readable now
       } else {
-        Set<String>? returned;
-        try {
-          returned = (await _storage.readAll()).keys.toSet();
-        } catch (_) {
-          refused = true;
-        }
-        if (returned != null) {
-          switch (await StoreFile.check(returned)) {
-            case StoreFileVerdict.didNotOpen:
-              opened = false;
-              // With no other sign of a wallet, the file alone may still be catching up with the
-              // plugin's own move: such a start does not count toward the way out.
-              fileOnly = !await walletMayExist();
-            case StoreFileVerdict.opened:
-              opened = encryptedOpened = true;
-            case StoreFileVerdict.unknown:
-              opened = await walletMayExist() ? false : null;
-          }
+        switch (await StoreFile.check((all ?? const {}).keys.toSet())) {
+          case StoreFileVerdict.didNotOpen:
+            opened = false;
+            // With no other sign of a wallet, the file alone may still be catching up with the
+            // plugin's own move: such a start does not count toward the way out.
+            fileOnly = !await walletMayExist();
+          case StoreFileVerdict.opened:
+            opened = true;
+          case StoreFileVerdict.unknown:
+            opened = await walletMayExist() ? false : null;
         }
       }
     }
-    // The open wallet is the one whose phrase reads; with none, no wallet is open.
+    // The open wallet is the one whose phrase reads from a store proved open; with none, no wallet is open.
+    final has = proven && phraseReads;
     SecureSession.walletFp = null;
     if (has) {
       try {
+        SecureSession.walletFp = HiddenAssets.fingerprintOf(phrase!);
         await (await Prefs.getInstance()).setBool(kWalletPresentKey, true);
-        final phrase = await _storage.read(key: _kMnemonic);
-        if (phrase != null) SecureSession.walletFp = HiddenAssets.fingerprintOf(phrase);
       } catch (_) {}
     }
-    // A refused read leaves open whether the store opened: a store that did not open falls back to the
-    // plugin's plain mode, whose old values can throw, or read. Only proof from the encrypted store itself
-    // shows the phrase alone is lost to this session, and only then can a restore be written.
-    phraseUnreadable = refused && !has && encryptedOpened;
-    SecureSession.openedProven = encryptedOpened;
+    phraseUnreadable = proven && phraseRefused;
+    SecureSession.openedProven = proven;
     SecureSession.state = refused
         ? SecureState.refused
         : opened == false
             ? SecureState.unavailable
             : SecureState.healthy;
-    storageUnavailable = !has && SecureSession.state != SecureState.healthy;
+    storageUnavailable = !has && (phraseUnreadable || !proven && SecureSession.state != SecureState.healthy);
     try {
       if (!storageUnavailable) {
         await FailureLedger.cleared('store');
@@ -247,7 +264,7 @@ class WalletRepository extends ChangeNotifier {
   /// by the person, and only into the wallet it belongs to; the plugin's file is moved aside (renamed,
   /// never deleted); everything the secure layer keeps outside the store is cleared; and the app closes,
   /// so the plugin cannot write its old map back. The next start finds an empty store, as on a fresh
-  /// phone. Without the phrase, nothing on this phone can open the old wallet again.
+  /// phone. Without the phrase, Ambra cannot open the old wallet again.
   Future<void> setUpAgain() async {
     await setAsideAllCopies();
     final path = await StoreFile.path();

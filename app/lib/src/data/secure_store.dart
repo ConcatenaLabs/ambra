@@ -235,6 +235,49 @@ class StoreFile {
     }
   }
 
+  /// The keys the plugin's plain store holds an entry under: the names `<prefix>_<key>` in its file,
+  /// whatever else the file holds. Empty where the platform keeps no plain store ([path] is null: only
+  /// the Android plugin falls back to one). Null where the file cannot be read (missing, unreadable,
+  /// not a whole preferences file): then no value proves the encrypted store open.
+  /// Read after the plugin's first call of the session and before any write. Android writes the file
+  /// by moving the old one to `.bak` first, so both are read and their plain names joined: an older
+  /// copy holds more plain entries, never fewer, as until the app writes the plugin only removes them
+  /// (its move into the encrypted store). While plain entries are on disk, the file is read again
+  /// after [settle], so a move still reaching the disk is seen.
+  static Future<Set<String>?> plainNames() async {
+    try {
+      final p = await path();
+      if (p == null) return const {};
+      Set<String>? names() {
+        Set<String>? all;
+        for (final f in [File(p), File('$p.bak')]) {
+          if (!f.existsSync()) continue;
+          final n = _plainIn(f.readAsStringSync());
+          if (n != null) all = {...?all, ...n};
+        }
+        return all;
+      }
+
+      final first = names();
+      if (first == null || first.isEmpty) return first;
+      await Future<void>.delayed(settle);
+      return names();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Set<String>? _plainIn(String xml) {
+    final t = xml.trim();
+    if (!(t.contains('<map>') && t.contains('</map>')) && !t.contains('<map />') && !t.contains('<map/>')) {
+      return null;
+    }
+    return {
+      for (final m in _entry.allMatches(t))
+        if (_unescape(m.group(2)!).startsWith('${keyPrefix}_')) _unescape(m.group(2)!).substring(keyPrefix.length + 1),
+    };
+  }
+
   static bool _sameSet(Set<String> a, Set<String> b) => a.length == b.length && a.containsAll(b);
 }
 
@@ -324,10 +367,11 @@ const kOneModeCheckValue = 'one-mode-1';
 /// What this session's secure store is, decided once at start (`WalletRepository.load`), before
 /// anything else reads it.
 enum SecureState {
-  /// The phrase reads, or nothing says a wallet is here and no read was refused.
+  /// No read was refused, and a value proved the store open, or nothing at all is kept.
   healthy,
 
-  /// Something says a wallet is here, and the phrase does not read: the store did not open.
+  /// No read was refused and nothing proved the store open, while something says a store or a
+  /// wallet is here: the store may not have opened.
   unavailable,
 
   /// A read of the secure store threw.
@@ -364,10 +408,10 @@ class SecureSession {
   static bool get canWrite =>
       state != SecureState.unavailable && (state != SecureState.refused || openedProven) && !backgroundReadOnly;
 
-  /// Whether this session has positive evidence from the encrypted store itself that it opened: the
-  /// upgrade's check value, which only it holds, read back, or the plugin's file shows its entries were
-  /// returned ([WalletRepository.load]). A value that reads is no such evidence. A refused session
-  /// without it may be the plugin's plain fallback, so nothing is written there.
+  /// Whether a value read back at start proved the encrypted store open: a value whose key has no
+  /// entry in the plugin's plain store, which therefore could not have come from it
+  /// ([WalletRepository.load]). A value whose key has a plain entry is no such proof. A session without
+  /// it may be the plugin's plain fallback, so nothing is written there, unless nothing at all is kept.
   static bool openedProven = true;
 
   /// Whether a resume may run: the person's own ([byPerson]) wherever the store can be written; an

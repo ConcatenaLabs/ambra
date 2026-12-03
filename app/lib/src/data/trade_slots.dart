@@ -629,13 +629,18 @@ Future<void> _wrote(String what) async {
 /// with its credentials, since the person may have reset it; the More screen says so. Placed orders get
 /// their file copy, and every store without one gets its marker.
 ///
-/// It runs only when this session's secure store is healthy ([SecureSession]). Every step can run
-/// again, so a kill mid-way only repeats it; its last write is a check value in the secure store, and
-/// the done flag is set at a later start once that reads back. It never marks itself done in a session
-/// whose secure store read entirely empty. It throws when a read is refused; `main` catches that.
+/// It runs only where this session may write the secure store ([SecureSession.canWrite]): a value
+/// proved the encrypted store open, or nothing is kept at all; and, in a session where a read was
+/// refused, only with a wallet open: where the phrase is refused, every record stays where it is until
+/// the restore. Every step can run again, so a kill
+/// mid-way only repeats it; its last write is a check value in the secure store, and the done flag is
+/// set at a later start once that reads back. It never marks itself done in a session whose secure
+/// store read entirely empty. It throws when a read it needs is refused; `main` catches that. A value
+/// it does not sort that cannot be read (the app lock's setting, another wallet's site pairings) does
+/// not stop it in a store proved open: then the site pairings it marks are the open wallet's.
 Future<void> oneModeUpgrade() async {
   final prefs = await Prefs.getInstance();
-  if (SecureSession.state != SecureState.healthy) {
+  if (!SecureSession.canWrite || SecureSession.state == SecureState.refused && SecureSession.walletFp == null) {
     storeLog('one-mode upgrade: the secure store is not readable this session - nothing sorted or written');
     return;
   }
@@ -653,8 +658,14 @@ Future<void> oneModeUpgrade() async {
     await reconcileTradeLists();
     return;
   }
-  final all = await kSecureStorage.readAll();
-  if (all.isEmpty) {
+  Map<String, String>? all;
+  try {
+    all = await kSecureStorage.readAll();
+  } catch (_) {
+    // A value it cannot read, in a store this session may write: a value proved it open, as a store
+    // that keeps nothing refuses nothing.
+  }
+  if (all != null && all.isEmpty) {
     // Nothing to sort, or a store that did not open: never marked done here. A phone that kept
     // nothing at all, outside the secure store either (no preference, no wallet scan store), is a first
     // install.
@@ -687,11 +698,15 @@ Future<void> oneModeUpgrade() async {
       await _wrote('delete $k');
     }
     if (nodeHeld.isNotEmpty) storeLog('one-mode upgrade: a node choice from the earlier version was dropped');
-    final markerKeys = [
-      ...kMarkedStoreKeys,
-      for (final k in all.keys)
-        if (k.startsWith(kSitesKeys.start)) kSitesKeys.of(k.substring(kSitesKeys.start.length)),
-    ];
+    // The site pairings, by the keys the store lists; where it cannot list them, the open wallet's.
+    final fp = SecureSession.walletFp;
+    final siteKeys = all == null
+        ? [kSitesKeys.of('default'), if (fp != null) kSitesKeys.of(fp)]
+        : [
+            for (final k in all.keys)
+              if (k.startsWith(kSitesKeys.start)) kSitesKeys.of(k.substring(kSitesKeys.start.length)),
+          ];
+    final markerKeys = [...kMarkedStoreKeys, ...siteKeys];
     for (final k in markerKeys) {
       final v = await kSecureStorage.read(key: k);
       await SecureMarkers.set(k.name, v != null && v.isNotEmpty && _decodeHolds(v));

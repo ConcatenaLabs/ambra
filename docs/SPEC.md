@@ -35,38 +35,40 @@ database live in the app's data directory.
 **When the secure store does not open.** If its key cannot be used, the plugin falls back to its
 plain store for the rest of the session: every encrypted entry reads as missing, and anything written
 lands in the plain store, which the plugin later moves over the newer encrypted value. So the app
-decides once, at start and before any write, whether the store opened (`WalletRepository.load`):
+decides once, at start and before any write, whether the encrypted store is open
+(`WalletRepository.load`). A value read back proves it open exactly when the plugin's plain store
+holds no entry under that value's key: the plugin answers a read from its encrypted store or, where
+that did not open, from its plain store, and there only under a key with a plain entry. The plain
+entries' names are in the plugin's own file. A value whose key has a plain entry proves nothing.
+The plugin never goes back from its plain store within a session, so once a read proves the store
+open, every read before it, the phrase first, was answered by the encrypted store too. Where the
+file cannot be read, no value proves anything; both stores live in that file, so a value that reads
+means it is there.
 
-1. the phrase, or the check value the one-mode upgrade writes last, reads back: it opened;
-2. a check value confirmed at an earlier start that does not read now: it did not open;
-3. otherwise the plugin's own file decides: encrypted entries on disk that the plugin did not
-   return mean it did not open; a file that is missing or not understood gives no verdict;
-4. with no verdict, a wallet that may be here (a marker kept outside the secure store, or, on an
-   install from before the marker, the balances cache or a wallet scan store never synced) and does
-   not read means it did not open.
-
-In a session where it did not open, nothing at all is written to the secure store, no resume runs,
-and the app shows "Ambra can't open its secure storage" and asks to close Ambra and open it again;
-it never offers to create a wallet. A refused read alone does not show that the store opened, and nor
-does a value that reads: a store that did not open falls back to the plugin's plain mode, whose old
-values can fail to read or read with their own key. Only the encrypted store itself proves it opened:
-the upgrade's check value, which only it holds, reads back, or the plugin's file shows its encrypted
-entries were returned. Where it opened and only the phrase cannot be read, the screen says
-that and offers a restore from the recovery phrase, warning that it replaces the wallet on this phone:
-the phrase the person enters is written over the one that could not be read, and every trade record
-stays where it is. Without that proof nothing is written, and the screen leads, as for a store that
-did not open, to setting up again. Where the store opened and holds no phrase, there is no wallet, and
-the welcome screen offers Create.
+- Proven open: a phrase that reads is the wallet. A refused phrase is offered a restore, warning that
+  it replaces the wallet on this phone: the phrase the person enters is written over the one that
+  could not be read, and every trade record stays where it is. No phrase means no wallet, and the
+  welcome screen offers Create.
+- Not proven, and nothing reads, no read is refused, and nothing says the store did not open (a
+  check value confirmed at an earlier start that does not read now; encrypted entries in the
+  plugin's file that the plugin did not return; a wallet that may be here, by a marker kept outside
+  the secure store or, on an install from before the marker, the balances cache or a wallet scan
+  store never synced): nothing is kept that a write could replace, and the welcome screen offers
+  Create.
+- Otherwise not proven: nothing read counts as kept, nothing at all is written to the secure store,
+  no resume runs, and the app shows "Ambra can't use its secure storage" and asks to close Ambra and
+  open it again; it never offers to create a wallet.
 
 A store whose key is gone (a lost keystore key, an install carried to another phone) never opens
-again. The storage screen first asks the person to restart the phone; once the store has still failed
+again. The storage screen first asks the person to restart the phone; once that has still failed
 in two different boots of this install (by Android's boot count, which closing the app cannot raise; a
 failure history restored from another install never counts, and a phone that gives no boot count is
-never offered it), and nothing in the store reads, it offers "Set up again from your recovery phrase".
-One limit: a phone whose encrypted store never wrote its check value (the upgrade did not finish) has
-no proof that the store opened, so where its phrase cannot be read it is offered "Set up again", as a
-store that did not open is, and its records are set aside with the store, never deleted.
-That sets aside every trade record's file
+never offered it), it offers "Set up again from your recovery phrase". Two limits: a store whose
+phrase is refused while nothing else in it reads has nothing to prove it open, and nor does one whose
+only other values are the per-wallet site pairings, which the plugin will not list while a value is
+refused; each is offered "Set up again", as a store that did not open is, and its records are set
+aside with the store, never deleted.
+Setting up again sets aside every trade record's file
 copy, moves the plugin's file aside (renamed, not deleted), clears everything the secure layer keeps
 outside the store, and closes the app. The next start finds a new, empty store, as on a fresh phone,
 and the person restores their wallet from its phrase. Nothing set aside comes back by itself: each kept
@@ -99,7 +101,7 @@ wrote it down. A
 record nothing in which tells whose it is (a sub-asset sale saved before its claim key was recorded)
 is listed as such and resumed with no wallet. A cross-chain
 swap in progress and a move into Lightning in progress have no copy and do not come back. Without the
-recovery phrase, nothing on the phone can open the old wallet again.
+recovery phrase, Ambra cannot open the old wallet again.
 
 A value the plugin cannot read is never written over or deleted in that session, and its trade list is
 not driven, by the person or by anything automatic; the person is told to close and reopen Ambra.
@@ -138,6 +140,11 @@ the other copy. At the first start of an app with one mode, `oneModeUpgrade`
 - placed orders and a cross-chain swap, which only show until the person acts, stay, marked as come
   back with the update;
 - a node choice is dropped with its credentials.
+
+It runs only where the session may write the secure store (above) and, where a read was refused, only
+with a wallet open, so a store whose phrase is refused keeps every record where it is until the
+restore. A value it does not sort that cannot be read (the app lock's setting, another wallet's site
+pairings) does not stop it.
 
 At every later start the two copies of each trade list are compared record by record: the newer
 version of a record both hold is live, and a record only the file copy holds is set aside. Nothing set

@@ -5,33 +5,33 @@ import '../theme/theme.dart';
 import '../widgets/widgets.dart';
 import 'recover_screen.dart';
 
-/// Shown instead of the welcome screen when this phone holds a wallet (its marker says so) but the
-/// secure store cannot read the phrase in this session (the plugin's fallback lasts the engine's life,
-/// so only closing the app helps). Only where the encrypted store is proven open (its check value reads
-/// back) and the phrase alone cannot be read does it offer a restore, which warns it replaces the
-/// wallet, and then Set up again is never offered. A refused read without that proof offers no restore:
-/// the way out is closing the app, then Set up again. Never a way to create one: a wallet created now
-/// would replace the one this phone holds at its next healthy start.
+/// Shown instead of the welcome screen when this phone may hold a wallet that this session cannot use:
+/// nothing read proves the encrypted store open (a value read back under a key with no entry in the
+/// plugin's plain store), or it did and the phrase in it is refused. The plugin's fallback lasts the
+/// engine's life, so closing the app can help. Only where the store is proven open and the phrase alone
+/// is refused does it offer a restore, which warns it replaces the wallet, and then Set up again is
+/// never offered. Without that proof it offers no restore: the way out is closing the app, then Set up
+/// again. Never a way to create one: a wallet created now could replace the one this phone holds.
+/// Every sentence here is true in every start state that shows it.
 class StorageUnavailableScreen extends StatefulWidget {
   const StorageUnavailableScreen({super.key});
 
-  static const title = "Ambra can't open its secure storage";
+  static const title = "Ambra can't use its secure storage";
   static const body =
-      'Your wallet may still be on this phone, but Ambra cannot read it in this session, so it shows '
-      'nothing and changes nothing. Close Ambra and open it again.';
+      'Your wallet may still be on this phone, but in this session Ambra cannot confirm that its secure '
+      'storage opened, so it shows nothing and changes nothing. Close Ambra and open it again.';
   static const setUpAgainLabel = 'Set up again from your recovery phrase';
   static const setUpAgainTitle = 'Set up again from your recovery phrase?';
   static const setUpAgainBody =
-      'Ambra cannot open its secure storage on this phone, even after the phone restarted. Setting up again '
-      'moves that storage aside, where it is kept but no longer used, and closes Ambra. Open Ambra again and '
-      'restore your wallet from its recovery phrase. The trades listed afterwards are copies Ambra kept: '
-      'each can be resumed if it belongs to the wallet you restore. A cross-chain swap in progress and a move '
-      'into Lightning in progress have no copy and do not come back. Nothing is lost by this step that was '
-      'not already unreadable. Without the recovery phrase, nothing on this phone can open the old wallet '
-      'again.';
+      'Ambra cannot use its secure storage on this phone, even after the phone restarted. Setting up again '
+      'moves that storage aside, where it is kept but no longer used, and closes Ambra. Nothing in it is '
+      'deleted. Open Ambra again and restore your wallet from its recovery phrase. The trades listed '
+      'afterwards are copies Ambra kept: each can be resumed if it belongs to the wallet you restore. A '
+      'cross-chain swap in progress and a move into Lightning in progress have no copy and do not come back. '
+      'Without the recovery phrase, Ambra cannot open the old wallet again.';
   static const restartFirst = 'If this keeps happening, restart the phone, then open Ambra again.';
   static const stillAfterRestart =
-      'It still cannot be opened after the phone restarted. You can set Ambra up again from your recovery phrase.';
+      'Nothing has changed after the phone restarted. You can set Ambra up again from your recovery phrase.';
   // Where the store opened and only the phrase cannot be read.
   static const phraseTitle = "Ambra can't read your recovery phrase";
   static const phraseBody =

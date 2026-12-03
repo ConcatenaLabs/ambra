@@ -11,7 +11,9 @@
 // encrypted mode here unless [encryptedKey] says otherwise (Ambra now keeps every store in it).
 
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:ambra/src/data/secure_store.dart' show StoreFile;
 import 'package:ambra/src/data/trade_slots.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -107,8 +109,19 @@ class AndroidFssSim {
     return b.toString();
   }
 
-  void install() =>
-      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(kFssChannel, handle);
+  /// Answers the plugin's channel, and points [StoreFile.path] at the plugin's file as it is at each
+  /// read ([toXml]): on Android both of the plugin's stores live in that file. A test may point it
+  /// elsewhere afterwards.
+  void install() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(kFssChannel, handle);
+    final dir = Directory.systemTemp.createTempSync('fss-sim-');
+    final before = StoreFile.path;
+    addTearDown(() {
+      StoreFile.path = before;
+      if (dir.existsSync()) dir.deleteSync(recursive: true);
+    });
+    StoreFile.path = () async => (File('${dir.path}/${StoreFile.fileName}.xml')..writeAsStringSync(toXml())).path;
+  }
 }
 
 /// The trade mirror files, in memory.
