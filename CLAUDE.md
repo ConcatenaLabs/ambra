@@ -128,6 +128,15 @@ writes or deletes a value whose read was refused in the session (`SecureSession.
 takes `byPerson` and `onlyId`: an automatic one stays off in a degraded session, the person's own runs
 wherever the store can be written and drives only the record opened.
 
+Everything Ambra keeps in its secure store, and every store of records, is declared once in
+`app/lib/src/data/stored_registry.dart`: what it is, its states, how its owner is proved, whether it has
+a file copy, whether coins depend on it. The start's check of whether the store opened, the stamping of
+owners, the found-again lists and the lists set aside at "Set up again" all read it, and
+`app/test/stored_registry_guard_test.dart` reads the source and fails on a secure-store write or a
+record store the registry does not name. A new kind of record starts with its entry there, and its rows
+in `app/test/owners_by_state_test.dart`. The record stores themselves refuse to change or remove another
+wallet's record.
+
 Every preference the secure layer keeps outside the store starts with a prefix in
 `kSecureLayerPrefixes`, and `clearSecureLayerPrefs` clears them all when the wallet is set up again;
 `app/test/secure_layer_prefs_guard_test.dart` reads every preference write of the layer's modules from

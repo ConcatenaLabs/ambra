@@ -459,6 +459,44 @@ void main() {
       }
     });
 
+    // Only the phrase refused, and the only other value that reads is a channel move or the
+    // cross-chain swap: no check value, no app lock, no list with a file copy. The store opened.
+    for (final only in [kChannelMovesKey, kCrossChainKey]) {
+      test('only the phrase refused, and $only reads beside it: never Set up again, across a boot', () async {
+        await setUpPhone(H.h0);
+        SharedPreferences.setMockInitialValues({kWalletPresentKey: true});
+        sim.enc['ambra.mnemonic'] = kTestPhrase;
+        sim.enc[only] = only == kChannelMovesKey
+            ? jsonEncode([{'id': 'move:x', 'chain': 'btc', 'ticker': 'BTC', 'amountAtoms': '1', 'nodeKey': 'btc:x', 'startedMs': 1}])
+            : jsonEncode({'step': 'btcLocked', 'hashHex': 'aa' * 32, 'btcRefundPub': '02aa'});
+        sim.refuse.add('ambra.mnemonic');
+        for (var n = 1; n <= 3; n++) {
+          if (n == 3) boot = 'i1:b2'; // the phone restarted
+          expect(await start(), Shows.sc, reason: 'start $n');
+          expect(WalletRepository.instance.phraseUnreadable, isTrue, reason: 'start $n');
+          expect(WalletRepository.instance.canSetUpAgain, isFalse, reason: 'start $n');
+        }
+        expect(sim.enc[only], isNotNull, reason: 'still there, still readable');
+      });
+    }
+
+    test('a start with no wallet has no wallet open', () async {
+      for (final h in [H.h0, H.h4a]) {
+        await setUpPhone(h);
+        SharedPreferences.setMockInitialValues(seed(h));
+        SecureSession.walletFp = kTestWalletFp; // as the test harness opens one before every test
+        expect(await start(), Shows.w, reason: '$h');
+        expect(SecureSession.walletFp, isNull, reason: '$h: nothing reads, so no wallet is open');
+      }
+      await setUpPhone(H.h3);
+      SharedPreferences.setMockInitialValues(seed(H.h3));
+      await start();
+      await WalletRepository.instance.removeWallet();
+      expect(SecureSession.walletFp, isNull, reason: 'a removed wallet');
+      expect(await start(), Shows.w);
+      expect(SecureSession.walletFp, isNull);
+    });
+
     Future<void> faultAcrossARestart() async {
       for (var n = 1; n <= 3; n++) {
         if (n == 3) boot = 'i1:b2'; // the phone restarted
@@ -784,6 +822,7 @@ void main() {
 
     test('every write raises the revision', () async {
       await setUpPhone(H.h3);
+      await start(); // the earlier version's records are given their owner first, as on a phone
       final store = TradeListStore(listKey: 'ambra.subswaps', legacyKey: 'ambra.subswap.active');
       await store.upsert({...liveRec});
       await store.upsert({...liveRec, 'detail': 'later'});

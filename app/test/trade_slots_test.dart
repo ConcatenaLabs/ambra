@@ -210,7 +210,12 @@ void main() {
       expect(r.assetAtoms, BigInt.from(1000));
       expect(r.fundingTxid, 'e' * 64);
       expect(fake.data.containsKey('ambra.subasset.buy.active'), isFalse, reason: 'adopted -> legacy slot emptied');
-      // ROUND-TRIP: the adopted record persists + reloads identically through the list store.
+      // The adoption invents no owner: until a start proves whose it is, it is not changed.
+      final stored = (jsonDecode(fake.data['ambra.subasset.buys']!) as List).single as Map;
+      expect(stored['wfp'], isNull);
+      await expectLater(SubBuyStore.save(r), throwsA(isA<StateError>()));
+      // Once a start has proved it this wallet's (stampOwners), it round-trips through the list store.
+      fake.data['ambra.subasset.buys'] = jsonEncode([{...stored, 'wfp': SecureSession.walletFp}]);
       await SubBuyStore.save(r);
       final back = await SubBuyStore.load(id: r.id);
       expect(back, isNotNull);

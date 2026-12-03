@@ -39,8 +39,9 @@ class StorageUnavailableScreen extends StatefulWidget {
       'session, so Ambra shows nothing and changes nothing. Close Ambra and open it again.';
   static const phraseNext =
       'If opening Ambra again does not help, restore your wallet from its recovery phrase. Every trade '
-      'saved on this phone is kept: those of the wallet you restore carry on, and another wallet\'s are '
-      'listed on the Swap tab, to resume once that wallet is restored.';
+      'saved on this phone is kept. Those Ambra can tell belong to the wallet you restore carry on; the '
+      'rest are listed on the Swap tab, to resume once their own wallet is restored, or to keep if Ambra '
+      'cannot tell whose they are.';
   static const restoreTitle = 'Restore from a recovery phrase?';
   static const restoreBody =
       'Restoring replaces the wallet on this phone. Do it only with this wallet\'s own recovery phrase, or '

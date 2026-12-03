@@ -145,6 +145,9 @@ void main() {
       for (final f in Directory('lib').listSync(recursive: true).whereType<File>().where((f) => f.path.endsWith('.dart'))) {
         final p = f.path.replaceAll('\\', '/');
         if (p.endsWith('data/trade_slots.dart') || p.endsWith('screens/found_again_card.dart')) continue;
+        // The registry names the found-again keys for the start's check of whether the store opened,
+        // which reads whether they hold anything and resumes nothing.
+        if (p.endsWith('data/stored_registry.dart')) continue;
         final src = f.readAsStringSync();
         if (src.contains('FoundAgainStore') || src.contains('foundAgainKey') || src.contains('.foundAgain')) named.add(p);
       }

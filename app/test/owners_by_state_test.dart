@@ -12,6 +12,7 @@ import 'package:ambra/src/data/placed_orders.dart';
 import 'package:ambra/src/data/secure_store.dart';
 import 'package:ambra/src/data/seqln_keys.dart';
 import 'package:ambra/src/data/subasset_sell_service.dart';
+import 'package:ambra/src/data/stored_registry.dart' show kSecureRecords;
 import 'package:ambra/src/data/trade_slots.dart';
 import 'package:ambra/src/rust/api.dart' as core;
 import 'package:ambra/src/rust/frb_generated.dart';
@@ -40,13 +41,14 @@ late MemMirror mirror;
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final rows = <Row>[];
-  late String btcClaim, legScript, legKey;
+  late String btcClaim, legScript, legKey, btcRefundKey;
 
   setUpAll(() async {
     await RustLib.init(externalLibrary: ExternalLibrary.open(_hostLib));
     final seq = (await core.xchainSeqClaimPubkey(mnemonic: kTestPhrase)).toLowerCase();
     btcClaim = (await core.xchainBtcClaimPubkey(mnemonic: kTestPhrase)).toLowerCase();
     final btcRefund = (await core.xchainBtcRefundPubkey(mnemonic: kTestPhrase)).toLowerCase();
+    btcRefundKey = btcRefund;
     final makerSeq = (await core.xchainSeqClaimPubkey(mnemonic: _maker)).toLowerCase();
     final makerBtc = (await core.xchainBtcClaimPubkey(mnemonic: _maker)).toLowerCase();
     final btcNode = ownNodeKeyForBtc(kTestPhrase);
@@ -107,15 +109,25 @@ void main() {
     for (final s in ['btcLocked', 'btcConfirmed', 'seqFunding', 'seqFunded', 'secretRevealed', 'btcClaimed', 'refunded', 'failed']) {
       row('ambra.xrswaps', s, {'step': s, 'takerBtcClaimPub': btcClaim, 'takerSeqRefundPub': seq}, proved: true);
     }
-    // Bridges (`lsp_bridge_service.dart`): nothing is paid before the node is recorded, just before the
-    // payment; the claim leg's redeem holds the claim key.
+    // Bridges (`lsp_bridge_service.dart`): the node is recorded just before the hold is paid, which
+    // can happen while the state is still `confirming`; the claim leg's redeem holds the claim key.
+    // `unknown` can follow any state, with or without them.
     const bridges = 'ambra.bridges';
-    for (final s in ['starting', 'confirming']) {
-      row(bridges, s, {'state': s, 'asset': _asset}, proved: false);
+    for (final s in ['starting', 'confirming', 'unknown']) {
+      row(bridges, '$s, no node yet', {'state': s, 'asset': _asset}, proved: false);
     }
-    row(bridges, 'held', {'state': 'held', 'btc_node_key': btcNode}, proved: true);
-    for (final s in ['claiming', 'settled', 'failed']) {
-      row(bridges, s, {'state': s, 'btc_node_key': btcNode, 'leg_redeem': buyLeg}, proved: true);
+    for (final s in ['confirming', 'held', 'unknown']) {
+      row(bridges, '$s, node recorded (hold may be paid)', {'state': s, 'btc_node_key': btcNode}, proved: true);
+    }
+    for (final s in ['claiming', 'settled', 'failed', 'unknown']) {
+      row(bridges, '$s, claim leg', {'state': s, 'btc_node_key': btcNode, 'leg_redeem': buyLeg}, proved: true);
+    }
+    // Lightning trades lock nothing on the phone: never stamped without an owner; Remove only.
+    row('ambra.ln.takes', 'any', {'state': 'failed', 'asset': _asset}, proved: false);
+    // The cross-chain swap (`xchain_swap_service.dart`): one record, its Bitcoin refund key written
+    // before its first save, in every step.
+    for (final s in ['secretReady', 'btcFunding', 'btcLocked', 'seqLocked', 'seqVerified', 'seqClaimed', 'btcClaimed', 'refunded', 'failed']) {
+      row(kCrossChainKey, s, {'step': s, 'hashHex': _hash, 'btcRefundPub': btcRefundKey}, proved: true);
     }
     // Placed orders: the core's recipe names the maker's own address (`api/mod.rs` prepare_offer).
     for (final s in ['unfunded', 'funded', 'posted']) {
@@ -144,16 +156,20 @@ void main() {
 
   test('every record type in every state: stamped and resumable where a key proves it, set aside where not', () async {
     expect(rows, hasLength(greaterThan(40)));
+    // Every record store the registry names in the secure store has its rows here.
+    expect({for (final r in rows) r.list}, {for (final e in kSecureRecords) e.key});
     for (final r in rows) {
       sim.enc.clear();
       mirror.files.clear();
       sim.enc['ambra.mnemonic'] = kTestPhrase;
-      final raw = jsonEncode([r.record]);
+      final one = r.list == kCrossChainKey; // one record, not a list
+      final raw = jsonEncode(one ? r.record : [r.record]);
       sim.enc[r.list] = raw;
-      if (r.list != kChannelMovesKey) mirror.files[r.list] = raw;
+      if (kCopiedLists.contains(r.list)) mirror.files[r.list] = raw;
       await stampOwners(phrase: kTestPhrase);
       final what = '${r.list} ${r.state}';
-      final live = [for (final e in jsonDecode(sim.enc[r.list] ?? '[]') as List) e as Map];
+      final stored = jsonDecode(sim.enc[r.list] ?? (one ? 'null' : '[]'));
+      final live = one ? [if (stored is Map) stored] : [for (final e in stored as List) e as Map];
       final aside = [for (final e in jsonDecode(sim.enc[foundAgainKey(r.list)] ?? '[]') as List) e as Map];
       if (r.proved) {
         expect(live.map((e) => e['id']), [r.record['id']], reason: '$what: stays live');
@@ -163,7 +179,9 @@ void main() {
       } else {
         expect(live, isEmpty, reason: '$what: not given an owner it cannot prove');
         expect(aside.map((e) => e['id']), [r.record['id']], reason: '$what: set aside');
-        expect(ownerUnknown(r.list, aside.single.cast<String, dynamic>()), isTrue, reason: what);
+        if (r.list != 'ambra.ln.takes') {
+          expect(ownerUnknown(r.list, aside.single.cast<String, dynamic>()), isTrue, reason: what);
+        }
       }
     }
   });

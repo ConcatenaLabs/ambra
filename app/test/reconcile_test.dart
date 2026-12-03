@@ -42,6 +42,7 @@ Map<String, dynamic> sub(String id, String state, {String p = ''}) => SubswapRec
 /// proved the test wallet's (set once the core is loaded).
 var ownRedeem = '';
 var ownMakerAddress = '';
+var ownRefund = '';
 final _hostLib = Platform.environment['AMBRA_CORE_LIB'] ?? '../ambra_core/target/debug/libambra_core.so';
 
 late AndroidFssSim sim;
@@ -65,6 +66,7 @@ void main() {
     await RustLib.init(externalLibrary: ExternalLibrary.open(_hostLib));
     ownRedeem = 'a914${(await core.xchainSeqClaimPubkey(mnemonic: kTestPhrase)).toLowerCase()}87';
     ownMakerAddress = (await core.covenantMakerAddress(mnemonic: kTestPhrase, index: 1)).address;
+    ownRefund = (await core.xchainBtcRefundPubkey(mnemonic: kTestPhrase)).toLowerCase();
   });
   setUp(() {
     sim = AndroidFssSim()..install();
@@ -141,7 +143,9 @@ void main() {
   });
 
   test('the cross-chain swap and placed orders stay, and say they came back', () async {
-    sim.enc[kCrossChainKey] = jsonEncode({'step': 'btcLocked', 'seqAsset': 'aa', 'seqAmount': '1', 'btcAmount': '1', 'feeBtc': '1'});
+    // As an earlier version wrote it: its Bitcoin refund key is the wallet's, from the first write.
+    sim.enc[kCrossChainKey] = jsonEncode({'step': 'btcLocked', 'seqAsset': 'aa', 'seqAmount': '1', 'btcAmount': '1', 'feeBtc': '1',
+        'btcRefundPub': ownRefund});
     sim.enc['ambra.dex.placed'] = jsonEncode([
       {'covTxid': 'c0', 'covVout': 0, 'pay': 'a', 'receive': 'b', 'sellAtoms': '1', 'recvAtoms': '2', 'makerIndex': 1,
        'covenantSpkHex': '5120ab', 'preparedJson': jsonEncode({'maker_recv_address': ownMakerAddress}),

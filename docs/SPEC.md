@@ -71,7 +71,11 @@ proved; every other one is set aside the same way, so a wallet removed from the 
 trades to the next. A live record another wallet's owner is written in is set aside too, at every start
 and when a wallet is restored, and listed as that wallet's, to resume once it is restored. No resume,
 automatic or the person's, drives a record another wallet wrote, and no action on a stored record
-(a drive, a claim, a refund, an abandon, a removal) acts on one. A
+(a drive, a claim, a refund, an abandon, a removal, a sweep) acts on one. The cross-chain swap is the
+open wallet's when its Bitcoin refund key is; another wallet's is moved out of its slot, so it neither
+blocks a new swap nor can be cleared from this wallet. A peg-in waiting for its SBTC is resumed only by
+the wallet whose receive address it pays, and a tree payment waiting for a round only by the wallet that
+wrote it down. A
 record nothing in which tells whose it is (a sub-asset sale saved before its claim key was recorded)
 is listed as such and resumed with no wallet. A cross-chain
 swap in progress and a move into Lightning in progress have no copy and do not come back. Without the

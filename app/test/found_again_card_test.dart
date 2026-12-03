@@ -85,6 +85,15 @@ void main() {
     SecureSession.reset();
   });
 
+  test('the words promise only what each row offers', () {
+    // Resume is offered only on rows of the open wallet; Remove on every other row.
+    expect(FoundAgainWords.intro, contains('Where Resume is offered'));
+    expect(FoundAgainWords.intro, contains('Dismiss or Remove'));
+    // A trade whose wallet cannot be told does not carry on after a restore.
+    expect(StorageUnavailableScreen.phraseNext, contains('Those Ambra can tell belong to the wallet you restore carry on'));
+    expect(StorageUnavailableScreen.phraseNext, contains('cannot tell whose they are'));
+  });
+
   testWidgets('only the phrase cannot be read: its own words, a restore, and never Set up again', (t) async {
     SecureSession.state = SecureState.refused;
     WalletRepository.instance.phraseUnreadable = true;

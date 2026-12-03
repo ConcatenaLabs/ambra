@@ -19,8 +19,9 @@ class FoundAgainWords {
       'Ambra kept these aside: an earlier version of Ambra saved them, they were copies Ambra could not '
       'match to the trades it lists, they were kept when Ambra was set up again, or they belong to another '
       'wallet that was on this phone. Ambra can\'t tell '
-      'whether they finished, so it leaves each one alone until you choose: Resume picks it up where it '
-      'was, if you believe it may still be in progress; Dismiss forgets it.';
+      'whether they finished, so it leaves each one alone until you choose. Where Resume is offered, it '
+      'picks the trade up where it was, if you believe it may still be in progress; Dismiss or Remove '
+      'forgets it.';
   static const unreadableTitle = 'Trades Ambra cannot read right now';
   static const restartFirst =
       'Restart the phone, then open Ambra again. If these still cannot be read after that, you can use '
@@ -54,6 +55,7 @@ class FoundAgainWords {
         'ambra.ln.takes' => 'A Lightning trade',
         'ambra.ln.channelMoves' => 'A move of coins into a Lightning channel',
         'ambra.dex.placed' => 'A resting order',
+        'ambra.xchain.active' => 'A cross-chain swap',
         _ => 'A trade',
       };
   static String _day(DateTime d) {
@@ -64,8 +66,8 @@ class FoundAgainWords {
 }
 
 /// The resume of each list, run on the tap for the one record just put back (and only that one). A
-/// resting order is only put back (it shows under My orders); a Lightning trade has none (it locks
-/// nothing on the phone): its row offers Remove instead.
+/// resting order is only put back (it shows under My orders), as is a cross-chain swap (the Swap tab
+/// shows it); a Lightning trade has none (it locks nothing on the phone): its row offers Remove instead.
 Future<void> Function(String id)? resumeFor(String listKey) => switch (listKey) {
       'ambra.subswaps' => (id) => SubswapService.resume(byPerson: true, onlyId: id),
       'ambra.subasset.buys' => (id) => SubassetBuyService.resume(byPerson: true, onlyId: id),
@@ -74,6 +76,7 @@ Future<void> Function(String id)? resumeFor(String listKey) => switch (listKey) 
       'ambra.bridges' => (id) async => LspBridgeService.resume(byPerson: true, onlyId: id),
       'ambra.ln.channelMoves' => (id) => ChannelMoveService.resume(byPerson: true, onlyId: id),
       'ambra.dex.placed' => (id) async {},
+      'ambra.xchain.active' => (id) async {},
       _ => null,
     };
 

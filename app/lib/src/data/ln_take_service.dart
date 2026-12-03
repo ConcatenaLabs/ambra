@@ -371,7 +371,7 @@ class LnTakeService {
       storeLog('ln_take: resume skipped - secure store not readable this session');
       return const [];
     }
-    final recs = await LnTakeStore.loadAll();
+    final recs = await onlyThisWallets('ambra.ln.takes', await LnTakeStore.loadAll(), (r) => r.id);
     final out = <LnStaleVerdict>[];
     for (final rec in recs) {
       final v = await _resolveOne(rec, nowMs: nowMs);

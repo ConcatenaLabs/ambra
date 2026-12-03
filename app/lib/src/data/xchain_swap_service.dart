@@ -11,6 +11,7 @@ import 'wallet_repository.dart';
 import 'xchain_client.dart';
 import 'secure_store.dart';
 import 'store_log.dart';
+import 'trade_slots.dart' show isOpenWallets, kNotThisWalletsRecord, setCrossChainAside;
 
 /// Bitcoin confirmation depth required on the SEQ leg's anchor before revealing
 /// the preimage (D). 1 = the same security as accepting that much BTC at 1 conf;
@@ -165,20 +166,46 @@ class XchainStore {
   XchainStore._();
   static const _key = 'ambra.xchain.active';
 
-  /// The swap in progress, or null. Throws [SecureStoreUnavailable] when the secure store reads empty
-  /// but held a swap, so the guard below never lets a new swap overwrite one it could not read.
+  /// The open wallet's swap in progress, or null. Another wallet's is not this wallet's to show, block a
+  /// new swap with, or clear ([isOpenWallets]). Throws [SecureStoreUnavailable] when the secure store
+  /// reads empty but held a swap, so the guard below never lets a new swap overwrite one it could not read.
   static Future<XchainSwapRecord?> load() async {
-    final s = await guardedSecureRead(_key);
-    if (s == null || s.isEmpty) return null;
+    final m = await _slot();
+    if (m == null || !await isOpenWallets(_key, m)) return null;
     try {
-      return XchainSwapRecord.fromJson(jsonDecode(s) as Map<String, dynamic>);
+      return XchainSwapRecord.fromJson(m);
     } catch (_) {
       return null;
     }
   }
 
-  static Future<void> save(XchainSwapRecord r) => guardedSecureWrite(_key, jsonEncode(r.toJson()), holdsSomething: true);
-  static Future<void> clear() => guardedSecureDelete(_key);
+  static Future<Map<String, dynamic>?> _slot() async {
+    final s = await guardedSecureRead(_key);
+    if (s == null || s.isEmpty) return null;
+    try {
+      final d = jsonDecode(s);
+      return d is Map ? d.cast<String, dynamic>() : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Saves the open wallet's swap, with its owner. Another wallet's in the slot is set aside first, as
+  /// that wallet's, never written over.
+  static Future<void> save(XchainSwapRecord r) async {
+    final there = await _slot();
+    if (there != null && there['hashHex'] != r.hashHex && !await isOpenWallets(_key, there)) {
+      await setCrossChainAside(there);
+    }
+    await guardedSecureWrite(_key, jsonEncode({...r.toJson(), 'wfp': ?SecureSession.walletFp}), holdsSomething: true);
+  }
+
+  /// Clears the open wallet's swap; another wallet's is refused.
+  static Future<void> clear() async {
+    final there = await _slot();
+    if (there != null && !await isOpenWallets(_key, there)) throw StateError(kNotThisWalletsRecord);
+    await guardedSecureDelete(_key);
+  }
 
   /// A persisted swap that is NOT terminal AND has committed BTC (its HTLC is or may be
   /// funded) — the single-slot record that a new swap would overwrite, destroying the only

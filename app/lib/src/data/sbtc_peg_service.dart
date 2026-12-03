@@ -362,7 +362,10 @@ class SbtcPegService {
     required int Function() nextMakerIndex,
   }) async {
     if (!SecureSession.mayResume(byPerson: false)) return; // automatic: off in a degraded session
-    for (final rec in await PegPendingStore.list()) {
+    // Only the open wallet's: the address the bridge credits is its own receive address. Another
+    // wallet's peg-in waits for that wallet.
+    final own = await core.receiveAddress(mnemonic: mnemonic);
+    for (final rec in (await PegPendingStore.list()).where((r) => r.seqAddr == own)) {
       try {
         if (rec.btcTxid == null || rec.btcTxid!.isEmpty) {
           await PegPendingStore.drop(rec.id); // never broadcast; nothing pegged in

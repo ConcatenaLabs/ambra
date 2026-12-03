@@ -53,6 +53,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'store_log.dart';
+import 'stored_registry.dart';
+export 'stored_registry.dart' show kCopiedLists, kTradeLists, kMarkedStoreKeys;
 
 import 'lsp_bridge_service.dart' show LspBridgeStore;
 import 'subasset_buy_service.dart' show SubBuyStore;
@@ -62,6 +64,7 @@ import 'xr_swap_service.dart' show XrSwapStore;
 import 'secure_store.dart';
 import 'node_config.dart' show kNodeKeys, kNodeResetByUpdateKey;
 import 'channel_move_service.dart' show ChannelMove, ChannelMoveStore;
+import 'xchain_swap_service.dart' show XchainStore, XchainSwapRecord;
 import 'hidden_assets.dart' show HiddenAssets;
 import 'placed_orders.dart' show kPlacedOrdersKey, PlacedOrders, PlacedCovenant;
 import 'seqln_keys.dart' show ownNodeKeyForBtc, ownNodeKeyForAsset;
@@ -391,6 +394,8 @@ class TradeListStore {
         if (id.isEmpty) throw ArgumentError('trade record has no id');
         final arr = await _readArrOrEmpty();
         final i = arr.indexWhere((e) => e is Map && '${e['id'] ?? ''}' == id);
+        // A stored record is changed only by the wallet it belongs to.
+        if (i >= 0 && !_openWallets(arr[i] as Map)) _refuseOther(id);
         // Every write raises the record's revision: of two versions of one record, the higher is newer.
         // (A copy: the caller's map is left as it was.)
         final had = i >= 0 ? recordRev(arr[i] as Map) : 0;
@@ -405,6 +410,14 @@ class TradeListStore {
         }
         await _writeList(arr);
       });
+
+  /// Whether a stored record is the open wallet's: its owner is the open wallet's fingerprint.
+  static bool _openWallets(Map e) => SecureSession.walletFp != null && e['wfp'] == SecureSession.walletFp;
+
+  void _refuseOther(String id) {
+    storeLog('"$listKey": record $id is another wallet\'s - not changed');
+    throw StateError(kNotThisWalletsRecord);
+  }
 
   /// [upsert], then read the record back from BOTH copies: throws when either lacks it, or when what
   /// reads back is not the open wallet's. For a record that must exist before coins move.
@@ -438,6 +451,8 @@ class TradeListStore {
   Future<void> removeById(String id, {String reason = 'unspecified'}) => _locked(() async {
         final arr = await _readArrOrEmpty();
         final before = arr.length;
+        // A stored record is removed only by the wallet it belongs to.
+        if (arr.any((e) => e is Map && '${e['id'] ?? ''}' == id && !_openWallets(e))) _refuseOther(id);
         arr.removeWhere((e) => e is Map && '${e['id'] ?? ''}' == id);
         storeLog('remove from "$listKey": id=$id ${before == arr.length ? '(absent)' : ''} reason: $reason');
         if (arr.isEmpty) {
@@ -460,7 +475,8 @@ class TradeListStore {
           return; // the whole blob is corrupt; only wipeListBlob may touch it
         }
         final before = arr.length;
-        arr.removeWhere((e) => e is! Map ? dropNonObjects : test(e.cast<String, dynamic>()));
+        // Only the open wallet's records are ever removed.
+        arr.removeWhere((e) => e is! Map ? dropNonObjects : (test(e.cast<String, dynamic>()) && _openWallets(e)));
         if (before != arr.length) {
           storeLog('removeWhere on "$listKey": dropped ${before - arr.length} of $before entries reason: $reason');
         }
@@ -561,25 +577,12 @@ class TradeSlots {
 
 // ---- The one-mode upgrade, and the records it found again -----------------------------------------
 
-/// The six trade lists and their old single-record keys.
-const kTradeLists = <({String list, String legacy})>[
-  (list: 'ambra.subasset.buys', legacy: 'ambra.subasset.buy.active'),
-  (list: 'ambra.subasset.sells', legacy: 'ambra.subasset.sell.active'),
-  (list: 'ambra.xrswaps', legacy: 'ambra.xrswap.active'),
-  (list: 'ambra.bridges', legacy: 'ambra.bridge.active'),
-  (list: 'ambra.ln.takes', legacy: 'ambra.ln.active'),
-  (list: 'ambra.subswaps', legacy: 'ambra.subswap.active'),
-];
-
 /// The channel moves' and the cross-chain swap's keys.
 const kChannelMovesKey = 'ambra.ln.channelMoves';
 const kCrossChainKey = 'ambra.xchain.active';
 
-/// The stores without a file mirror, whose markers the upgrade sets ([SecureMarkers]).
-const kMarkedStoreKeys = ['ambra.dex.placed', 'ambra.ln.channelMoves', 'ambra.dex.receipts', 'ambra.xchain.active'];
-
 /// Where a list's found-again records are kept. No resume reads it.
-String foundAgainKey(String listKey) => '$listKey.foundAgain';
+String foundAgainKey(String listKey) => foundAgainKeyOf(listKey);
 
 List<Map<String, dynamic>> _decodeMaps(String? raw) {
   if (raw == null || raw.isEmpty) return [];
@@ -730,9 +733,6 @@ Future<void> _markCrossChainCameBack() async {
   } catch (_) {}
 }
 
-/// Every list kept with a file copy: the six trade lists and the placed orders.
-List<String> get kCopiedLists => [for (final l in kTradeLists) l.list, kPlacedOrdersKey];
-
 /// [WalletRepository.setUpAgain]: every file copy is set aside ([TradeListStore.kept]), adopted by
 /// nothing; each record is listed for the person and resumed only by their tap, into the wallet it
 /// belongs to ([belongsToWallet]). Kept before the live copy is removed, so a kill loses nothing.
@@ -764,43 +764,60 @@ Future<void> _keep(String listKey, List<Map<String, dynamic>> records) async {
 Future<void> stampOwners({String? phrase}) async {
   final fp = SecureSession.walletFp;
   if (fp == null || !SecureSession.canWrite) return;
-  phrase ??= await FoundAgainStore._openPhrase();
+  phrase ??= await openPhrase();
   if (phrase == null || HiddenAssets.fingerprintOf(phrase) != fp) return;
-  for (final k in kCopiedLists) {
-    String? raw;
-    try {
-      raw = await kSecureStorage.read(key: k);
-    } catch (_) {
-      continue;
-    }
-    final records = _decodeMaps(raw);
-    if (records.isEmpty || records.every((r) => r['wfp'] == fp)) continue;
-    final live = <Map<String, dynamic>>[];
-    final aside = <Map<String, dynamic>>[];
-    for (final r in records) {
-      if (r['wfp'] == fp) {
-        live.add(r);
-      } else if (r['wfp'] != null) {
-        aside.add(r); // another wallet's: listed as that wallet's, resumed once it is restored
-      } else if (await belongsToWallet(k, r, phrase)) {
-        live.add(r..['wfp'] = fp);
-      } else {
-        aside.add(r);
-      }
-    }
-    // The found-again list first, so a kill after it loses nothing.
-    if (aside.isNotEmpty) await _addFoundAgain(k, aside);
-    if (live.isEmpty) {
-      await kSecureStorage.delete(key: k);
-      await TradeListStore.mirror.delete(k);
+  // Every record store the registry names in the secure store, each by how it is kept.
+  for (final e in kSecureRecords) {
+    if (e.fileCopy) {
+      await _sortList(e.key, fp, phrase);
+    } else if (e.key == kChannelMovesKey) {
+      await _sortChannelMoves(fp, phrase);
+    } else if (e.key == kCrossChainKey) {
+      await _sortCrossChain(fp, phrase);
     } else {
-      final enc = jsonEncode(live);
-      await kSecureStorage.write(key: k, value: enc);
-      await TradeListStore.mirror.write(k, enc);
+      throw StateError('"${e.key}" is in the registry, and the stamping does not sort it');
     }
-    storeLog('owners: "$k": ${records.length - aside.length} record(s) this wallet\'s, ${aside.length} set aside');
   }
-  // Channel moves keep no file copy: sorted through their own store.
+}
+
+/// [stampOwners] for a list with a file copy: both copies are written with what stays live.
+Future<void> _sortList(String k, String fp, String phrase) async {
+  String? raw;
+  try {
+    raw = await kSecureStorage.read(key: k);
+  } catch (_) {
+    return;
+  }
+  final records = _decodeMaps(raw);
+  if (records.isEmpty || records.every((r) => r['wfp'] == fp)) return;
+  final live = <Map<String, dynamic>>[];
+  final aside = <Map<String, dynamic>>[];
+  for (final r in records) {
+    if (r['wfp'] == fp) {
+      live.add(r);
+    } else if (r['wfp'] != null) {
+      aside.add(r); // another wallet's: listed as that wallet's, resumed once it is restored
+    } else if (await belongsToWallet(k, r, phrase)) {
+      live.add(r..['wfp'] = fp);
+    } else {
+      aside.add(r);
+    }
+  }
+  // The found-again list first, so a kill after it loses nothing.
+  if (aside.isNotEmpty) await _addFoundAgain(k, aside);
+  if (live.isEmpty) {
+    await kSecureStorage.delete(key: k);
+    await TradeListStore.mirror.delete(k);
+  } else {
+    final enc = jsonEncode(live);
+    await kSecureStorage.write(key: k, value: enc);
+    await TradeListStore.mirror.write(k, enc);
+  }
+  storeLog('owners: "$k": ${records.length - aside.length} record(s) this wallet\'s, ${aside.length} set aside');
+}
+
+/// [stampOwners] for the channel moves, which keep no file copy: through their own store.
+Future<void> _sortChannelMoves(String fp, String phrase) async {
   List<ChannelMove> moves;
   try {
     moves = await ChannelMoveStore.list();
@@ -811,11 +828,58 @@ Future<void> stampOwners({String? phrase}) async {
     final r = mv.toJson();
     if (r['wfp'] == fp) continue;
     if (r['wfp'] == null && await belongsToWallet(kChannelMovesKey, r, phrase)) {
-      await ChannelMoveStore.put(ChannelMove.fromJson({...r, 'wfp': fp}));
+      await ChannelMoveStore.put(ChannelMove.fromJson({...r, 'wfp': fp}), sorting: true);
     } else {
       await _addFoundAgain(kChannelMovesKey, [r]);
-      await ChannelMoveStore.remove(mv.id, reason: 'not this wallet\'s: set aside as found again');
+      await ChannelMoveStore.remove(mv.id, reason: 'not this wallet\'s: set aside as found again', sorting: true);
     }
+  }
+}
+
+/// The id of the one cross-chain swap, which carries none of its own.
+String crossChainIdOf(Map<String, dynamic> r) => '${r['id'] ?? 'xchain-${r['hashHex'] ?? ''}'}';
+
+/// [stampOwners] for the cross-chain swap: another wallet's is moved out of its slot, so it neither
+/// blocks a new one nor can be cleared from this wallet, and is listed as that wallet's.
+Future<void> _sortCrossChain(String fp, String phrase) async {
+  Map<String, dynamic>? r;
+  try {
+    final d = jsonDecode(await kSecureStorage.read(key: kCrossChainKey) ?? 'null');
+    if (d is Map) r = d.cast<String, dynamic>();
+  } catch (_) {
+    return;
+  }
+  if (r == null || r['wfp'] == fp) return;
+  if (r['wfp'] == null && await belongsToWallet(kCrossChainKey, r, phrase)) {
+    await kSecureStorage.write(key: kCrossChainKey, value: jsonEncode({...r, 'wfp': fp}));
+    return;
+  }
+  await setCrossChainAside(r);
+}
+
+/// Moves [r], the cross-chain swap in the slot, to the found-again list (first), then empties the slot.
+Future<void> setCrossChainAside(Map<String, dynamic> r) async {
+  await _addFoundAgain(kCrossChainKey, [{...r, 'id': crossChainIdOf(r)}]);
+  await guardedSecureDelete(kCrossChainKey);
+  storeLog('owners: the cross-chain swap ${crossChainIdOf(r)} is not this wallet\'s: set aside');
+}
+
+/// Whether [record] of [listKey] is the open wallet's: its owner says so, or, written before owners
+/// were recorded, a key in it proves it ([belongsToWallet]).
+Future<bool> isOpenWallets(String listKey, Map<String, dynamic> record) async {
+  final fp = SecureSession.walletFp;
+  if (fp == null) return false;
+  if (record['wfp'] != null) return record['wfp'] == fp;
+  final phrase = await openPhrase();
+  return phrase != null && HiddenAssets.fingerprintOf(phrase) == fp && await belongsToWallet(listKey, record, phrase);
+}
+
+/// The open wallet's phrase, or null.
+Future<String?> openPhrase() async {
+  try {
+    return await WalletRepository.instance.readMnemonic();
+  } catch (_) {
+    return null;
   }
 }
 
@@ -903,6 +967,8 @@ Future<bool> belongsToWallet(String listKey, Map<String, dynamic> record, String
         return recipe is Map && recipe['maker_recv_address'] == mine.address;
       case kChannelMovesKey:
         return ownBtcNode(record['nodeKey']) || ownAssetNode(record['nodeKey'], record['asset']);
+      case kCrossChainKey:
+        return low(record['btcRefundPub']) == (await core.xchainBtcRefundPubkey(mnemonic: phrase)).toLowerCase();
       default:
         return false; // a Lightning trade: nothing in it derives from the phrase
     }
@@ -941,6 +1007,8 @@ bool ownerUnknown(String listKey, Map<String, dynamic> record) {
       }
     case kChannelMovesKey:
       return none(['nodeKey']);
+    case kCrossChainKey:
+      return none(['btcRefundPub']);
     default:
       return false;
   }
@@ -1225,6 +1293,10 @@ class FoundAgain {
 const kNotThisWalletsRecord =
     "This was saved for another wallet. Restore that wallet's recovery phrase on this phone, then resume it here.";
 
+/// Why a cross-chain swap that was set aside cannot go back now.
+const kCrossChainBusy =
+    'Another cross-chain swap is in progress on this phone. Finish it first, then resume this one.';
+
 /// For a record nothing in which tells whose it is ([ownerUnknown]).
 const kOwnerUnknownRecord =
     'Ambra cannot tell which wallet this trade belongs to: it was saved before Ambra recorded that, and '
@@ -1236,7 +1308,7 @@ class FoundAgainStore {
   FoundAgainStore._();
 
   /// Every list whose records can be found again: the six trade lists and the channel moves.
-  static List<String> get listKeys => [for (final l in kTradeLists) l.list, kChannelMovesKey, kPlacedOrdersKey];
+  static List<String> get listKeys => [for (final e in kSecureRecords) e.key];
 
   /// The records set aside that their live list does not hold at all: a record whose id is live is
   /// never listed (the live one is its newest version).
@@ -1262,13 +1334,7 @@ class FoundAgainStore {
     return out;
   }
 
-  static Future<String?> _openPhrase() async {
-    try {
-      return await WalletRepository.instance.readMnemonic();
-    } catch (_) {
-      return null;
-    }
-  }
+  static Future<String?> _openPhrase() => openPhrase();
 
   static Future<String?> _keptOrNull(String listKey) async {
     try {
@@ -1288,6 +1354,10 @@ class FoundAgainStore {
 
   static Future<Set<String>> _liveIds(String listKey) async {
     final raw = await kSecureStorage.read(key: listKey);
+    if (listKey == kCrossChainKey) {
+      final d = jsonDecode(raw ?? 'null');
+      return {if (d is Map) crossChainIdOf(d.cast<String, dynamic>())};
+    }
     return {for (final r in _decodeMaps(raw)) '${r['id'] ?? ''}'};
   }
 
@@ -1331,6 +1401,10 @@ class FoundAgainStore {
     }
     if (f.listKey == kChannelMovesKey) {
       await ChannelMoveStore.put(ChannelMove.fromJson(f.record));
+    } else if (f.listKey == kCrossChainKey) {
+      // One cross-chain swap at a time: it goes back only into an empty slot.
+      if (await kSecureStorage.read(key: kCrossChainKey) != null) throw StateError(kCrossChainBusy);
+      await XchainStore.save(XchainSwapRecord.fromJson(f.record));
     } else if (f.listKey == kPlacedOrdersKey) {
       await PlacedOrders.put(PlacedCovenant.fromJson(f.record));
     } else {

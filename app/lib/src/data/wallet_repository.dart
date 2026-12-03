@@ -7,7 +7,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'hidden_assets.dart' show HiddenAssets;
 import 'secure_store.dart';
 import 'store_log.dart';
-import 'trade_slots.dart' show kCopiedLists, setAsideAllCopies, stampOwners;
+import 'stored_registry.dart' show kSecureKeysBesidesPhrase;
+import 'trade_slots.dart' show setAsideAllCopies, stampOwners;
 
 /// A marker, outside the secure store, that this phone holds a wallet: written `true` when a wallet
 /// is read or saved, `false` when it is removed. With it, a session in which the secure store cannot
@@ -101,10 +102,10 @@ class WalletRepository extends ChangeNotifier {
     return false;
   }
 
-  /// Whether a value other than the phrase reads from the secure store: the check value the upgrade
-  /// writes, a trade list, or the app-lock choice.
+  /// Whether a value other than the phrase reads from the secure store: any key the registry names
+  /// ([kSecureKeysBesidesPhrase]), channel moves and the cross-chain swap among them.
   Future<bool> _anotherValueReads() async {
-    for (final k in [kOneModeCheckKey, _kLockEnabled, ...kCopiedLists]) {
+    for (final k in kSecureKeysBesidesPhrase) {
       try {
         if (await _storage.read(key: k) != null) return true;
       } catch (_) {}
@@ -175,6 +176,8 @@ class WalletRepository extends ChangeNotifier {
         }
       }
     }
+    // The open wallet is the one whose phrase reads; with none, no wallet is open.
+    SecureSession.walletFp = null;
     if (has) {
       try {
         await (await SharedPreferences.getInstance()).setBool(kWalletPresentKey, true);

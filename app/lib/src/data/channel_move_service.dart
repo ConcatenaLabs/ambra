@@ -37,7 +37,7 @@ import 'lsp_client.dart';
 import 'seqln_keys.dart' as keys;
 import 'store_log.dart';
 import 'wallet_repository.dart';
-import 'trade_slots.dart' show kChannelMovesKey, onlyThisWallets, requireThisWallets;
+import 'trade_slots.dart' show kChannelMovesKey, kNotThisWalletsRecord, onlyThisWallets, requireThisWallets;
 import 'secure_store.dart';
 
 /// What to SAY for each phase of a move. ONE map, covering every phase the LSP's channel-open
@@ -202,15 +202,26 @@ class ChannelMoveStore {
     }
   }
 
+  /// A stored move is changed or removed only by the wallet it belongs to.
+  static void _refuseOther(List<ChannelMove> items, String id) {
+    final fp = SecureSession.walletFp;
+    if (items.any((e) => e.id == id && (fp == null || e.wfp != fp))) {
+      storeLog('channel move: $id is another wallet\'s - not changed');
+      throw StateError(kNotThisWalletsRecord);
+    }
+  }
+
   static Future<void> _save(List<ChannelMove> items) => guardedSecureWrite(
       _key, jsonEncode(items.map((e) => e.toJson()).toList()),
       holdsSomething: items.isNotEmpty);
 
-  /// Add or replace a record by its id (newest first).
-  static Future<void> put(ChannelMove rec) async {
+  /// Add or replace a record by its id (newest first). A stored move is replaced only by the wallet it
+  /// belongs to; [sorting] is the owner stamping's own write ([stampOwners]).
+  static Future<void> put(ChannelMove rec, {bool sorting = false}) async {
     // Whose move it is, from the moment it is saved.
     if (rec.wfp == null && SecureSession.walletFp != null) rec = ChannelMove.fromJson({...rec.toJson(), 'wfp': SecureSession.walletFp});
     final items = await list();
+    if (!sorting) _refuseOther(items, rec.id);
     items.removeWhere((e) => e.id == rec.id);
     items.insert(0, rec);
     await _save(items);
@@ -219,8 +230,9 @@ class ChannelMoveStore {
 
   /// Remove ONE record — only ever because its channel is active. [reason] is logged: a record
   /// that stands for funds must never vanish quietly.
-  static Future<void> remove(String id, {String reason = 'unspecified'}) async {
+  static Future<void> remove(String id, {String reason = 'unspecified', bool sorting = false}) async {
     final items = await list();
+    if (!sorting) _refuseOther(items, id);
     items.removeWhere((e) => e.id == id);
     await _save(items);
     storeLog('channel move: removed $id ($reason)');

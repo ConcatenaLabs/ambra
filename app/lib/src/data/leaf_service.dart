@@ -1677,7 +1677,9 @@ class LeafService extends ChangeNotifier {
   // A payment that waits, written down: made once, even across a closed app (pending_sends.dart)
   // -------------------------------------------------------------------------
 
-  String get _sendTag => DevMode.instance.tag ?? 'default';
+  /// The pending payments' key: per wallet, so a payment one wallet wrote down is asked again only when
+  /// that wallet is open.
+  String get _sendTag => '${DevMode.instance.tag ?? 'default'}.${SecureSession.walletFp ?? 'none'}';
 
   Future<PendingStore> _pendingStore() async => _PrefsPendingStore(await SharedPreferences.getInstance());
 
