@@ -14,6 +14,7 @@ import 'package:ambra/src/data/subasset_sell_service.dart';
 import 'package:ambra/src/data/subswap_service.dart';
 import 'package:ambra/src/data/trade_slots.dart';
 import 'package:ambra/src/data/xr_swap_service.dart';
+import 'package:ambra/src/data/stored_registry.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -91,7 +92,7 @@ void main() {
   });
 
   test('a channel move: the drive', () async {
-    await check(kChannelMovesKey, {'chain': 'btc', 'ticker': 'BTC', 'amountAtoms': '5000', 'nodeKey': 'btc:x', 'startedMs': 1},
+    await check(kChannelMovesKey.name, {'chain': 'btc', 'ticker': 'BTC', 'amountAtoms': '5000', 'nodeKey': 'btc:x', 'startedMs': 1},
         (r) => ChannelMoveService.drive(ChannelMove.fromJson(r)));
   });
 
@@ -101,7 +102,7 @@ void main() {
       'covTxid': '', 'covVout': -1, 'pay': 'aa', 'receive': 'bb', 'sellAtoms': '1', 'recvAtoms': '2', 'makerIndex': 7,
       'covenantSpkHex': '51', 'preparedJson': '{}', 'expiryLocktime': 5, 'posted': false, 'createdMs': 1,
     });
-    await check(kPlacedOrdersKey, order.toJson(), (r) => PlacedOrders.removeUnfunded(PlacedCovenant.fromJson(r)));
+    await check(kPlacedOrdersKey.name, order.toJson(), (r) => PlacedOrders.removeUnfunded(PlacedCovenant.fromJson(r)));
     await check('ambra.ln.takes', {'state': 'failed'}, (r) => LnTakeService.dismiss(LnTakeRecord.fromJson(r)));
   });
 
@@ -110,22 +111,22 @@ void main() {
     sim.enc['ambra.subasset.sells'] = jsonEncode([{'id': 'old', 'step': 'claiming', 'asset': 'ab' * 32}]);
     await expectLater(SubSellStore.remove('old', reason: 'a card reset'),
         throwsA(predicate((e) => e is StateError && e.message == kOwnerUnknownRecord)));
-    await expectLater(requireThisWallets('ambra.subasset.sells', 'old'),
+    await expectLater(requireThisWallets(kSubSellsKey, 'old'),
         throwsA(predicate((e) => e is StateError && e.message == kOwnerUnknownRecord)));
   });
 
   test('a screen adopts as its own only what the owner rule gives the open wallet', () {
     for (final (f, key) in [
-      ('lib/src/screens/subasset_sell_screen.dart', 'ambra.subasset.sells'),
-      ('lib/src/screens/subasset_buy_screen.dart', 'ambra.subasset.buys'),
-      ('lib/src/screens/submarine_swap_screen.dart', 'ambra.subswaps'),
+      ('lib/src/screens/subasset_sell_screen.dart', 'kSubSellsKey'),
+      ('lib/src/screens/subasset_buy_screen.dart', 'kSubBuysKey'),
+      ('lib/src/screens/submarine_swap_screen.dart', 'kSubswapsKey'),
     ]) {
       final src = File(f).readAsStringSync();
-      expect("onlyThisWallets('$key'".allMatches(src).length, 2, reason: '$f: the record opened, and the one adopted');
+      expect('onlyThisWallets($key'.allMatches(src).length, 2, reason: '$f: the record opened, and the one adopted');
     }
     final swap = File('lib/src/screens/swap_screen.dart').readAsStringSync();
-    for (final key in ['ambra.subswaps', 'ambra.subasset.buys', 'ambra.subasset.sells']) {
-      expect(swap, contains("onlyThisWallets('$key'"), reason: 'the Swap tab\'s cards of $key');
+    for (final key in ['kSubswapsKey', 'kSubBuysKey', 'kSubSellsKey']) {
+      expect(swap, contains('onlyThisWallets($key'), reason: 'the Swap tab\'s cards of $key');
     }
   });
 

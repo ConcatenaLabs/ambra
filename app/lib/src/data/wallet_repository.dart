@@ -7,17 +7,17 @@ import 'prefs.dart';
 import 'hidden_assets.dart' show HiddenAssets;
 import 'secure_store.dart';
 import 'store_log.dart';
-import 'stored_registry.dart' show kSecureKeysBesidesPhrase;
+import 'stored_registry.dart';
 import 'trade_slots.dart' show setAsideAllCopies, stampOwners;
+export 'stored_registry.dart' show kWalletPresentKey;
 
 /// A marker, outside the secure store, that this phone holds a wallet: written `true` when a wallet
 /// is read or saved, `false` when it is removed. With it, a session in which the secure store cannot
 /// be opened (the phrase reads as missing) is told apart from a phone with no wallet.
-const kWalletPresentKey = 'ambra.storage.walletPresent';
 
 /// Written at every sync and cleared when a wallet is removed: on an install from before
 /// [kWalletPresentKey], a wallet that synced is known by it.
-const _kBalancesCache = 'ambra.cache.balances';
+const _kBalancesCache = kCacheBalancesKey;
 
 
 /// Owns the non-custodial secret and the app-lock state.
@@ -29,8 +29,8 @@ class WalletRepository extends ChangeNotifier {
   WalletRepository._();
   static final WalletRepository instance = WalletRepository._();
 
-  static const _kMnemonic = 'ambra.mnemonic';
-  static const _kLockEnabled = 'ambra.lock.enabled';
+  static const _kMnemonic = kMnemonicKey;
+  static const _kLockEnabled = kLockEnabledKey;
 
   final _storage = kSecureStorage;
   final LocalAuthentication _auth = LocalAuthentication();

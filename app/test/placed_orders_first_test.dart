@@ -55,8 +55,8 @@ void main() {
 
   test('the record is in both copies before funding', () async {
     await PlacedOrders.putBeforeFunding(unfunded());
-    expect(jsonDecode(sim.enc[kPlacedOrdersKey]!), hasLength(1));
-    expect(jsonDecode((await TradeListStore.mirror.read(kPlacedOrdersKey))!), hasLength(1));
+    expect(jsonDecode(sim.enc[kPlacedOrdersKey.name]!), hasLength(1));
+    expect(jsonDecode((await TradeListStore.mirror.read(kPlacedOrdersKey.name))!), hasLength(1));
     final rec = (await PlacedOrders.list()).single;
     expect(rec.funded, isFalse);
     expect(rec.preparedJson, '{"recipe":1}');
@@ -68,7 +68,7 @@ void main() {
     test('${pegged ? 'the bridge service' : 'the swap screen'}: written and read back with its owner', () async {
       expect(SecureSession.walletFp, kTestWalletFp);
       await PlacedOrders.putBeforeFunding(unfunded(pegged: pegged));
-      for (final raw in [sim.enc[kPlacedOrdersKey], await TradeListStore.mirror.read(kPlacedOrdersKey)]) {
+      for (final raw in [sim.enc[kPlacedOrdersKey.name], await TradeListStore.mirror.read(kPlacedOrdersKey.name)]) {
         final rec = (jsonDecode(raw!) as List).single as Map;
         expect(rec['wfp'], kTestWalletFp);
         expect(rec['pegged'], pegged);
@@ -85,7 +85,7 @@ void main() {
   test('with no wallet open, nothing is funded', () async {
     SecureSession.walletFp = null;
     await expectLater(PlacedOrders.putBeforeFunding(unfunded()), throwsA(isA<StateError>()));
-    expect(sim.enc[kPlacedOrdersKey], isNull);
+    expect(sim.enc[kPlacedOrdersKey.name], isNull);
   });
 
   test('a file copy that cannot be written refuses the funding', () async {

@@ -7,6 +7,7 @@ import 'lsp_client.dart';
 import 'seqln_keys.dart' as keys;
 import 'seqln_signer.dart';
 import 'wallet_repository.dart';
+import 'store_log.dart';
 
 /// Ambra's Lightning controller — the mobile twin of the web wallet's `seqln.js`
 /// module state + `index.html`'s `initLightning`. Under the hosted-SeqLN LSP
@@ -27,6 +28,16 @@ import 'wallet_repository.dart';
 /// id: it selects the device's BTC leg, which is provisioned from a different identity than an
 /// asset leg, so every Lightning call that takes an asset checks for it first.
 const String kLnBtc = 'BTC';
+
+/// The key a record names the wallet's own node by: the one the wallet derives from its phrase, which
+/// is what proves the record is this wallet's. The LSP's answer is never taken in its place; when it
+/// names the node otherwise, that is logged and the derived key is used.
+String ownNodeKeyFrom({required String lspKey, required String derived}) {
+  if (lspKey.isNotEmpty && lspKey != derived) {
+    storeLog('own node: the LSP names it "$lspKey"; the wallet\'s own key "$derived" is used');
+  }
+  return derived;
+}
 
 class LightningService extends ChangeNotifier {
   LightningService._();
@@ -328,9 +339,8 @@ class LightningService extends ChangeNotifier {
       chain: btc ? 'btc' : 'seq',
       label: label,
     );
-    final nodeKey = node.key.isNotEmpty
-        ? node.key
-        : (btc ? keys.ownNodeKeyForBtc(mnemonic) : keys.ownNodeKeyForAsset(mnemonic, asset!));
+    final nodeKey = ownNodeKeyFrom(
+        lspKey: node.key, derived: btc ? keys.ownNodeKeyForBtc(mnemonic) : keys.ownNodeKeyForAsset(mnemonic, asset!));
     final existing = _own[nodeKey];
     if (existing != null && existing.connected) return nodeKey; // already serving
     final wsPath = node.publicWsPath;

@@ -6,6 +6,7 @@ import 'fee_asset_rule.dart' show feeRateFor;
 import 'format.dart' show groupThousands;
 import 'price_service.dart';
 import 'seqln_signer.dart';
+import 'stored_registry.dart';
 
 /// The daily Lightning payment limit the phone's signer holds this wallet's hosted nodes to.
 ///
@@ -24,7 +25,7 @@ class LnPaymentLimit extends ChangeNotifier {
 
   /// Reference units a day.
   static const int defaultReference = 1000;
-  static const _key = 'ambra.ln.daily_limit_ref';
+  static const _key = kDailyLimitKey;
   static final BigInt _atomsPerUnit = BigInt.from(100000000);
 
   int _reference = defaultReference;

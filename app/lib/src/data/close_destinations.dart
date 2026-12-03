@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'prefs.dart';
+import 'stored_registry.dart';
 
 /// The scripts of this wallet's own addresses that a hosted node's device signer may let a
 /// cooperative close pay this side's balance to (`SeqlnSigner.approveCloseDestination`).
@@ -14,7 +15,7 @@ import 'prefs.dart';
 /// Persisted in SharedPreferences: a script is public (it is on chain once the close confirms),
 /// never key material.
 class CloseDestinations {
-  static const _key = 'ambra.ln.closeTo.v1';
+  static const _key = kCloseToKey;
 
   /// The most scripts kept per node: the newest win.
   static const keep = 20;

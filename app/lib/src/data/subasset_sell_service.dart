@@ -14,6 +14,7 @@ import 'store_log.dart';
 import 'trade_slots.dart';
 import 'wallet_repository.dart';
 import 'secure_store.dart';
+import 'stored_registry.dart';
 
 /// A conservative fee (sats) for the legacy-P2SH BTC HTLC claim spend (~200 vB at ~2 sat/vB),
 /// matching the reverse cross-chain claim. The claim pays `amount - fee` to a fresh wallet address.
@@ -141,7 +142,7 @@ class SubSellRecord {
 class SubSellStore {
   SubSellStore._();
   static final TradeListStore _list =
-      TradeListStore(listKey: 'ambra.subasset.sells', legacyKey: 'ambra.subasset.sell.active');
+      TradeListStore(listKey: kSubSellsKey, legacyKey: kSubSellOldKey);
 
   /// Every persisted sell record. Undecodable entries are skipped here but PRESERVED on disk.
   static Future<List<SubSellRecord>> loadAll() async {
@@ -443,7 +444,7 @@ class SubassetSellService {
   /// but STILL claim — recovering the dust beats letting the maker refund it. Idempotent-ish: a
   /// duplicate claim of an already-spent HTLC just errors, which the caller surfaces.
   static Future<SubSellRecord> claim(SubSellRecord rec) async {
-    await requireThisWallets('ambra.subasset.sells', rec.id);
+    await requireThisWallets(kSubSellsKey, rec.id);
     // ECONOMIC gate (best-effort; only when an offer's quote was attached). verifyClaimable only
     // checks the HTLC's on-chain value equals what the LSP reported, NOT that it meets the quote, so a
     // shortchanging counterparty could hand back a dust HTLC after we already paid the asset over LN.
@@ -531,7 +532,7 @@ class SubassetSellService {
     }
     List<SubSellRecord> recs;
     try {
-      recs = await onlyThisWallets('ambra.subasset.sells', await SubSellStore.activeAll(), (r) => r.id);
+      recs = await onlyThisWallets(kSubSellsKey, await SubSellStore.activeAll(), (r) => r.id);
     } catch (e) {
       storeLog('sub-asset SELL resume: store UNREADABLE ($e) - nothing driven, records stay persisted');
       return; // unreadable store: records stay persisted for the next resume

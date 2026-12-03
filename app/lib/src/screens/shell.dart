@@ -70,6 +70,7 @@ import 'mix_screen.dart';
 import 'sites_screen.dart';
 import 'stake_screen.dart';
 import 'swap_screen.dart';
+import '../data/stored_registry.dart';
 
 
 /// How often Balance, while in front, reads the chain again: about one block of the network.
@@ -114,7 +115,7 @@ class _ShellState extends State<Shell> {
 
   // The tab shown is kept, so an app the system closed in the background opens where the person
   // left it (a trade being entered is on the Swap tab, kept by the composer itself).
-  static const _kTab = 'ambra.shell.tab';
+  static const _kTab = kShellTabKey;
   Future<void> _loadTab() async {
     try {
       final t = (await Prefs.getInstance()).getInt(_kTab);

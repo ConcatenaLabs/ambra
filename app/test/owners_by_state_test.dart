@@ -8,11 +8,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:ambra/src/data/config.dart';
-import 'package:ambra/src/data/placed_orders.dart';
 import 'package:ambra/src/data/secure_store.dart';
 import 'package:ambra/src/data/seqln_keys.dart';
 import 'package:ambra/src/data/subasset_sell_service.dart';
-import 'package:ambra/src/data/stored_registry.dart' show kSecureKeysBesidesPhrase, kSecureRecords;
+import 'package:ambra/src/data/stored_registry.dart';
 import 'package:ambra/src/data/wallet_repository.dart';
 import 'package:ambra/src/data/trade_slots.dart';
 import 'package:ambra/src/rust/api.dart' as core;
@@ -35,6 +34,9 @@ final _hash = sha256.convert(List<int>.generate(32, (_) => 0xcd)).toString();
 
 /// One row of the table: a record of [list] in [state], and whether a field in it proves whose it is.
 typedef Row = ({String list, String state, Map<String, dynamic> record, bool proved});
+
+/// The registry's key for a list named [name].
+SecureKey keyOf(String name) => kStored.firstWhere((e) => e.key == name).secure;
 
 late AndroidFssSim sim;
 late MemMirror mirror;
@@ -128,18 +130,18 @@ void main() {
     // The cross-chain swap (`xchain_swap_service.dart`): one record, its Bitcoin refund key written
     // before its first save, in every step.
     for (final s in ['secretReady', 'btcFunding', 'btcLocked', 'seqLocked', 'seqVerified', 'seqClaimed', 'btcClaimed', 'refunded', 'failed']) {
-      row(kCrossChainKey, s, {'step': s, 'hashHex': _hash, 'btcRefundPub': btcRefundKey}, proved: true);
+      row(kCrossChainKey.name, s, {'step': s, 'hashHex': _hash, 'btcRefundPub': btcRefundKey}, proved: true);
     }
     // Placed orders: the core's recipe names the maker's own address (`api/mod.rs` prepare_offer).
     for (final s in ['unfunded', 'funded', 'posted']) {
-      row(kPlacedOrdersKey, s, {
+      row(kPlacedOrdersKey.name, s, {
         'makerIndex': 7, 'preparedJson': recipe, 'covTxid': s == 'unfunded' ? '' : 'c0' * 32,
         'covVout': 0, 'posted': s == 'posted', 'covenantSpkHex': '51', 'pay': _asset, 'receive': 'ef' * 32,
       }, proved: true);
     }
     // Channel moves: the node is required from the first write.
     for (final sent in [false, true]) {
-      row(kChannelMovesKey, sent ? 'sent' : 'not sent', {
+      row(kChannelMovesKey.name, sent ? 'sent' : 'not sent', {
         'chain': 'btc', 'ticker': 'BTC', 'amountAtoms': '5000', 'nodeKey': btcNode, 'startedMs': 1, 'sent': sent,
       }, proved: true);
     }
@@ -163,25 +165,25 @@ void main() {
       sim.enc.clear();
       mirror.files.clear();
       sim.enc['ambra.mnemonic'] = kTestPhrase;
-      final one = r.list == kCrossChainKey; // one record, not a list
+      final one = r.list == kCrossChainKey.name; // one record, not a list
       final raw = jsonEncode(one ? r.record : [r.record]);
       sim.enc[r.list] = raw;
-      if (kCopiedLists.contains(r.list)) mirror.files[r.list] = raw;
+      if (kCopiedLists.contains(keyOf(r.list))) mirror.files[r.list] = raw;
       await stampOwners(phrase: kTestPhrase);
       final what = '${r.list} ${r.state}';
       final stored = jsonDecode(sim.enc[r.list] ?? (one ? 'null' : '[]'));
       final live = one ? [if (stored is Map) stored] : [for (final e in stored as List) e as Map];
-      final aside = [for (final e in jsonDecode(sim.enc[foundAgainKey(r.list)] ?? '[]') as List) e as Map];
+      final aside = [for (final e in jsonDecode(sim.enc[foundAgainKey(keyOf(r.list)).name] ?? '[]') as List) e as Map];
       if (r.proved) {
         expect(live.map((e) => e['id']), [r.record['id']], reason: '$what: stays live');
         expect(live.single['wfp'], kTestWalletFp, reason: '$what: stamped');
-        expect(await idsNotThisWallets(r.list), isEmpty, reason: '$what: every resume takes it');
+        expect(await idsNotThisWallets(keyOf(r.list)), isEmpty, reason: '$what: every resume takes it');
         expect(aside, isEmpty, reason: what);
       } else {
         expect(live, isEmpty, reason: '$what: not given an owner it cannot prove');
         expect(aside.map((e) => e['id']), [r.record['id']], reason: '$what: set aside');
         if (r.list != 'ambra.ln.takes') {
-          expect(ownerUnknown(r.list, aside.single.cast<String, dynamic>()), isTrue, reason: what);
+          expect(ownerUnknown(keyOf(r.list), aside.single.cast<String, dynamic>()), isTrue, reason: what);
         }
       }
     }
@@ -197,7 +199,7 @@ void main() {
     expect(one.keys.toSet(), {for (final e in kSecureRecords) if (e.key != 'ambra.ln.takes') e.key});
     // Every key the registry names in the secure store, each in turn the one that cannot be read.
     for (final bad in kSecureKeysBesidesPhrase) {
-      SharedPreferences.setMockInitialValues({kWalletPresentKey: true}); // the first start after the update
+      SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true}); // the first start after the update
       sim = AndroidFssSim()..install();
       mirror = MemMirror();
       TradeListStore.mirror = mirror;
@@ -205,13 +207,13 @@ void main() {
       SecureSession.reset();
       sim.enc['ambra.mnemonic'] = kTestPhrase;
       for (final e in one.entries) {
-        final raw = jsonEncode(e.key == kCrossChainKey ? e.value : [e.value]);
+        final raw = jsonEncode(e.key == kCrossChainKey.name ? e.value : [e.value]);
         sim.enc[e.key] = raw;
-        if (kCopiedLists.contains(e.key)) mirror.files[e.key] = raw;
+        if (kCopiedLists.contains(keyOf(e.key))) mirror.files[e.key] = raw;
       }
-      sim.enc[bad] ??= '"a value"';
-      final before = sim.enc[bad];
-      sim.refuse.add(bad);
+      sim.enc[bad.name] ??= '"a value"';
+      final before = sim.enc[bad.name];
+      sim.refuse.add(bad.name);
       // The start, as `main` runs it: the upgrade throws on the value it cannot read, and the stamping
       // after it does not run.
       await WalletRepository.instance.load();
@@ -222,21 +224,21 @@ void main() {
       } catch (_) {
         SecureSession.upgradeFailed = true;
       }
-      for (final list in one.keys.where((l) => l != bad)) {
+      for (final list in one.keys.where((l) => l != bad.name)) {
         final raw = sim.enc[list];
         if (raw == null) continue; // set aside: checked below, as found again
-        final live = list == kCrossChainKey ? [jsonDecode(raw) as Map] : (jsonDecode(raw) as List).cast<Map>();
+        final live = list == kCrossChainKey.name ? [jsonDecode(raw) as Map] : (jsonDecode(raw) as List).cast<Map>();
         for (final r in live) {
-          expect(await ownerOf(list, r), Owner.mine, reason: '$bad unreadable: $list ${r['id'] ?? ''} is the person\'s own');
+          expect(await ownerOf(keyOf(list), r), Owner.mine, reason: '$bad unreadable: $list ${r['id'] ?? ''} is the person\'s own');
         }
-        if (list != kCrossChainKey) {
-          expect(await idsNotThisWallets(list), isEmpty, reason: '$bad unreadable: every resume drives $list');
+        if (list != kCrossChainKey.name) {
+          expect(await idsNotThisWallets(keyOf(list)), isEmpty, reason: '$bad unreadable: every resume drives $list');
         }
       }
       for (final f in await FoundAgainStore.all()) {
         expect(f.owned, isTrue, reason: '$bad unreadable: ${f.listKey} ${f.id} is listed as the person\'s');
       }
-      expect(sim.enc[bad], before, reason: 'nothing is written over $bad');
+      expect(sim.enc[bad.name], before, reason: 'nothing is written over $bad');
     }
   });
 

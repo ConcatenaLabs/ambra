@@ -1,20 +1,15 @@
-// One writer each. `lib/src/data/secure_store.dart` is the only file that touches the secure-storage
-// plugin, and `lib/src/data/prefs.dart` the only one that touches the preferences; each refuses a key
-// the registry (`lib/src/data/stored_registry.dart`) does not name. So this checks only what no spelling
-// gets around: no other file imports either plugin or names its class. And the registry's own entries:
-// each is a key the code keeps, and each kind of record is listed and resumed by the found-again card.
-import 'dart:async';
-import 'dart:convert';
+// One writer each, and keys only the registry can make. `lib/src/data/secure_store.dart` is the only file
+// that touches the secure-storage plugin, and `lib/src/data/prefs.dart` the only one that touches the
+// preferences; each takes a key of the registry (`lib/src/data/stored_registry.dart`), never a string, so
+// the compiler refuses a key the registry does not name, and a suffix on an exact key. This checks what
+// the compiler cannot: that no other file imports either plugin or names its class, and that every key of
+// the registry is listed in it and used by code. And each kind of record is listed and resumed by the
+// found-again card.
 import 'dart:io';
 
-import 'package:ambra/src/data/prefs.dart';
-import 'package:ambra/src/data/secure_store.dart';
 import 'package:ambra/src/data/stored_registry.dart';
 import 'package:ambra/src/screens/found_again_card.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-
-import 'support/android_fss_sim.dart';
 
 /// Each plugin, its wrapper, and what only the wrapper may name.
 const _plugins = [
@@ -36,9 +31,15 @@ List<String> offences(String path, String src) => [
           '$path touches ${p.name}',
     ];
 
-void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
+/// The keys the registry declares: each constant's name, and the key (or a family's start) it holds.
+List<({String constant, String key})> registryKeys(String src) => [
+      for (final m in RegExp(r"const (k\w+) = (?:SecureKey|PrefKey|SecureKeys|PrefKeys)\._\('([^']+)'\)").allMatches(src))
+        (constant: m.group(1)!, key: m.group(2)!),
+    ];
 
+const _registry = 'lib/src/data/stored_registry.dart';
+
+void main() {
   test('no file but its wrapper imports a storage plugin or names its class', () {
     final found = [
       for (final f in Directory('lib').listSync(recursive: true))
@@ -60,52 +61,29 @@ void main() {
         "Future<void> m() async => (await p.SharedPreferences.getInstance()).setStringList('ambra.refunds', ['1']);"), isNotEmpty);
   });
 
-  group('a write through a wrapper under a key the registry does not name is refused', () {
-    setUp(() {
-      SharedPreferences.setMockInitialValues({});
-      AndroidFssSim().install();
-      SecureSession.reset();
+  test('every key of the registry is listed in it and used by code', () {
+    final keys = registryKeys(File(_registry).readAsStringSync());
+    expect(keys, isNotEmpty);
+    // Listed: each constant is an entry or an entry's earlier key, and each of those is a constant.
+    expect({for (final k in keys) k.key}, {
+      for (final e in kStored) e.key,
+      for (final e in kStored)
+        if (e.legacy != null) e.legacy!.name,
     });
-    final refused = throwsA(isA<StateError>());
-
-    test('the secure store, called by cascade or through a parameter', () async {
-      // A cascade drops the write's future: its refusal is caught in a zone of its own.
-      final errors = <Object>[];
-      await runZonedGuarded(() async {
-        // The cascade is the form under test.
-        // ignore: avoid_single_cascade_in_expression_statements
-        kSecureStorage..write(key: 'ambra.unnamed', value: 'v');
-        await Future<void>.delayed(Duration.zero);
-      }, (e, _) => errors.add(e));
-      expect(errors.single, isA<StateError>());
-      Future<void> keep(SecureStore s) => s.write(key: 'ambra.unnamed', value: 'v');
-      await expectLater(keep(kSecureStorage), refused);
-      await kSecureStorage.write(key: 'ambra.lock.enabled', value: '0'); // a named key is written
-    });
-
-    test('the preferences, a JSON value or a list of strings', () async {
-      final p = await Prefs.getInstance();
-      await expectLater(p.setString('ambra.refunds', json.encode([1])), refused);
-      await expectLater(p.setStringList('ambra.refunds', ['1']), refused);
-      expect(await p.setString('ambra.shell.tab', '0'), isTrue);
-    });
-  });
-
-  test('every entry of the registry is a key the code keeps', () {
+    // Used: each constant appears in a file other than the registry.
     final code = [
       for (final f in Directory('lib').listSync(recursive: true))
-        if (f is File && f.path.endsWith('.dart') && !f.path.endsWith('stored_registry.dart')) f.readAsStringSync(),
+        if (f is File && f.path.endsWith('.dart') && !f.path.endsWith('stored_registry.dart')) _code(f.readAsStringSync()),
     ].join('\n');
-    for (final e in kStored) {
-      final key = e.prefix ? e.key.replaceFirst(RegExp(r'\.$'), '') : e.key;
-      expect(code.contains("'$key"), isTrue, reason: '${e.key} is named by the registry and kept by no code');
+    for (final k in keys) {
+      expect(RegExp('\\b${k.constant}\\b').hasMatch(code), isTrue, reason: '${k.key} is in the registry and kept by no code');
     }
   });
 
   test('every record store in the secure store is listed and resumed by the found-again card', () {
     for (final e in kSecureRecords) {
       expect(FoundAgainWords.kind(e.key), isNot('A trade'), reason: '${e.key} has no words on the card');
-      if (e.key != 'ambra.ln.takes') expect(resumeFor(e.key), isNotNull, reason: '${e.key} has no resume');
+      if (e.handle != kLnTakesKey) expect(resumeFor(e.key), isNotNull, reason: '${e.key} has no resume');
     }
   });
 }

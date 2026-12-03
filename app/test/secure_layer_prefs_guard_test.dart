@@ -1,7 +1,7 @@
 // Every preference the secure layer writes is one "Set up again" clears ([kSecureLayerPrefixes]), read
 // from the source rather than from the flows a test happens to run: a flow added later is covered too.
-// The secure layer is the modules that decide, sort and mark the secure store; a key they declare is
-// checked wherever in the app it is written. A write whose key cannot be resolved to text fails.
+// The secure layer is the modules that decide, sort and mark the secure store; a preference key of the
+// registry they use is checked wherever in the app it is written. A write whose key cannot be resolved to text fails.
 import 'dart:io';
 
 import 'package:ambra/src/data/secure_store.dart';
@@ -20,20 +20,22 @@ void main() {
     for (final f in Directory('lib').listSync(recursive: true))
       if (f is File && f.path.endsWith('.dart')) f,
   ];
-  // Every `const name = '...'` in the app, and the key builders of the layer (`_key`, `_name`).
+  // Every key of the registry (an exact key, or a family's start), and the key builders of the layer
+  // (`_key`, `_name`), each of which gives a key of one family.
   final consts = <String, String>{
-    for (final f in lib)
-      for (final m in RegExp(r"const\s+(\w+)\s*=\s*'([^'$]*)';").allMatches(f.readAsStringSync())) m.group(1)!: m.group(2)!,
+    for (final m in RegExp(r"const (k\w+) = (?:SecureKey|PrefKey|SecureKeys|PrefKeys)\._\('([^']+)'\)")
+        .allMatches(File('lib/src/data/stored_registry.dart').readAsStringSync()))
+      m.group(1)!: m.group(2)!,
   };
   String? resolve(String expr, String src) {
     expr = expr.trim();
-    final literal = RegExp(r"^'([^'$]*)").firstMatch(expr);
-    if (literal != null) return literal.group(1);
+    final family = RegExp(r'^(k\w+)\.of\(').firstMatch(expr);
+    if (family != null) return consts[family.group(1)];
     if (consts.containsKey(expr)) return consts[expr];
     final call = RegExp(r'^(_\w+)\(').firstMatch(expr);
     if (call != null) {
-      final body = RegExp('${call.group(1)}\\([^)]*\\)\\s*=>\\s*\'([^\'\$]*)').firstMatch(src);
-      return body?.group(1);
+      final body = RegExp('${call.group(1)}\\([^)]*\\)\\s*=>\\s*(k\\w+)\\.of\\(').firstMatch(src);
+      return body == null ? null : consts[body.group(1)];
     }
     return null;
   }
@@ -54,12 +56,18 @@ void main() {
     expect(writes, greaterThan(4), reason: 'the guard reads the writes it should');
   });
 
-  test('a key the layer declares is cleared, wherever in the app it is written', () {
-    final declared = <String>{
-      for (final path in _layer)
-        for (final m in RegExp(r"const\s+(\w+)\s*=\s*'([^'$]*)';").allMatches(File(path).readAsStringSync()))
-          if (m.group(2)!.startsWith('ambra.') && !m.group(2)!.contains(' ')) m.group(1)!,
+  test('a key the layer uses is cleared, wherever in the app it is written', () {
+    final layer = [for (final path in _layer) File(path).readAsStringSync()].join('\n');
+    // The preference keys of the registry the layer uses.
+    final prefs = {
+      for (final m in RegExp(r"const (k\w+) = PrefKeys?\._\(").allMatches(File('lib/src/data/stored_registry.dart').readAsStringSync()))
+        m.group(1)!,
     };
+    final declared = <String>{
+      for (final name in prefs)
+        if (RegExp('\\b$name\\b').hasMatch(layer)) name,
+    };
+    expect(declared, isNotEmpty, reason: 'the guard reads the layer\'s keys');
     for (final f in lib) {
       final src = f.readAsStringSync();
       for (final m in _write.allMatches(src)) {

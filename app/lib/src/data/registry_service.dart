@@ -6,6 +6,7 @@ import 'prefs.dart';
 
 import 'api_client.dart';
 import 'config.dart';
+import 'stored_registry.dart';
 
 /// Fetches and caches the public asset registry (ticker / precision / name per
 /// asset id) and merges it into [SeqAssets], so assets outside the built-in demo
@@ -16,7 +17,7 @@ class RegistryService extends ChangeNotifier {
   RegistryService._();
   static final RegistryService instance = RegistryService._();
 
-  static const _kCache = 'ambra.cache.registry';
+  static const _kCache = kCacheRegistryKey;
 
   Future<void> load() async {
     await _applyCached(); // instant, from disk

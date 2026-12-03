@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'api_client.dart';
 import 'format.dart';
 import 'secure_store.dart';
+import 'stored_registry.dart';
 
 /// Wallet-wide reference-currency valuation. Prices are USD-base from /prices;
 /// the user picks a reference (USD, BTC, or any priced ticker) and every amount
@@ -13,7 +14,7 @@ class PriceService extends ChangeNotifier {
   PriceService._();
   static final PriceService instance = PriceService._();
 
-  static const _kRef = 'ambra.refccy';
+  static const _kRef = kRefCurrencyKey;
   final _storage = kSecureStorage;
   Map<String, double> _prices = {}; // TICKER(upper) -> USD price
   String _ref = 'USD';

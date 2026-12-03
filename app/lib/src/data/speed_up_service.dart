@@ -10,6 +10,7 @@ import 'api_client.dart';
 import 'config.dart';
 import 'dev_mode.dart';
 import 'wallet_repository.dart';
+import 'stored_registry.dart';
 
 /// Default mode speeds up, by itself, every Sequentia transaction of the wallet's that waits for a
 /// block (child pays for parent): one that has waited [stuckBlocks] blocks gets a child that spends
@@ -29,8 +30,8 @@ class SpeedUpService {
   static const defaultKvb = 2000.0;
   static const spedUp = 'Taking longer than usual: the wallet paid a little more to speed it up.';
 
-  static const _kBook = 'ambra.sped.book';
-  static const _kChildren = 'ambra.sped.children';
+  static const _kBook = kSpedBookKey;
+  static const _kChildren = kSpedChildrenKey;
 
   /// Each speed-up the wallet made, child -> the transaction it sped up.
   Map<String, String> children = {};

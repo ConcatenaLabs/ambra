@@ -185,7 +185,7 @@ class ChannelMove {
 /// Persistent store of moves whose channel is still owed. Mirrors `PlacedOrders`: one JSON list
 /// under one key, newest first, upserted by id.
 class ChannelMoveStore {
-  static const _key = 'ambra.ln.channelMoves';
+  static const _key = kChannelMovesKey;
 
   /// The owed moves. Throws [SecureStoreUnavailable] when the secure store reads empty but held moves.
   static Future<List<ChannelMove>> list() async {
@@ -282,7 +282,7 @@ class ChannelMoveService {
   /// opening a second one. Removes the record once the channel is active; leaves it in place on
   /// every failure, so the move stays resumable.
   static Future<ChannelJob> drive(ChannelMove rec, {void Function(String)? onStep}) async {
-    await requireThisWallets('ambra.ln.channelMoves', rec.id);
+    await requireThisWallets(kChannelMovesKey, rec.id);
     void say(String s) {
       try {
         onStep?.call(s);

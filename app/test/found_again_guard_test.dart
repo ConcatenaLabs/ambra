@@ -25,13 +25,13 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test('driving every resume reads no found-again list', () async {
-    SharedPreferences.setMockInitialValues({kWalletPresentKey: true});
+    SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true});
     final sim = AndroidFssSim()..install();
     TradeListStore.mirror = MemMirror();
     SecureSession.reset();
     sim.enc['ambra.mnemonic'] = 'test phrase';
     for (final k in FoundAgainStore.listKeys) {
-      sim.enc[foundAgainKey(k)] = jsonEncode([
+      sim.enc[foundAgainKey(k).name] = jsonEncode([
         {'id': 'x-$k', 'state': 'claiming', 'buy': true},
       ]);
     }

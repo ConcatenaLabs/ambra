@@ -14,6 +14,7 @@ import 'package:ambra/src/data/trade_slots.dart';
 import 'package:ambra/src/data/wallet_repository.dart';
 import 'package:ambra/src/rust/api.dart' as core;
 import 'package:ambra/src/rust/frb_generated.dart';
+import 'package:ambra/src/data/stored_registry.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -81,14 +82,14 @@ void main() {
       return f.path;
     };
     sim.enc['ambra.mnemonic'] = kTestPhrase;
-    SharedPreferences.setMockInitialValues({kWalletPresentKey: true});
+    SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true});
   });
   tearDown(SecureSession.reset);
 
   Future<void> upgraded() async {
     await start();
     await start();
-    expect((await SharedPreferences.getInstance()).getBool(kOneModeUpgradedKey), isTrue);
+    expect((await SharedPreferences.getInstance()).getBool(kOneModeUpgradedKey.name), isTrue);
   }
 
   test('a store that fell back and came back: the fallback session writes nothing; the newer encrypted list survives', () async {
@@ -130,11 +131,11 @@ void main() {
   });
 
   test('channel moves an earlier version kept are set aside, and the cold-start drive reads none', () async {
-    sim.enc[kChannelMovesKey] = jsonEncode([
+    sim.enc[kChannelMovesKey.name] = jsonEncode([
       {'id': 'move:n1', 'chain': 'btc', 'ticker': 'BTC', 'amountAtoms': '1000', 'nodeKey': ownNodeKeyForBtc(kTestPhrase), 'startedMs': 1, 'wfp': HiddenAssets.fingerprintOf(kTestPhrase)},
     ]);
     await start();
-    expect(sim.enc.containsKey(kChannelMovesKey), isFalse);
+    expect(sim.enc.containsKey(kChannelMovesKey.name), isFalse);
     expect(await ChannelMoveStore.list(), isEmpty);
     final f = (await FoundAgainStore.all()).single;
     expect(f.listKey, kChannelMovesKey);
@@ -146,7 +147,7 @@ void main() {
 
   test('the cross-chain swap and placed orders stay, and say they came back', () async {
     // As an earlier version wrote it: its Bitcoin refund key is the wallet's, from the first write.
-    sim.enc[kCrossChainKey] = jsonEncode({'step': 'btcLocked', 'seqAsset': 'aa', 'seqAmount': '1', 'btcAmount': '1', 'feeBtc': '1',
+    sim.enc[kCrossChainKey.name] = jsonEncode({'step': 'btcLocked', 'seqAsset': 'aa', 'seqAmount': '1', 'btcAmount': '1', 'feeBtc': '1',
         'btcRefundPub': ownRefund});
     sim.enc['ambra.dex.placed'] = jsonEncode([
       {'covTxid': 'c0', 'covVout': 0, 'pay': 'a', 'receive': 'b', 'sellAtoms': '1', 'recvAtoms': '2', 'makerIndex': 1,
@@ -154,7 +155,7 @@ void main() {
        'expiryLocktime': 5, 'posted': true, 'createdMs': 1},
     ]);
     await start();
-    expect((jsonDecode(sim.enc[kCrossChainKey]!) as Map)['cameBack'], isTrue);
+    expect((jsonDecode(sim.enc[kCrossChainKey.name]!) as Map)['cameBack'], isTrue);
     expect((jsonDecode(sim.enc['ambra.dex.placed']!) as List).single['cameBack'], isTrue);
   });
 }

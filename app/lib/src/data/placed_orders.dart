@@ -6,9 +6,10 @@ import 'config.dart';
 import 'secure_store.dart';
 import 'store_log.dart';
 import 'trade_slots.dart';
+import 'stored_registry.dart';
+export 'stored_registry.dart' show kPlacedOrdersKey;
 
 /// The secure-store key (and file-copy name) of the placed orders.
-const kPlacedOrdersKey = 'ambra.dex.placed';
 
 /// How long a record of an order whose funding was never seen is kept before it clears itself.
 const kUnfundedOrderTtl = Duration(hours: 1);
@@ -151,7 +152,7 @@ const int kVoutUnknown = -1;
 /// copy can replace the list with one that lacks an order.
 class PlacedOrders {
   static final TradeListStore _list =
-      TradeListStore(listKey: kPlacedOrdersKey, legacyKey: 'ambra.dex.placed.single', marked: true);
+      TradeListStore(listKey: kPlacedOrdersKey, legacyKey: kPlacedOrderOldKey, marked: true);
 
   /// The placed orders. Throws [SecureStoreUnavailable] when neither copy can be read but the marker
   /// says there are orders.

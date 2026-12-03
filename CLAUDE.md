@@ -133,15 +133,20 @@ Everything Ambra keeps in its secure store and in its preferences is declared on
 a file copy, whether coins depend on it. The start's check of whether the store opened, the stamping of
 owners, the found-again lists and the lists set aside at "Set up again" all read it. One file touches
 each plugin, `secure_store.dart` for the secure store and `prefs.dart` for the preferences, and each
-refuses a key the registry does not name; `app/test/stored_registry_guard_test.dart` checks that no
-other file imports either plugin or names its class. A new key starts with its entry in the registry. A new kind of record starts with its entry there, and its rows
+takes a key only the registry can make (`SecureKey`, `PrefKey`): an exact key is a constant there, and a
+family (`SecureKeys`, `PrefKeys`) gives a key through `of(suffix)`, so a key the registry does not name,
+or a suffix on an exact key, does not compile. A key found in a store rather than named in code is read
+or removed through `readBack`, which never writes. `app/test/stored_registry_guard_test.dart` checks
+that no other file imports either plugin or names its class, and that every key of the registry is used
+by code; `app/test/keys_written_test.dart` holds the set of keys the start and the services write. A
+new key starts with its constant and entry in the registry. A new kind of record starts with its entry there, and its rows
 in `app/test/owners_by_state_test.dart`. The record stores themselves refuse to change or remove another
 wallet's record.
 
 Every preference the secure layer keeps outside the store starts with a prefix in
 `kSecureLayerPrefixes`, and `clearSecureLayerPrefs` clears them all when the wallet is set up again;
 `app/test/secure_layer_prefs_guard_test.dart` reads every preference write of the layer's modules from
-the source and fails on a key outside them. Whose a kept trade record is, is written in the record
+the source, resolves each key through the registry, and fails on a key outside them. Whose a kept trade record is, is written in the record
 (`wfp`); no other state may decide it, every resume skips another wallet's records
 (`onlyThisWallets`), every action on a stored record checks it first (`requireThisWallets`), and
 `test/owners_by_state_test.dart` holds, for every record type in every state, the field that proves whose

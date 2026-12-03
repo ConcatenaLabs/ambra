@@ -12,6 +12,7 @@ import '../data/subasset_sell_service.dart';
 import '../theme/theme.dart';
 import '../widgets/widgets.dart';
 import '../data/pretty_error.dart';
+import '../data/stored_registry.dart';
 
 /// Sub-asset SELL wizard: pay a Sequentia asset over Lightning, receive Bitcoin (testnet4) via an
 /// on-chain HTLC the wallet CLAIMS with the maker-revealed preimage.
@@ -78,9 +79,9 @@ class _SubassetSellScreenState extends State<SubassetSellScreen> {
       if (widget.recordId != null && widget.recordId!.isNotEmpty) {
         // Shown as its own only when it is the open wallet's (ownerOf); any other is on the found-again list.
         final one = await SubSellStore.load(id: widget.recordId);
-        rec = (await onlyThisWallets('ambra.subasset.sells', [?one], (r) => r.id)).firstOrNull;
+        rec = (await onlyThisWallets(kSubSellsKey, [?one], (r) => r.id)).firstOrNull;
       } else {
-        final all = await onlyThisWallets('ambra.subasset.sells', await SubSellStore.activeAll(), (r) => r.id);
+        final all = await onlyThisWallets(kSubSellsKey, await SubSellStore.activeAll(), (r) => r.id);
         for (final r in all) {
           if (r.asset == widget.asset) {
             rec = r;

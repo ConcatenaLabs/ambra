@@ -17,6 +17,7 @@ import 'package:ambra/src/data/trade_slots.dart';
 import 'package:ambra/src/data/xchain_swap_service.dart';
 import 'package:ambra/src/rust/api.dart' as core;
 import 'package:ambra/src/rust/frb_generated.dart';
+import 'package:ambra/src/data/stored_registry.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -58,14 +59,14 @@ void main() {
 
   group('the cross-chain swap', () {
     test('another wallet\'s does not block a new one, cannot be cleared from this wallet, and is never written over', () async {
-      sim.enc[kCrossChainKey] = jsonEncode(lift(theirRefund));
+      sim.enc[kCrossChainKey.name] = jsonEncode(lift(theirRefund));
       expect(await XchainStore.inFlightWithFunds(), isNull, reason: 'it does not block a new swap');
       expect(await XchainStore.load(), isNull, reason: 'not shown as this wallet\'s');
       await expectLater(XchainStore.clear(), throwsA(isA<StateError>()));
-      expect(jsonDecode(sim.enc[kCrossChainKey]!)['btcRefundPub'], theirRefund, reason: 'not cleared');
+      expect(jsonDecode(sim.enc[kCrossChainKey.name]!)['btcRefundPub'], theirRefund, reason: 'not cleared');
       // A new swap of this wallet: the other one is set aside first, as that wallet's.
       await XchainStore.save(XchainSwapRecord.fromJson(lift(ourRefund, step: 'secretReady', hash: 'bb')));
-      expect(jsonDecode(sim.enc[kCrossChainKey]!)['wfp'], kTestWalletFp);
+      expect(jsonDecode(sim.enc[kCrossChainKey.name]!)['wfp'], kTestWalletFp);
       final found = await FoundAgainStore.all(phrase: kTestPhrase);
       expect(found.single.listKey, kCrossChainKey);
       expect(found.single.owned, isFalse);
@@ -73,26 +74,26 @@ void main() {
     });
 
     test('at a start, another wallet\'s is set aside and this wallet\'s older one is stamped', () async {
-      sim.enc[kCrossChainKey] = jsonEncode(lift(theirRefund));
+      sim.enc[kCrossChainKey.name] = jsonEncode(lift(theirRefund));
       await stampOwners(phrase: kTestPhrase);
-      expect(sim.enc.containsKey(kCrossChainKey), isFalse);
+      expect(sim.enc.containsKey(kCrossChainKey.name), isFalse);
       expect((await FoundAgainStore.all(phrase: _removed)).single.owned, isTrue);
-      sim.enc[kCrossChainKey] = jsonEncode(lift(ourRefund, hash: 'bb'));
+      sim.enc[kCrossChainKey.name] = jsonEncode(lift(ourRefund, hash: 'bb'));
       await stampOwners(phrase: kTestPhrase);
-      expect(jsonDecode(sim.enc[kCrossChainKey]!)['wfp'], kTestWalletFp);
+      expect(jsonDecode(sim.enc[kCrossChainKey.name]!)['wfp'], kTestWalletFp);
       expect((await XchainStore.inFlightWithFunds())?.hashHex, 'bb' * 32);
     });
 
     test('resumed into an empty slot only, by the wallet it belongs to', () async {
-      sim.enc[kCrossChainKey] = jsonEncode(lift(theirRefund));
+      sim.enc[kCrossChainKey.name] = jsonEncode(lift(theirRefund));
       await stampOwners(phrase: kTestPhrase);
       final f = (await FoundAgainStore.all(phrase: _removed)).single;
-      sim.enc[kCrossChainKey] = jsonEncode({...lift(ourRefund, hash: 'bb'), 'wfp': kTestWalletFp});
+      sim.enc[kCrossChainKey.name] = jsonEncode({...lift(ourRefund, hash: 'bb'), 'wfp': kTestWalletFp});
       SecureSession.walletFp = HiddenAssets.fingerprintOf(_removed);
       await expectLater(FoundAgainStore.restore(f, phrase: _removed), throwsA(predicate((e) => '$e'.contains(kCrossChainBusy))));
-      sim.enc.remove(kCrossChainKey);
+      sim.enc.remove(kCrossChainKey.name);
       await FoundAgainStore.restore(f, phrase: _removed);
-      expect(jsonDecode(sim.enc[kCrossChainKey]!)['btcRefundPub'], theirRefund);
+      expect(jsonDecode(sim.enc[kCrossChainKey.name]!)['btcRefundPub'], theirRefund);
     });
   });
 
@@ -142,7 +143,7 @@ void main() {
 
     test('a write over another wallet\'s record, and the sweeps', () async {
       final r = theirs('ambra.subasset.buys', {'step': 'secretReady'});
-      final store = TradeListStore(listKey: 'ambra.subasset.buys', legacyKey: 'ambra.subasset.buy.active');
+      final store = TradeListStore(listKey: kSubBuysKey, legacyKey: kSubBuyOldKey);
       await expectLater(store.upsert({...r, 'step': 'failed', 'wfp': null}), refused);
       await store.removeWhere((_) => true, reason: 'a sweep');
       expect(jsonDecode(sim.enc['ambra.subasset.buys']!), hasLength(1), reason: 'a sweep removes only this wallet\'s');
@@ -158,7 +159,7 @@ void main() {
     });
 
     test('a channel move', () async {
-      sim.enc[kChannelMovesKey] = jsonEncode([
+      sim.enc[kChannelMovesKey.name] = jsonEncode([
         {'id': 'move:x', 'chain': 'btc', 'ticker': 'BTC', 'amountAtoms': '1', 'nodeKey': 'btc:x', 'startedMs': 1,
           'wfp': HiddenAssets.fingerprintOf(_removed)},
       ]);

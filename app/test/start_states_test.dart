@@ -12,7 +12,6 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:ambra/src/data/node_config.dart' show kNodeResetByUpdateKey;
 import 'package:ambra/src/data/channel_move_service.dart';
 import 'package:ambra/src/data/lightning_service.dart';
 import 'package:ambra/src/data/lsp_client.dart';
@@ -24,6 +23,7 @@ import 'package:ambra/src/data/trade_slots.dart';
 import 'package:ambra/src/data/wallet_repository.dart';
 import 'package:ambra/src/rust/api.dart' as core;
 import 'package:ambra/src/rust/frb_generated.dart';
+import 'package:ambra/src/data/stored_registry.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -148,9 +148,9 @@ Map<String, Object> seed(H h) {
     case H.h2:
       prefs['ambra.cache.balances'] = '[]';
     case H.h3:
-      prefs[kWalletPresentKey] = true;
+      prefs[kWalletPresentKey.name] = true;
     case H.h4a:
-      prefs[kWalletPresentKey] = false;
+      prefs[kWalletPresentKey.name] = false;
       prefs['ambra.cache.balances'] = '[]'; // a sync that finished after Remove
     case H.h4b:
       File('${scan.path}/000000000000').writeAsStringSync('update');
@@ -192,7 +192,7 @@ Future<Shows> start() async {
   return r.storageUnavailable ? Shows.sc : (r.hasWallet ? Shows.a : Shows.w);
 }
 
-Future<bool> done() async => (await SharedPreferences.getInstance()).getBool(kOneModeUpgradedKey) == true;
+Future<bool> done() async => (await SharedPreferences.getInstance()).getBool(kOneModeUpgradedKey.name) == true;
 
 Future<void> setUpPhone(H h) async {
   sim = AndroidFssSim()..install();
@@ -228,7 +228,7 @@ Future<void> setUpPhone(H h) async {
 /// Every id in the live list and the found-again list of the submarine swaps.
 Future<List<String>> submarineIds() async => [
       for (final r in await SubswapStore.loadAll()) r.id,
-      for (final f in await FoundAgainStore.all()) if (f.listKey == 'ambra.subswaps') f.id,
+      for (final f in await FoundAgainStore.all()) if (f.listKey == kSubswapsKey) f.id,
     ];
 
 void main() {
@@ -264,11 +264,11 @@ void main() {
             final n = sim.reads.length;
             await SubswapService.resume();
             expect(sim.reads.length, n, reason: 'a degraded session drives nothing by itself');
-            expect(sim.enc.containsKey(kOneModeCheckKey), isFalse);
+            expect(sim.enc.containsKey(kOneModeCheckKey.name), isFalse);
             if (SecureSession.state == SecureState.unavailable) {
               // The store did not open: nothing the upgrade covers is written.
               await expectLater(
-                  TradeListStore(listKey: 'ambra.subswaps', legacyKey: 'ambra.subswap.active').upsert({'id': 'new'}),
+                  TradeListStore(listKey: kSubswapsKey, legacyKey: kSubswapOldKey).upsert({'id': 'new'}),
                   throwsA(isA<SecureStoreUnavailable>()));
               await expectLater(PlacedOrders.put(PlacedCovenant.fromJson({...oldOrder(), 'covenantSpkHex': 'dd'})),
                   throwsA(isA<SecureStoreUnavailable>()));
@@ -277,7 +277,7 @@ void main() {
           expect(sim.reads.length, greaterThan(readsBefore));
           if (cell.degraded && SecureSession.state == SecureState.unavailable) {
             // The store did not open: nothing at all is written to it, by any path.
-            await expectLater(kSecureStorage.write(key: 'any', value: 'v'), throwsA(isA<SecureStoreUnavailable>()));
+            await expectLater(kSecureStorage.write(key: kRefCurrencyKey, value: 'v'), throwsA(isA<SecureStoreUnavailable>()));
             await expectLater(WalletRepository.instance.persistNewWallet('another phrase'), throwsA(isA<SecureStoreUnavailable>()));
           }
           if (s == S.s1 && !cell.degraded && h != H.h0) {
@@ -285,7 +285,7 @@ void main() {
             expect((await SubswapStore.loadAll()).map((r) => r.id), ['live']);
             expect((await FoundAgainStore.all()).map((f) => f.id).toSet(), {'done1', 'legacy-ambra.subswap.active'});
             expect(sim.enc.containsKey('ambra.node.origin'), isFalse);
-            expect(sim.enc[kOneModeCheckKey], kOneModeCheckValue);
+            expect(sim.enc[kOneModeCheckKey.name], kOneModeCheckValue);
             // The next start finds the check and sets the flag, and changes nothing else.
             final before = Map.of(sim.enc);
             await start();
@@ -298,7 +298,7 @@ void main() {
             final next = expected(S.s1, h, f)!;
             expect(await start(), next.shows);
             if (!next.degraded) {
-              expect((await FoundAgainStore.all()).where((x) => x.listKey == 'ambra.subswaps').map((x) => x.id).toSet(),
+              expect((await FoundAgainStore.all()).where((x) => x.listKey == kSubswapsKey).map((x) => x.id).toSet(),
                   {'done1', 'legacy-ambra.subswap.active'});
             }
           }
@@ -333,7 +333,7 @@ void main() {
       };
       expect(await start(), Shows.a, reason: 'the phrase read back');
       sim.enc.remove('ambra.mnemonic');
-      sim.enc[kOneModeCheckKey] = kOneModeCheckValue;
+      sim.enc[kOneModeCheckKey.name] = kOneModeCheckValue;
       expect(await start(), Shows.w, reason: 'the check value read back');
       expect(SecureSession.state, SecureState.healthy);
     });
@@ -371,7 +371,7 @@ void main() {
           expect(ids.length, 3, reason: 'kill $k: nothing doubled');
           expect((await SubswapStore.loadAll()).map((r) => r.id), ['live'], reason: 'kill $k');
           expect(sim.enc.containsKey('ambra.node.origin'), isFalse, reason: 'kill $k');
-          expect((await SharedPreferences.getInstance()).getBool(kNodeResetByUpdateKey), isTrue, reason: 'kill $k');
+          expect((await SharedPreferences.getInstance()).getBool(kNodeResetByUpdateKey.name), isTrue, reason: 'kill $k');
           final orders = await PlacedOrders.list();
           expect(orders.map((o) => o.id), ['5120${'cc' * 32}'], reason: 'kill $k');
           expect(jsonDecode(mirror.files['ambra.dex.placed']!), hasLength(1), reason: 'kill $k');
@@ -384,7 +384,7 @@ void main() {
   group('upgrade states', () {
     test('checked: the next start sets the flag and sorts nothing again', () async {
       await setUpPhone(H.h3);
-      sim.enc[kOneModeCheckKey] = kOneModeCheckValue;
+      sim.enc[kOneModeCheckKey.name] = kOneModeCheckValue;
       final before = Map.of(sim.enc);
       await start();
       expect(await done(), isTrue);
@@ -412,13 +412,13 @@ void main() {
       expect(await done(), isFalse);
       // The person creates a wallet, sets a node and trades in the first session.
       await WalletRepository.instance.persistNewWallet('fresh phrase');
-      await kSecureStorage.write(key: 'ambra.node.origin', value: 'http://my-node');
-      await TradeListStore(listKey: 'ambra.subswaps', legacyKey: 'ambra.subswap.active').upsert(liveRec);
+      await kSecureStorage.write(key: kNodeOriginKey, value: 'http://my-node');
+      await TradeListStore(listKey: kSubswapsKey, legacyKey: kSubswapOldKey).upsert(liveRec);
       mirror.files.remove('ambra.subswaps'); // even a lost file copy changes nothing
       await start();
       await start();
       expect(await done(), isTrue);
-      expect(await kSecureStorage.read(key: 'ambra.node.origin'), 'http://my-node');
+      expect(await kSecureStorage.read(key: kNodeOriginKey), 'http://my-node');
       expect((await SubswapStore.loadAll()).map((r) => r.id), ['live']);
       expect(await FoundAgainStore.all(), isEmpty);
     });
@@ -471,9 +471,9 @@ void main() {
     for (final only in [kChannelMovesKey, kCrossChainKey]) {
       test('only the phrase refused, and $only reads beside it: never Set up again, across a boot', () async {
         await setUpPhone(H.h0);
-        SharedPreferences.setMockInitialValues({kWalletPresentKey: true});
+        SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true});
         sim.enc['ambra.mnemonic'] = kTestPhrase;
-        sim.enc[only] = only == kChannelMovesKey
+        sim.enc[only.name] = only == kChannelMovesKey
             ? jsonEncode([{'id': 'move:x', 'chain': 'btc', 'ticker': 'BTC', 'amountAtoms': '1', 'nodeKey': 'btc:x', 'startedMs': 1}])
             : jsonEncode({'step': 'btcLocked', 'hashHex': 'aa' * 32, 'btcRefundPub': '02aa'});
         sim.refuse.add('ambra.mnemonic');
@@ -483,7 +483,7 @@ void main() {
           expect(WalletRepository.instance.phraseUnreadable, isTrue, reason: 'start $n');
           expect(WalletRepository.instance.canSetUpAgain, isFalse, reason: 'start $n');
         }
-        expect(sim.enc[only], isNotNull, reason: 'still there, still readable');
+        expect(sim.enc[only.name], isNotNull, reason: 'still there, still readable');
       });
     }
 
@@ -492,7 +492,7 @@ void main() {
       // The first start after the update, the keystore key gone: the encrypted store does not open, the
       // plugin reads its plain mode, and a value the earlier version left there throws with the key.
       await setUpPhone(H.h0);
-      SharedPreferences.setMockInitialValues({kWalletPresentKey: true});
+      SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true});
       sim.enc['ambra.mnemonic'] = kTestPhrase;
       sim.enc['ambra.subasset.sells'] = jsonEncode([{'id': 'sale1', 'step': 'claiming', 'asset': 'aa', 'wfp': kTestWalletFp}]);
       sim.plain['ambra.refccy'] = 'EUR';
@@ -516,7 +516,7 @@ void main() {
       // cannot name it, so this phone is treated as one whose store did not open. It costs the pairings.
       await setUpPhone(H.h0);
       final sites = 'ambra.sites.$kTestWalletFp';
-      SharedPreferences.setMockInitialValues({kWalletPresentKey: true});
+      SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true});
       sim.enc['ambra.mnemonic'] = kTestPhrase;
       sim.enc[sites] = '[{"pairing":1}]';
       sim.refuse.add('ambra.mnemonic');
@@ -531,12 +531,12 @@ void main() {
     test('with no wallet open, no store writes a record', () async {
       await setUpPhone(H.h0);
       SecureSession.walletFp = null;
-      final store = TradeListStore(listKey: 'ambra.subswaps', legacyKey: 'ambra.subswap.active');
+      final store = TradeListStore(listKey: kSubswapsKey, legacyKey: kSubswapOldKey);
       await expectLater(store.upsert(rec('none', SubState.starting).toJson()), throwsA(isA<StateError>()));
       await expectLater(ChannelMoveStore.put(ChannelMove(id: 'move:n', chain: 'btc', asset: null, ticker: 'BTC',
           amountAtoms: '1', nodeKey: 'n', pollPath: null, startedMs: 1)), throwsA(isA<StateError>()));
       expect(sim.enc.containsKey('ambra.subswaps'), isFalse);
-      expect(sim.enc.containsKey(kChannelMovesKey), isFalse);
+      expect(sim.enc.containsKey(kChannelMovesKey.name), isFalse);
     });
 
     test('a start with no wallet has no wallet open', () async {
@@ -580,7 +580,7 @@ void main() {
       await setUpPhone(H.h3);
       await start();
       await start();
-      await TradeListStore(listKey: 'ambra.subswaps', legacyKey: 'ambra.subswap.active').upsert(liveRec);
+      await TradeListStore(listKey: kSubswapsKey, legacyKey: kSubswapOldKey).upsert(liveRec);
       expect(jsonDecode(mirror.files['ambra.subswaps']!).first['wfp'], isNotNull, reason: 'the owner is written in');
       await faultAcrossARestart();
       await setUpAgainAndReopen();
@@ -602,7 +602,7 @@ void main() {
       await setUpPhone(H.h3);
       await start();
       await start();
-      await TradeListStore(listKey: 'ambra.subswaps', legacyKey: 'ambra.subswap.active').upsert(liveRec);
+      await TradeListStore(listKey: kSubswapsKey, legacyKey: kSubswapOldKey).upsert(liveRec);
       await faultAcrossARestart();
       await setUpAgainAndReopen();
       await WalletRepository.instance.persistNewWallet('another phrase');
@@ -712,7 +712,7 @@ void main() {
       await start();
       final settled = rec('a', SubState.settled).toJson();
       final other = rec('b', SubState.settled).toJson();
-      final store = TradeListStore(listKey: 'ambra.subswaps', legacyKey: 'ambra.subswap.active');
+      final store = TradeListStore(listKey: kSubswapsKey, legacyKey: kSubswapOldKey);
       await store.upsert(settled);
       await store.upsert(other);
       await SubswapService.resume(byPerson: true, onlyId: 'a');
@@ -724,7 +724,7 @@ void main() {
       await setUpPhone(H.h3);
       await start();
       await start();
-      final store = TradeListStore(listKey: 'ambra.subswaps', legacyKey: 'ambra.subswap.active');
+      final store = TradeListStore(listKey: kSubswapsKey, legacyKey: kSubswapOldKey);
       await store.upsert(rec('mine', SubState.settled).toJson());
       await store.upsert({...rec('theirs', SubState.settled).toJson(), 'wfp': 'a removed wallet'});
       await SubswapService.resume();
@@ -769,27 +769,27 @@ void main() {
         expect(sim.enc['ambra.subswaps'], newer);
         expect(jsonDecode(mirror.files['ambra.subswaps']!).single['rev'], 6);
         await expectLater(
-            TradeListStore(listKey: 'ambra.subswaps', legacyKey: 'ambra.subswap.active').upsert({'id': 'x'}),
+            TradeListStore(listKey: kSubswapsKey, legacyKey: kSubswapOldKey).upsert({'id': 'x'}),
             throwsA(isA<SecureStoreUnavailable>().having((e) => e.unreadable, 'unreadable', isTrue)));
       }
       // The value itself is never written over or deleted this session, and the list is not served
       // from its older copy.
-      await expectLater(kSecureStorage.write(key: 'ambra.subswaps', value: '[]'), throwsA(isA<SecureStoreUnavailable>()));
-      await expectLater(kSecureStorage.delete(key: 'ambra.subswaps'), throwsA(isA<SecureStoreUnavailable>()));
-      await expectLater(TradeListStore(listKey: 'ambra.subswaps', legacyKey: 'ambra.subswap.active').readAll(),
+      await expectLater(kSecureStorage.write(key: kSubswapsKey, value: '[]'), throwsA(isA<SecureStoreUnavailable>()));
+      await expectLater(kSecureStorage.delete(key: kSubswapsKey), throwsA(isA<SecureStoreUnavailable>()));
+      await expectLater(TradeListStore(listKey: kSubswapsKey, legacyKey: kSubswapOldKey).readAll(),
           throwsA(isA<SecureStoreUnavailable>()));
       // Another list is written by the person's own claim as built.
-      await TradeListStore(listKey: 'ambra.subasset.sells', legacyKey: 'ambra.subasset.sell.active')
+      await TradeListStore(listKey: kSubSellsKey, legacyKey: kSubSellOldKey)
           .upsert({'id': 's1', 'step': 'claimed'});
       expect(sim.enc['ambra.subasset.sells'], contains('claimed'));
       // Unreadable across a phone restart: its saved copy can be used, and is set aside, not adopted.
       expect((await UnreadableLists.current()).single.earned, isFalse);
-      await expectLater(UnreadableLists.useSavedCopy('ambra.subswaps'), throwsA(isA<StateError>()),
+      await expectLater(UnreadableLists.useSavedCopy(kSubswapsKey), throwsA(isA<StateError>()),
           reason: 'not before a phone restart');
       boot = 'i1:b2';
       await start();
       expect((await UnreadableLists.current()).single.earned, isTrue);
-      await UnreadableLists.useSavedCopy('ambra.subswaps');
+      await UnreadableLists.useSavedCopy(kSubswapsKey);
       expect(sim.enc.containsKey('ambra.subswaps'), isFalse, reason: 'the value moved aside');
       expect(support.listSync().whereType<File>().where((f) => f.path.contains('.kept-ambra.subswaps-')), hasLength(1));
       expect(keptFiles.files['ambra.subswaps'], contains('"rev":6'));
@@ -802,7 +802,7 @@ void main() {
       await start();
       await start();
       expect(await done(), isTrue);
-      expect(sim.enc[kOneModeCheckKey], kOneModeCheckValue);
+      expect(sim.enc[kOneModeCheckKey.name], kOneModeCheckValue);
       await WalletRepository.instance.removeWallet();
       for (var n = 1; n <= 2; n++) {
         expect(await start(), Shows.w, reason: 'after Remove, start $n');
@@ -845,8 +845,8 @@ void main() {
     test('the background job\'s engine writes nothing to the secure store', () async {
       await setUpPhone(H.h3);
       SecureSession.backgroundReadOnly = true;
-      expect(await kSecureStorage.read(key: 'ambra.mnemonic'), kTestPhrase);
-      await expectLater(kSecureStorage.write(key: 'ambra.node.origin', value: 'x'), throwsA(isA<SecureStoreUnavailable>()));
+      expect(await kSecureStorage.read(key: kMnemonicKey), kTestPhrase);
+      await expectLater(kSecureStorage.write(key: kNodeOriginKey, value: 'x'), throwsA(isA<SecureStoreUnavailable>()));
       expect(File('lib/main.dart').readAsStringSync(), contains('SecureSession.backgroundReadOnly = true;'));
     });
 
@@ -864,7 +864,7 @@ void main() {
         expect((await SubswapStore.loadAll()).single.preimageHex, 'cd' * 32);
         expect((await FoundAgainStore.all()).where((f) => f.id == 'live'), isEmpty,
             reason: 'the older version is dropped, not set aside');
-        expect(sim.enc[foundAgainKey('ambra.subswaps')] ?? '', isNot(contains('"rev":4')));
+        expect(sim.enc[foundAgainKey(kSubswapsKey).name] ?? '', isNot(contains('"rev":4')));
       }
     });
 
@@ -883,7 +883,7 @@ void main() {
     test('every write raises the revision', () async {
       await setUpPhone(H.h3);
       await start(); // the earlier version's records are given their owner first, as on a phone
-      final store = TradeListStore(listKey: 'ambra.subswaps', legacyKey: 'ambra.subswap.active');
+      final store = TradeListStore(listKey: kSubswapsKey, legacyKey: kSubswapOldKey);
       await store.upsert({...liveRec});
       await store.upsert({...liveRec, 'detail': 'later'});
       expect((jsonDecode(sim.enc['ambra.subswaps']!) as List).singleWhere((r) => r['id'] == 'live')['rev'], 2);
@@ -902,10 +902,10 @@ void main() {
       await start();
       sim.enc['ambra.subswaps'] = jsonEncode([liveRec]);
       mirror.files['ambra.subswaps'] = sim.enc['ambra.subswaps']!;
-      sim.enc[foundAgainKey('ambra.subswaps')] = jsonEncode([{...liveRec, 'state': 'paying', 'preimageHex': ''}]);
+      sim.enc[foundAgainKey(kSubswapsKey).name] = jsonEncode([{...liveRec, 'state': 'paying', 'preimageHex': ''}]);
       expect(await FoundAgainStore.all(), isEmpty);
-      final raw = jsonDecode(sim.enc[foundAgainKey('ambra.subswaps')]!) as List;
-      await FoundAgainStore.restore(FoundAgain(listKey: 'ambra.subswaps', record: (raw.single as Map).cast<String, dynamic>()));
+      final raw = jsonDecode(sim.enc[foundAgainKey(kSubswapsKey).name]!) as List;
+      await FoundAgainStore.restore(FoundAgain(listKey: kSubswapsKey, record: (raw.single as Map).cast<String, dynamic>()));
       expect((await SubswapStore.loadAll()).single.preimageHex, 'cd' * 32);
     });
 

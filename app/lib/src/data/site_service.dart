@@ -24,6 +24,7 @@ import 'site_orders.dart';
 import 'wallet_cache.dart';
 import 'wallet_repository.dart';
 import 'secure_store.dart';
+import 'stored_registry.dart';
 
 class FfiSiteCrypto implements SiteCrypto {
   const FfiSiteCrypto();
@@ -46,7 +47,7 @@ class FfiSiteCrypto implements SiteCrypto {
 
 /// The pairings of the open wallet, in secure storage (each holds its pairing's secret key).
 class SecureSiteStore implements SiteStore {
-  String get _key => 'ambra.sites.${DevMode.instance.tag ?? 'default'}';
+  SecureKey get _key => kSitesKeys.of(DevMode.instance.tag ?? 'default');
   /// The pairings. Throws [SecureStoreUnavailable] when the secure store reads empty but held some.
   @override
   Future<List<SitePairing>> load() async {
@@ -114,7 +115,7 @@ class AmbraSites {
     final tag = DevMode.instance.tag ?? 'default';
     if (_orders != null && _ordersTag == tag) return _orders!;
     final engine = appTradeEngine(walletTag: tag);
-    final key = 'ambra.siteorders.$tag';
+    final key = kSiteOrdersKeys.of(tag);
     const reads = {'schedule', 'orders'};
     _ordersTag = tag;
     return _orders = SiteOrders(SiteOrderDeps(

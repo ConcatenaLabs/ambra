@@ -12,6 +12,7 @@ import 'xchain_client.dart';
 import 'secure_store.dart';
 import 'store_log.dart';
 import 'trade_slots.dart' show Owner, isOpenWallets, kNoWalletOpen, ownerOf, refusalFor, setCrossChainAside;
+import 'stored_registry.dart';
 
 /// Bitcoin confirmation depth required on the SEQ leg's anchor before revealing
 /// the preimage (D). 1 = the same security as accepting that much BTC at 1 conf;
@@ -164,7 +165,7 @@ class XchainSwapRecord {
 /// storage). One in-flight swap at a time keeps the wizard + recovery simple.
 class XchainStore {
   XchainStore._();
-  static const _key = 'ambra.xchain.active';
+  static const _key = kCrossChainKey;
 
   /// The open wallet's swap in progress, or null. Another wallet's is not this wallet's to show, block a
   /// new swap with, or clear ([isOpenWallets]). Throws [SecureStoreUnavailable] when the secure store

@@ -7,15 +7,16 @@ import 'package:ambra/src/data/trade_slots.dart';
 import 'package:ambra/src/screens/found_again_card.dart';
 import 'package:ambra/src/data/wallet_repository.dart';
 import 'package:ambra/src/screens/storage_unavailable_screen.dart';
+import 'package:ambra/src/data/stored_registry.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   testWidgets('each record set aside is listed in plain words, with Resume and Dismiss', (t) async {
     final items = [
-      FoundAgain(listKey: 'ambra.subswaps', record: {'id': 'r1', 'broadcastAt': DateTime.utc(2026, 8, 3, 12).millisecondsSinceEpoch}),
-      const FoundAgain(listKey: 'ambra.bridges', record: {'id': 'b1'}),
-      const FoundAgain(listKey: 'ambra.ln.takes', record: {'id': 'l1'}),
+      FoundAgain(listKey: kSubswapsKey, record: {'id': 'r1', 'broadcastAt': DateTime.utc(2026, 8, 3, 12).millisecondsSinceEpoch}),
+      const FoundAgain(listKey: kBridgesKey, record: {'id': 'b1'}),
+      const FoundAgain(listKey: kLnTakesKey, record: {'id': 'l1'}),
     ];
     await t.pumpWidget(MaterialApp(home: Scaffold(body: ListView(children: [FoundAgainCard(load: () async => items)]))));
     await t.pumpAndSettle();
@@ -42,7 +43,7 @@ void main() {
   });
 
   testWidgets('Dismiss says coins can be lost', (t) async {
-    final items = [const FoundAgain(listKey: 'ambra.subswaps', record: {'id': 'r1'})];
+    final items = [const FoundAgain(listKey: kSubswapsKey, record: {'id': 'r1'})];
     await t.pumpWidget(MaterialApp(home: Scaffold(body: ListView(children: [FoundAgainCard(load: () async => items)]))));
     await t.pumpAndSettle();
     await t.tap(find.byKey(const ValueKey('foundAgainDismiss-r1')));
@@ -53,8 +54,8 @@ void main() {
 
   testWidgets('a record whose wallet cannot be told says so, and is never called another wallet\'s', (t) async {
     final items = [
-      const FoundAgain(listKey: 'ambra.subasset.sells', record: {'id': 'u1'}, owned: false, ownerUnknown: true),
-      const FoundAgain(listKey: 'ambra.subasset.sells', record: {'id': 'o1'}, owned: false),
+      const FoundAgain(listKey: kSubSellsKey, record: {'id': 'u1'}, owned: false, ownerUnknown: true),
+      const FoundAgain(listKey: kSubSellsKey, record: {'id': 'o1'}, owned: false),
     ];
     await t.pumpWidget(MaterialApp(home: Scaffold(body: ListView(children: [FoundAgainCard(load: () async => items)]))));
     await t.pumpAndSettle();

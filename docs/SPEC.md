@@ -69,8 +69,9 @@ copy, moves the plugin's file aside (renamed, not deleted), clears everything th
 outside the store, and closes the app. The next start finds a new, empty store, as on a fresh phone,
 and the person restores their wallet from its phrase. Nothing set aside comes back by itself: each kept
 record is listed on the Swap tab and resumed only by the person's tap, and only into the wallet it
-belongs to. A trade record carries its wallet's fingerprint from the moment it is written; a record
-written before that is the wallet's when a key in it derives from the wallet's phrase, whether or not
+belongs to. A trade record carries its wallet's fingerprint from the moment it is written, and names the
+wallet's own Lightning node by the key the wallet derives from its phrase, never by the LSP's answer;
+a record written before that is the wallet's when a key in it derives from the wallet's phrase, whether or not
 a start has yet written that down; it is another wallet's only when its fingerprint or a key in it
 shows a different wallet, and otherwise Ambra says it cannot tell whose it is. Ambra also cannot tell
 when the fingerprint and the key disagree, or when deriving the key fails: a record that names the

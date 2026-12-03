@@ -29,6 +29,7 @@ import 'trade_receipts.dart';
 import 'trade_slots.dart';
 import 'secure_store.dart';
 import 'store_log.dart';
+import 'stored_registry.dart';
 
 /// The LSP's /swap timeout (LspClient.swap posts with a 90s timeout). A persisted in-flight record OLDER
 /// than this can no longer be racing a live POST in any process, so restart-resolution may judge it.
@@ -143,7 +144,7 @@ class LnTakeRecord {
 /// NOT count toward the shared trade-slot bound — they exist only to keep interrupted takes VISIBLE.
 class LnTakeStore {
   LnTakeStore._();
-  static final TradeListStore _list = TradeListStore(listKey: 'ambra.ln.takes', legacyKey: 'ambra.ln.active');
+  static final TradeListStore _list = TradeListStore(listKey: kLnTakesKey, legacyKey: kLnTakeOldKey);
 
   /// Every persisted take record (undecodable entries skipped; a pure-LN record protects no funds).
   static Future<List<LnTakeRecord>> loadAll() async {
@@ -371,7 +372,7 @@ class LnTakeService {
       storeLog('ln_take: resume skipped - secure store not readable this session');
       return const [];
     }
-    final recs = await onlyThisWallets('ambra.ln.takes', await LnTakeStore.loadAll(), (r) => r.id);
+    final recs = await onlyThisWallets(kLnTakesKey, await LnTakeStore.loadAll(), (r) => r.id);
     final out = <LnStaleVerdict>[];
     for (final rec in recs) {
       final v = await _resolveOne(rec, nowMs: nowMs);
@@ -411,7 +412,7 @@ class LnTakeService {
 
   /// Dismiss ONE surfaced record (nothing was committed — pure-LN holds no client-side funds).
   static Future<void> dismiss(LnTakeRecord rec) async {
-    await requireThisWallets('ambra.ln.takes', rec.id);
+    await requireThisWallets(kLnTakesKey, rec.id);
     await LnTakeStore.remove(rec.id, reason: 'user dismissed (pure-LN holds no client-side funds)');
   }
 

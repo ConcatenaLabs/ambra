@@ -25,13 +25,13 @@
 
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show kReleaseMode, visibleForTesting;
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 import 'prefs.dart';
-import 'store_log.dart';
-import 'stored_registry.dart' show StoredIn, storedNames;
+import 'stored_registry.dart';
+export 'stored_registry.dart' show kOneModeUpgradedKey, kOneModeFromStartKey, kOneModeCheckKey;
 
 /// The plugin, in its one mode: Android encrypted preferences (Keystore-backed), the iOS Keychain
 /// readable after the first unlock (so a background task can read it), this device only.
@@ -51,51 +51,51 @@ class SecureStore {
   AndroidOptions get aOptions => _plugin.aOptions;
 
   /// A read the plugin refuses marks [key] unreadable for the session ([SecureSession.unreadable]).
-  Future<String?> read({required String key}) async {
+  Future<String?> read({required SecureKey key}) => _read(key.name);
+
+  Future<String?> _read(String name) async {
     try {
-      final v = await _plugin.read(key: key);
+      final v = await _plugin.read(key: name);
       // Read now: it is known again, so a write computed from it loses nothing.
-      SecureSession.unreadable.remove(key);
+      SecureSession.unreadable.remove(name);
       return v;
     } catch (_) {
-      SecureSession.unreadable.add(key);
-      throw SecureStoreUnavailable(key, unreadable: true);
+      SecureSession.unreadable.add(name);
+      throw SecureStoreUnavailable(name, unreadable: true);
     }
   }
 
-  Future<bool> containsKey({required String key}) => _plugin.containsKey(key: key);
+  Future<bool> containsKey({required SecureKey key}) => _plugin.containsKey(key: key.name);
+
+  /// Every entry, by name.
   Future<Map<String, String>> readAll() => _plugin.readAll();
 
-  Future<void> write({required String key, required String? value}) async {
-    _refuse(key);
-    if (!_named(key)) return;
-    await _plugin.write(key: key, value: value);
+  Future<void> write({required SecureKey key, required String? value}) async {
+    _refuse(key.name);
+    await _plugin.write(key: key.name, value: value);
   }
 
-  Future<void> delete({required String key}) async {
-    _refuse(key);
-    if (!_named(key)) return;
-    await _plugin.delete(key: key);
+  Future<void> delete({required SecureKey key}) => _delete(key.name);
+
+  Future<void> _delete(String name) async {
+    _refuse(name);
+    await _plugin.delete(key: name);
+  }
+
+  /// The value under [name], a key found in the store ([readAll]) rather than named in code; with
+  /// [remove], the entry is removed instead. Nothing is ever written through this.
+  Future<String?> readBack(String name, {bool remove = false}) async {
+    if (!remove) return _read(name);
+    await _delete(name);
+    return null;
   }
 
   /// A recovery phrase the person set (restored or created): it is not computed from any read, so it
   /// may be written over a phrase that could not be read. Nothing is written where the store did not open.
-  Future<void> writePhrase({required String key, required String value}) async {
-    if (!_named(key)) return;
-    if (!SecureSession.canWrite) throw SecureStoreUnavailable(key);
-    await _plugin.write(key: key, value: value);
-    SecureSession.unreadable.remove(key);
-  }
-
-  /// Whether the registry (`stored_registry.dart`) names [key] as kept in the secure store; refuses it
-  /// otherwise: a thrown error in tests and debug builds; in a release build it is logged and nothing is
-  /// written. This file is the only one that touches the plugin (`stored_registry_guard_test.dart`).
-  static bool _named(String key) {
-    if (storedNames(key, StoredIn.secure)) return true;
-    final why = 'the secure store keeps nothing under "$key": the registry does not name it';
-    if (!kReleaseMode) throw StateError(why);
-    storeLog('$why - not written');
-    return false;
+  Future<void> writePhrase({required SecureKey key, required String value}) async {
+    if (!SecureSession.canWrite) throw SecureStoreUnavailable(key.name);
+    await _plugin.write(key: key.name, value: value);
+    SecureSession.unreadable.remove(key.name);
   }
 
   /// Nothing is written where the store did not open, nor from the background job; and a value that
@@ -107,13 +107,13 @@ class SecureStore {
 
   /// The way out for one value that stays unreadable ([UnreadableLists.useSavedCopy]): the plugin's
   /// file is copied aside first (kept), then that one entry is removed from the store.
-  Future<void> setAsideUnreadable(String key) async {
-    if (!SecureSession.canWrite) throw SecureStoreUnavailable(key);
+  Future<void> setAsideUnreadable(SecureKey key) async {
+    if (!SecureSession.canWrite) throw SecureStoreUnavailable(key.name);
     final path = await StoreFile.path();
     if (path != null && File(path).existsSync()) {
-      File(path).copySync('$path.kept-$key-${utcStamp()}');
+      File(path).copySync('$path.kept-${key.name}-${utcStamp()}');
     }
-    await _plugin.delete(key: key);
+    await _plugin.delete(key: key.name);
   }
 }
 
@@ -243,9 +243,6 @@ const kSecureStoreUnavailableMessage =
     "Ambra can't read its secure storage in this session, so it changes nothing it saved on this phone. "
     'Close Ambra and open it again; if this keeps happening, restart the phone.';
 
-/// Set (in SharedPreferences) once the one-mode upgrade's check value has read back at a start.
-const kOneModeUpgradedKey = 'ambra.storage.oneModeDone';
-
 /// Every preference the secure layer keeps outside the store starts with one of these, and
 /// [clearSecureLayerPrefs] clears them all (a test fails on a key outside them).
 const kSecureLayerPrefixes = ['ambra.storage.', 'ambra.secureHas.'];
@@ -255,7 +252,7 @@ const kSecureLayerPrefixes = ['ambra.storage.', 'ambra.secureHas.'];
 Future<void> clearSecureLayerPrefs() async {
   final prefs = await Prefs.getInstance();
   for (final k in prefs.getKeys().toList()) {
-    if (kSecureLayerPrefixes.any(k.startsWith)) await prefs.remove(k);
+    if (kSecureLayerPrefixes.any(k.startsWith)) await prefs.readBack(k, remove: true);
   }
 }
 
@@ -284,7 +281,7 @@ class FailureLedger {
     return null;
   }
 
-  static String _key(String name) => 'ambra.storage.failures.$name';
+  static PrefKey _key(String name) => kFailureKeys.of(name);
 
   static ({String install, int boot})? _parse(String? mark) {
     final m = RegExp(r'^i(\d+):b(\d+)$').firstMatch(mark ?? '');
@@ -318,13 +315,10 @@ class FailureLedger {
   static Future<void> cleared(String name) async => (await Prefs.getInstance()).remove(_key(name));
 }
 
-/// Set (in SharedPreferences) at a first start of this app on a phone where nothing was kept before:
-/// there is nothing an earlier version left to sort out.
-const kOneModeFromStartKey = 'ambra.storage.oneModeFromStart';
-
-/// Written into the secure store as the upgrade's last write. The done flag is set at a later start,
-/// once this reads back: the secure store's writes reach the disk later than the flag's.
-const kOneModeCheckKey = 'ambra.storage.oneModeCheck';
+/// Written into the secure store ([kOneModeCheckKey]) as the upgrade's last write. The done flag
+/// ([kOneModeUpgradedKey]) is set at a later start, once this reads back: the secure store's writes
+/// reach the disk later than the flag's. [kOneModeFromStartKey] is set at a first start of this app on
+/// a phone where nothing was kept before: there is nothing an earlier version left to sort out.
 const kOneModeCheckValue = 'one-mode-1';
 
 /// What this session's secure store is, decided once at start (`WalletRepository.load`), before
@@ -420,11 +414,12 @@ const kTradeUnreadableMessage =
     'again; if this keeps happening, restart the phone.';
 
 /// Markers, kept in SharedPreferences (outside the secure store), that a secure-store key holds
-/// something. They hold no secret: only that a value exists.
+/// something. They hold no secret: only that a value exists. Each is named by the secure key's name
+/// ([kSecureHasKeys]).
 class SecureMarkers {
   SecureMarkers._();
 
-  static String _name(String key) => 'ambra.secureHas.$key';
+  static PrefKey _name(String key) => kSecureHasKeys.of(key);
 
   static Future<bool> says(String key) async {
     try {
@@ -447,27 +442,27 @@ class SecureMarkers {
 /// Read [key] for a read-modify-write. Throws [SecureStoreUnavailable] when the read is empty but the
 /// marker says the key holds something; a non-empty read sets the marker (an install from before the
 /// markers learns it here).
-Future<String?> guardedSecureRead(String key) async {
+Future<String?> guardedSecureRead(SecureKey key) async {
   final v = await kSecureStorage.read(key: key);
   final empty = v == null || v.isEmpty;
   if (empty) {
-    if (await SecureMarkers.says(key)) throw SecureStoreUnavailable(key);
+    if (await SecureMarkers.says(key.name)) throw SecureStoreUnavailable(key.name);
   } else {
-    await SecureMarkers.set(key, true);
+    await SecureMarkers.set(key.name, true);
   }
   return v;
 }
 
 /// Write [value] under [key]; [holdsSomething] says whether it is more than an empty list.
-Future<void> guardedSecureWrite(String key, String value, {required bool holdsSomething}) async {
-  SecureSession.requireWritable(key);
+Future<void> guardedSecureWrite(SecureKey key, String value, {required bool holdsSomething}) async {
+  SecureSession.requireWritable(key.name);
   await kSecureStorage.write(key: key, value: value);
-  await SecureMarkers.set(key, holdsSomething);
+  await SecureMarkers.set(key.name, holdsSomething);
 }
 
 /// Delete [key] and its marker.
-Future<void> guardedSecureDelete(String key) async {
-  SecureSession.requireWritable(key);
+Future<void> guardedSecureDelete(SecureKey key) async {
+  SecureSession.requireWritable(key.name);
   await kSecureStorage.delete(key: key);
-  await SecureMarkers.set(key, false);
+  await SecureMarkers.set(key.name, false);
 }

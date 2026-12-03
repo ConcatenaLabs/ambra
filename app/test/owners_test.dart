@@ -14,6 +14,7 @@ import 'package:ambra/src/data/seqln_keys.dart' show ownNodeKeyForBtc;
 import 'package:ambra/src/data/trade_slots.dart';
 import 'package:ambra/src/rust/api.dart' as core;
 import 'package:ambra/src/rust/frb_generated.dart';
+import 'package:ambra/src/data/stored_registry.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -60,7 +61,7 @@ void main() {
       expect(live.map((r) => r['id']), ['mine']);
       expect(live.single['wfp'], kTestWalletFp);
     }
-    final aside = (jsonDecode(sim.enc[foundAgainKey('ambra.subswaps')]!) as List).cast<Map>();
+    final aside = (jsonDecode(sim.enc[foundAgainKey(kSubswapsKey).name]!) as List).cast<Map>();
     expect(aside.map((r) => r['id']), ['theirs']);
     expect(aside.single['wfp'], isNull, reason: 'no owner is invented for it');
     // Listed for the person: not this wallet's, and the removed wallet's once its phrase is restored.
@@ -72,7 +73,7 @@ void main() {
 
   test('a sale saved before its claim key was recorded: whose it is cannot be told, and is not guessed', () async {
     final theirs = (await core.xchainBtcClaimPubkey(mnemonic: _removed)).toLowerCase();
-    sim.enc[foundAgainKey('ambra.subasset.sells')] = jsonEncode([
+    sim.enc[foundAgainKey(kSubSellsKey).name] = jsonEncode([
       {'id': 'old-sale', 'step': 'paying', 'asset': 'aa' * 32},
       {'id': 'their-sale', 'step': 'paying', 'asset': 'aa' * 32, 'btcClaimPub': theirs},
     ]);
@@ -102,7 +103,7 @@ void main() {
           covenantAddress: 'tex1q$index',
         );
     await PlacedOrders.put(order(1));
-    await TradeListStore(listKey: kPlacedOrdersKey, legacyKey: 'ambra.dex.placed.single', marked: true)
+    await TradeListStore(listKey: kPlacedOrdersKey, legacyKey: kPlacedOrderOldKey, marked: true)
         .upsert({...order(2).toJson(), 'wfp': HiddenAssets.fingerprintOf(_removed)});
     // Neither was ever funded, and both are older than the hour: only this wallet's is cleared.
     await PlacedOrders.resolveUnfunded(
@@ -115,7 +116,7 @@ void main() {
     final sub = jsonEncode([{'id': 'their-swap', 'buy': true, 'state': 'claiming', 'wfp': other}]);
     sim.enc['ambra.subswaps'] = sub;
     mirror.files['ambra.subswaps'] = sub;
-    sim.enc[kChannelMovesKey] = jsonEncode([
+    sim.enc[kChannelMovesKey.name] = jsonEncode([
       {'id': 'move:theirs', 'chain': 'btc', 'ticker': 'BTC', 'amountAtoms': '5000', 'nodeKey': ownNodeKeyForBtc(_removed), 'startedMs': 1, 'wfp': other},
     ]);
     await WalletRepository.instance.persistNewWallet(kTestPhrase);
@@ -138,16 +139,16 @@ void main() {
     final a = {'id': 'a', 'legRedeem': 'a914${theirs}87', 'wfp': kTestWalletFp};
     // Stamped as another wallet's, but its key is this wallet's: not called another wallet's.
     final b = {'id': 'b', 'legRedeem': 'a914${mine}87', 'wfp': other};
-    expect(await ownerOf('ambra.subswaps', a), Owner.unknown);
-    expect(await ownerOf('ambra.subswaps', b), Owner.unknown);
+    expect(await ownerOf(kSubswapsKey, a), Owner.unknown);
+    expect(await ownerOf(kSubswapsKey, b), Owner.unknown);
     sim.enc['ambra.subswaps'] = jsonEncode([a, b]);
-    expect(await idsNotThisWallets('ambra.subswaps'), {'a', 'b'});
+    expect(await idsNotThisWallets(kSubswapsKey), {'a', 'b'});
     // A derivation that throws (a phrase the core cannot use) is "cannot tell", never another wallet's.
-    expect(await ownerOf('ambra.subswaps', {'id': 'c', 'legRedeem': 'a914${theirs}87'}, phrase: 'not a phrase'),
+    expect(await ownerOf(kSubswapsKey, {'id': 'c', 'legRedeem': 'a914${theirs}87'}, phrase: 'not a phrase'),
         Owner.unknown);
     // Where they agree, the stamp stands.
-    expect(await ownerOf('ambra.subswaps', {'id': 'd', 'legRedeem': 'a914${mine}87', 'wfp': kTestWalletFp}), Owner.mine);
-    expect(await ownerOf('ambra.subswaps', {'id': 'e', 'legRedeem': 'a914${theirs}87', 'wfp': other}), Owner.other);
+    expect(await ownerOf(kSubswapsKey, {'id': 'd', 'legRedeem': 'a914${mine}87', 'wfp': kTestWalletFp}), Owner.mine);
+    expect(await ownerOf(kSubswapsKey, {'id': 'e', 'legRedeem': 'a914${theirs}87', 'wfp': other}), Owner.other);
   }, skip: have ? false : 'needs the host cdylib at $_hostLib');
 
   test('a live record the open wallet does not own is on the found-again list, and the person can remove it', () async {

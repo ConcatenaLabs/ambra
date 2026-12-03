@@ -5,6 +5,7 @@
 import 'package:ambra/src/data/user_trade.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ambra/src/screens/user_composer.dart';
+import 'package:ambra/src/data/stored_registry.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -121,7 +122,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  Widget composer({String? draftKey, List<String> Function()? assets}) {
+  Widget composer({PrefKey? draftKey, List<String> Function()? assets}) {
     final names = {x: 'XT', y: 'YT', z: 'ZT', kUserBtc: 'BTC'};
     return MaterialApp(
       home: Scaffold(
@@ -174,7 +175,7 @@ void main() {
     tester.view.physicalSize = const Size(1080, 2400);
     tester.view.devicePixelRatio = 2.5;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(composer(draftKey: 'ambra.usercomposer.draft.test'));
+    await tester.pumpWidget(composer(draftKey: kComposerDraftKeys.of('test')));
     await tester.pumpAndSettle(const Duration(seconds: 1));
     await tester.enterText(find.byKey(const ValueKey('ucAmount')), '40');
     await tester.pump(const Duration(milliseconds: 400));
@@ -183,11 +184,11 @@ void main() {
     await tester.pumpAndSettle();
     // Back, with the balances not read yet: only BTC to list at first.
     var held = [kUserBtc];
-    await tester.pumpWidget(composer(draftKey: 'ambra.usercomposer.draft.test', assets: () => held));
+    await tester.pumpWidget(composer(draftKey: kComposerDraftKeys.of('test'), assets: () => held));
     await tester.pumpAndSettle(const Duration(seconds: 1));
     expect(tester.widget<TextField>(find.byKey(const ValueKey('ucAmount'))).controller!.text, '40');
     held = [kUserBtc, x, y];
-    await tester.pumpWidget(composer(draftKey: 'ambra.usercomposer.draft.test', assets: () => held));
+    await tester.pumpWidget(composer(draftKey: kComposerDraftKeys.of('test'), assets: () => held));
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pumpAndSettle();
     expect(find.byKey(ValueKey('ucPay-$x')), findsOneWidget, reason: 'the asset chosen before, once listed');

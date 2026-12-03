@@ -19,6 +19,7 @@ import 'package:ambra/src/data/trade_slots.dart';
 import 'package:ambra/src/data/wallet_repository.dart';
 import 'package:ambra/src/data/xr_swap_service.dart';
 import 'package:ambra/src/rust/frb_generated.dart';
+import 'package:ambra/src/data/stored_registry.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -95,7 +96,7 @@ void main() {
       await oneModeUpgrade();
       expect(await SubswapStore.loadAll(), isEmpty, reason: 'nothing the earlier version finished is live again');
       final found = await FoundAgainStore.all();
-      expect(found.map((f) => (f.listKey, f.id)).toSet(), {('ambra.subswaps', 'r1'), ('ambra.subswaps', 'legacy-ambra.subswap.active')});
+      expect(found.map((f) => (f.listKey.name, f.id)).toSet(), {('ambra.subswaps', 'r1'), ('ambra.subswaps', 'legacy-ambra.subswap.active')});
       expect(sim.enc.containsKey('ambra.subswap.active'), isFalse, reason: 'the old single-record key is gone');
       // The resume reads the live list only: it finds nothing to drive.
       expect((await SubswapStore.loadAll()).where((r) => !r.terminal), isEmpty);
@@ -119,13 +120,13 @@ void main() {
       releasedAppState();
       await oneModeUpgrade();
       final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getBool(kOneModeUpgradedKey), isNull, reason: 'done only once the check reads back');
+      expect(prefs.getBool(kOneModeUpgradedKey.name), isNull, reason: 'done only once the check reads back');
       // A crash before the check value: the steps run again over what they already did.
-      sim.enc.remove(kOneModeCheckKey);
+      sim.enc.remove(kOneModeCheckKey.name);
       await oneModeUpgrade();
       expect((await FoundAgainStore.all()).length, 2);
       await oneModeUpgrade(); // the next start reads the check back
-      expect(prefs.getBool(kOneModeUpgradedKey), isTrue);
+      expect(prefs.getBool(kOneModeUpgradedKey.name), isTrue);
       // Done: a record set aside later is left alone.
       sim.enc['ambra.subswaps'] = jsonEncode([buyRec('new', SubState.claiming).toJson()]);
       await oneModeUpgrade();
@@ -134,7 +135,7 @@ void main() {
 
     test('no resume reads a found-again record', () async {
       for (final l in kTradeLists) {
-        sim.enc[foundAgainKey(l.list)] = jsonEncode([
+        sim.enc[foundAgainKey(l.list).name] = jsonEncode([
           {'id': 'x-${l.list}', 'state': 'claiming'},
         ]);
       }
@@ -187,21 +188,21 @@ void main() {
       releasedAppState();
       await oneModeUpgrade();
       for (final k in kNodeKeys) {
-        expect(sim.enc.containsKey(k), isFalse, reason: k);
+        expect(sim.enc.containsKey(k.name), isFalse, reason: k.name);
       }
-      expect((await SharedPreferences.getInstance()).getBool(kNodeResetByUpdateKey), isTrue);
+      expect((await SharedPreferences.getInstance()).getBool(kNodeResetByUpdateKey.name), isTrue);
     });
 
     test('no notice when there was no node choice', () async {
       await oneModeUpgrade();
-      expect((await SharedPreferences.getInstance()).getBool(kNodeResetByUpdateKey), isNull);
+      expect((await SharedPreferences.getInstance()).getBool(kNodeResetByUpdateKey.name), isNull);
     });
 
     test('is dropped with its credentials, and the node row is told once', () async {
       releasedAppState();
       await oneModeUpgrade();
       for (final k in kNodeKeys) {
-        expect(sim.enc.containsKey(k), isFalse, reason: k);
+        expect(sim.enc.containsKey(k.name), isFalse, reason: k.name);
       }
       await NodeConfig.instance.load();
       expect(NodeConfig.instance.isDefault, isTrue);
@@ -253,7 +254,7 @@ void main() {
       expect(WalletRepository.instance.hasWallet, isFalse);
       expect(WalletRepository.instance.storageUnavailable, isTrue);
       await oneModeUpgrade();
-      expect((await SharedPreferences.getInstance()).getBool(kOneModeUpgradedKey), isNull, reason: 'deferred');
+      expect((await SharedPreferences.getInstance()).getBool(kOneModeUpgradedKey.name), isNull, reason: 'deferred');
       sim.restartEngine();
       await WalletRepository.instance.load();
       expect(WalletRepository.instance.storageUnavailable, isFalse);

@@ -27,6 +27,7 @@ import 'package:ambra/src/data/subasset_sell_service.dart';
 import 'package:ambra/src/data/subswap_service.dart';
 import 'package:ambra/src/data/trade_slots.dart';
 import 'package:ambra/src/data/xr_swap_service.dart';
+import 'package:ambra/src/data/stored_registry.dart';
 
 const MethodChannel _channel = MethodChannel('plugins.it_nomads.com/flutter_secure_storage');
 
@@ -363,7 +364,7 @@ void main() {
   });
 
   group('mirrored persistence (the keystore-invalidation incident)', () {
-    TradeListStore mk() => TradeListStore(listKey: 'ambra.subswaps', legacyKey: 'ambra.subswap.active');
+    TradeListStore mk() => TradeListStore(listKey: kSubswapsKey, legacyKey: kSubswapOldKey);
 
     test('every successful write lands in BOTH secure storage and the mirror', () async {
       final s = mk();

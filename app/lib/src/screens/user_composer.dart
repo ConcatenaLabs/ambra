@@ -51,6 +51,7 @@ import '../rust/api.dart' as core;
 import '../widgets/asset_sheet.dart';
 import '../widgets/market_view.dart';
 import '../data/secure_store.dart' show SecureSession;
+import '../data/stored_registry.dart';
 
 /// The wallet's own hosted Bitcoin node, as the composer's BTC trades drive it ([HostedBtcLightning]:
 /// holds under the wallet's own hash, payments capped at the ticket's route), once Lightning runs
@@ -85,7 +86,7 @@ BtcLightning? appBtcLightning(String walletTag) {
     return legLiquidity(((st.raw['channels'] as List?) ?? const []).whereType<Map>().toList(), RailTarget.btc());
   }
 
-  final key = 'ambra.btcln.holds.$walletTag';
+  final key = kBtcLnHoldsKeys.of(walletTag);
   _btcLnTag = walletTag;
   return _btcLn = HostedBtcLightning(
     lsp: const LspBtcCalls(),
@@ -167,7 +168,7 @@ UserTradeEngine _newTradeEngine(String walletTag) {
   Map? pairsCache;
   String? genesis;
   String? readFrom;
-  final key = 'ambra.usertrade.$walletTag';
+  final key = kUserTradeKeys.of(walletTag);
   return UserTradeEngine(UserTradeDeps(
     // A trade that needs a planned coin is made through the next round, by itself; a
     // refusal user mode has plain words for is said in them.
@@ -275,7 +276,7 @@ class UserComposer extends StatefulWidget {
   /// Where what the person has entered is kept (the two assets, the amount typed, whether a price
   /// was asked for), so it is there again after the app was in the background, locked or
   /// restarted. Null: nothing is kept.
-  final String? draftKey;
+  final PrefKey? draftKey;
 
   /// The sentence a trade paying [atoms] of [asset] says when that needs what has not vested yet
   /// (more than [held] can pay, the rest held until a date), or null. Nothing is priced or signed

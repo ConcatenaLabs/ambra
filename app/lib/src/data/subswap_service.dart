@@ -48,6 +48,7 @@ import 'trade_slots.dart';
 import 'tx_flow.dart';
 import 'wallet_repository.dart';
 import 'secure_store.dart';
+import 'stored_registry.dart';
 
 /// XcSub message type tags — byte-for-byte the seqdex xcourier_submarine.go constants + the web
 /// subswap.js XcSubType. An XcSub message rides the SAME sealed E2E courier as the cross lift.
@@ -557,7 +558,7 @@ class SubswapRecord {
 class SubswapStore {
   SubswapStore._();
   static final TradeListStore _list =
-      TradeListStore(listKey: 'ambra.subswaps', legacyKey: 'ambra.subswap.active');
+      TradeListStore(listKey: kSubswapsKey, legacyKey: kSubswapOldKey);
   static const _storage = kSecureStorage;
 
   /// The secure-storage slot the RETIRED RFQ reverse rail (its service and store, both deleted)
@@ -565,11 +566,11 @@ class SubswapStore {
   /// build reads the key: a record left behind is an INVISIBLE orphan, and its refund UI was ALREADY
   /// unreachable before the rail was removed. [sweepLegacyReverseRecord] is the only thing that can
   /// ever surface it. Kept here (not in the deleted file) purely so the sweep has the literal.
-  static const _legacyReverseKey = 'ambra.xchain.reverse.active';
+  static const _legacyReverseKey = kReverseActiveKey;
 
   /// Where [sweepLegacyReverseRecord] MOVES an orphaned record. The payload is preserved verbatim
   /// under this key so a funded leg stays recoverable by hand.
-  static const _legacyReverseOrphanKey = 'ambra.xchain.reverse.orphaned';
+  static const _legacyReverseOrphanKey = kReverseOrphanedKey;
 
   /// Whether the one-shot legacy sweep already ran in this process. Reset on failure so a locked
   /// keystore at cold start does not permanently skip the sweep.
@@ -1144,7 +1145,7 @@ class SubswapService {
   /// false clear is impossible. A truly independent second Sequentia-UTXO source would be the only full fix (out
   /// of scope; noted).
   static Future<bool> abandonUnfundedSell(SubswapRecord rec, HtlcScanResult scan) async {
-    await requireThisWallets('ambra.subswaps', rec.id);
+    await requireThisWallets(kSubswapsKey, rec.id);
     // Gate 4a (cheap/pure PRE-DIALOG scan) + gate 1 (read): refuse a non-empty pre-dialog scan or an in-flight
     // drive before touching disk. The passed-in [scan] is the WARNING's evidence, captured BEFORE the user saw
     // the abandon dialog; it is deliberately NOT the authoritative clear signal (see the re-scan below).
@@ -1206,7 +1207,7 @@ class SubswapService {
   /// Wrapped by the PER-RECORD NO-DOUBLE-DRIVE guard (Task 3) so THIS record is never driven
   /// concurrently with its own resume; other records drive independently (multi-record store).
   static Future<SubswapRecord> runReverseBuy(SubswapRecord rec, {void Function(String)? onStep}) async {
-    await requireThisWallets('ambra.subswaps', rec.id);
+    await requireThisWallets(kSubswapsKey, rec.id);
     if (_isDriving(rec.id)) {
       throw Exception('This rail-crossing swap is already being driven; wait for it to finish or resume it before starting another.');
     }
@@ -1449,7 +1450,7 @@ class SubswapService {
   /// simultaneously captures the BTC and reveals P — so it can never reveal P without capturing the BTC.
   /// Wrapped by the [_driving] NO-DOUBLE-DRIVE guard (Task 3); its ~2h maker-pay poll never overlaps a resume.
   static Future<SubswapRecord> runSubmarineSell(SubswapRecord rec, {void Function(String)? onStep}) async {
-    await requireThisWallets('ambra.subswaps', rec.id);
+    await requireThisWallets(kSubswapsKey, rec.id);
     if (_isDriving(rec.id)) {
       throw Exception('This rail-crossing swap is already being driven; wait for it to finish or resume it before starting another.');
     }
@@ -1722,7 +1723,7 @@ class SubswapService {
     // must not block another record's settle/refund (the web resumeSubswap over activeSubswaps).
     List<SubswapRecord> recs;
     try {
-      recs = await onlyThisWallets('ambra.subswaps', await SubswapStore.loadAll(), (r) => r.id);
+      recs = await onlyThisWallets(kSubswapsKey, await SubswapStore.loadAll(), (r) => r.id);
     } catch (e) {
       storeLog('subswap resume: store UNREADABLE ($e) - nothing driven, records stay persisted');
       return; // fail-safe already applied inside loadAll (guard closed); retry next boot/choke point

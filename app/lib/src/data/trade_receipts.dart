@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'secure_store.dart';
+import 'stored_registry.dart';
 
 /// A local receipt for one DEX trade this wallet did (a same-chain covenant fill,
 /// a cross-chain lift, an LN swap). Purely a local activity log so the user can
@@ -58,7 +59,7 @@ class TradeReceipt {
 
 /// Persistent, capped store of DEX trade receipts (newest first).
 class TradeReceipts {
-  static const _key = 'ambra.dex.receipts';
+  static const _key = kReceiptsKey;
   static const _cap = 50; // keep the log small (secure storage is size-limited)
   /// The receipts. Throws [SecureStoreUnavailable] when the secure store reads empty but held some.
   static Future<List<TradeReceipt>> list() async {

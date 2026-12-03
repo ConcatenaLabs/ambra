@@ -20,6 +20,7 @@ import 'ln_payment_limit.dart';
 import 'lightning_service.dart';
 import 'ln_rail.dart';
 import 'wallet_repository.dart';
+import 'stored_registry.dart';
 
 /// User mode keeps BTC on the Bitcoin ark and every other asset in the operator's tree, where
 /// each is sent in seconds and needs no channel. A wallet made before that holds balances in its
@@ -100,7 +101,7 @@ class LightningToArk extends ChangeNotifier {
   final Map<String, DateTime> _assetRefused = {};
 
   /// The hashes of the receives this wallet paid from its own channels, kept across restarts.
-  static const _kPaid = 'ambra.lnToArk.paid';
+  static const _kPaid = kLnToArkPaidKey;
 
   /// What of [spendable] sats in the channel is moved: all of it less the routing fee the
   /// channel must also pay (1% and 10 sats, the hosted nodes' fee bound), or null when that is
@@ -260,7 +261,7 @@ class LightningToArk extends ChangeNotifier {
   /// How long the hosted node waits for the routing peer before closing unilaterally.
   static const closeUnilateralSeconds = 600;
 
-  static const _kClosed = 'ambra.lnToArk.closed';
+  static const _kClosed = kLnToArkClosedKey;
 
   /// Why each emptied channel stays open (by short channel id), for developer mode; null once
   /// it is closed.
@@ -466,7 +467,7 @@ class LightningToArk extends ChangeNotifier {
     }
   }
 
-  static const _kOwnInvoices = 'ambra.lnToArk.invoices';
+  static const _kOwnInvoices = kLnToArkInvoicesKey;
 
   /// The ark invoices this wallet paid from its own channel: a move within the wallet, which
   /// History does not list as money received.
@@ -500,7 +501,7 @@ class LightningToArk extends ChangeNotifier {
     await p.setStringList(_kGivenUp, [...g.length > 50 ? g.sublist(g.length - 50) : g, hash]);
   }
 
-  static const _kGivenUp = 'ambra.lnToArk.givenUp';
+  static const _kGivenUp = kLnToArkGivenUpKey;
 
   Future<Set<String>> _givenUp() async {
     final p = await Prefs.getInstance();

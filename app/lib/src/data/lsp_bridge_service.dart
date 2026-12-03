@@ -54,6 +54,7 @@ import 'subswap_service.dart'
 import 'trade_receipts.dart';
 import 'wallet_repository.dart';
 import 'secure_store.dart';
+import 'stored_registry.dart';
 
 /// CLN's default --max-cltv-expiry (blocks): our OWN hosted BTC node cannot route an HTLC whose total
 /// CLTV exceeds this, so it is the hard ceiling on any hold we could pay (web DEFAULT_NODE_MAX_CLTV).
@@ -200,7 +201,7 @@ class LspBridgeRecord {
 class LspBridgeStore {
   LspBridgeStore._();
   static final TradeListStore _list =
-      TradeListStore(listKey: 'ambra.bridges', legacyKey: 'ambra.bridge.active');
+      TradeListStore(listKey: kBridgesKey, legacyKey: kBridgeOldKey);
 
   /// Every persisted bridge record. Undecodable entries are skipped but PRESERVED on disk.
   static Future<List<LspBridgeRecord>> loadAll() async {
@@ -335,7 +336,7 @@ class LspBridgeService {
   /// Clear ONE record, refused (false) while [canAbandon] says it still protects value. Judged on the
   /// FRESH on-disk record by id; removes exactly that record.
   static Future<bool> abandon(LspBridgeRecord record) async {
-    await requireThisWallets('ambra.bridges', record.id);
+    await requireThisWallets(kBridgesKey, record.id);
     final rec = await LspBridgeStore.load(id: record.id);
     if (rec == null) return true; // already gone
     final tip = await chain.seqTipHeight();
@@ -695,7 +696,7 @@ class LspBridgeService {
       return null;
     }
     if (record != null) {
-      if ((await onlyThisWallets('ambra.bridges', [record], (r) => r.id)).isEmpty) return null;
+      if ((await onlyThisWallets(kBridgesKey, [record], (r) => r.id)).isEmpty) return null;
       final fresh = await LspBridgeStore.load(id: record.id);
       storeLog('bridge resume (targeted): id=${record.id} '
           '${fresh == null ? 'NOT FOUND on disk (driving the caller\'s copy)' : 'found, state=${fresh.state.name}'}');
@@ -703,7 +704,7 @@ class LspBridgeService {
     }
     List<LspBridgeRecord> recs;
     try {
-      recs = await onlyThisWallets('ambra.bridges', await LspBridgeStore.loadAll(), (r) => r.id);
+      recs = await onlyThisWallets(kBridgesKey, await LspBridgeStore.loadAll(), (r) => r.id);
     } catch (e) {
       storeLog('bridge resume: store UNREADABLE ($e) - nothing driven, records stay persisted');
       return null;

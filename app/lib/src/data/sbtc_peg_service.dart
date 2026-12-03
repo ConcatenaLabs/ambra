@@ -11,6 +11,7 @@ import 'sbtc_client.dart';
 import 'seqob_client.dart';
 import 'swap_route.dart' show kBtcSentinel;
 import 'secure_store.dart';
+import 'stored_registry.dart';
 
 /// A pending SBTC peg-in whose BUY-with-BTC covenant order is still being assembled — persisted so the
 /// order survives the wallet closing during the (multi-block) peg-in wait and resumes on reopen.
@@ -91,7 +92,7 @@ class PegPending {
 /// Persistent store of pending peg-ins (recorded BEFORE the BTC deposit is broadcast — see [PegPending]).
 /// Mirrors the web wallet's PEGPENDING_KEY localStorage list.
 class PegPendingStore {
-  static const _key = 'ambra.sbtc.pegpending';
+  static const _key = kPegPendingKey;
 
   static Future<List<PegPending>> list() async {
     final p = await Prefs.getInstance();

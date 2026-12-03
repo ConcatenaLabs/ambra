@@ -15,6 +15,7 @@ import 'lnaddr.dart';
 import 'name_key.dart';
 import 'price_service.dart';
 import 'wallet_repository.dart';
+import 'stored_registry.dart';
 
 /// The open wallet's payment name ([LnAddress]), on the default node only: the name lives at that
 /// node's domain and its invoices come from the Bitcoin ark, which only the default node has.
@@ -96,7 +97,7 @@ class PaymentNameService extends ChangeNotifier {
       debugPrint('[lnaddr] no name key: $e');
       return;
     }
-    final prefKey = 'ambra.lnaddr.name.$tag', stockKey = 'ambra.lnaddr.stock.$tag', removedKey = 'ambra.lnaddr.removed.$tag';
+    final prefKey = kPayNameKeys.of(tag), stockKey = kPayNameStockKeys.of(tag), removedKey = kPayNameRemovedKeys.of(tag);
     _a = LnAddress(
       base: Backend.lsp,
       domain: domain,
@@ -174,7 +175,7 @@ class PaymentNameService extends ChangeNotifier {
   /// The key each payment name was first paid at, for the wallet now open: Send refuses a code
   /// under another key (lnaddr.dart [resolveLnAddress]).
   NamePins get pins {
-    final k = 'ambra.lnaddr.pins.${DevMode.instance.tag ?? 'default'}';
+    final k = kPayNamePinsKeys.of(DevMode.instance.tag ?? 'default');
     Future<Map<String, dynamic>> all() async {
       try {
         final j = jsonDecode((await Prefs.getInstance()).getString(k) ?? '{}');

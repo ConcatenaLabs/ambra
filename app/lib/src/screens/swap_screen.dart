@@ -58,6 +58,7 @@ import 'xchain_swap_screen.dart';
 import 'user_composer.dart';
 import '../data/pretty_error.dart';
 import 'found_again_card.dart';
+import '../data/stored_registry.dart';
 
 /// Estimated vByte size of a same-chain settlement tx, used to turn the optional
 /// per-vB fee rate into a fee amount. Errs generous; the fee is shown for review.
@@ -193,7 +194,7 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
   // relay's segregated confidential namespace (?confidential=1 / the signed
   // field-19 `confidential:true` tag) that matches confidential-vs-confidential
   // only, so BOTH swap legs blind on-chain. Persisted wallet-wide.
-  static const _bookPrefKey = 'ambra.dex.book';
+  static const _bookPrefKey = kDexBookKey;
   String _book = 'public';
   bool get _confBook => _book == 'confidential';
 
@@ -591,7 +592,7 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
       // actions; this surfaces EVERY non-terminal record (multi-record store) so the user is prompted.
       try {
         // Only the open wallet's (ownerOf); any other is on the found-again list.
-        final recs = await onlyThisWallets('ambra.subswaps', await SubswapStore.loadAll(), (r) => r.id);
+        final recs = await onlyThisWallets(kSubswapsKey, await SubswapStore.loadAll(), (r) => r.id);
         _subInFlight = recs.where((r) => !r.terminal).toList();
         _subCorrupt = SubswapStore.corrupt;
       } catch (_) {
@@ -604,12 +605,12 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
       // their own screens, so a live buy/sell was INVISIBLE from the composer. One card per record;
       // tapping opens the record's screen with its existing resume/refund affordances.
       try {
-        _buyInFlight = await onlyThisWallets('ambra.subasset.buys', await SubBuyStore.activeAll(), (r) => r.id);
+        _buyInFlight = await onlyThisWallets(kSubBuysKey, await SubBuyStore.activeAll(), (r) => r.id);
       } catch (_) {
         _buyInFlight = const [];
       }
       try {
-        _sellInFlight = await onlyThisWallets('ambra.subasset.sells', await SubSellStore.activeAll(), (r) => r.id);
+        _sellInFlight = await onlyThisWallets(kSubSellsKey, await SubSellStore.activeAll(), (r) => r.id);
       } catch (_) {
         _sellInFlight = const [];
       }
@@ -2145,7 +2146,7 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
     return UserComposer(
       key: ValueKey('userComposer-$tag'),
       engine: _userEngine!,
-      draftKey: 'ambra.usercomposer.draft.$tag',
+      draftKey: kComposerDraftKeys.of(tag),
       // What the person can pay with: BTC always, and every other asset only once the wallet
       // holds it (a brand-new wallet lists BTC alone).
       // An asset the wallet holds only as what vests later is listed too, so a trade of it says

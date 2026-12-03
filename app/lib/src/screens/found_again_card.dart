@@ -6,6 +6,7 @@ import '../data/subasset_buy_service.dart';
 import '../data/subasset_sell_service.dart';
 import '../data/subswap_service.dart';
 import '../data/secure_store.dart' show kTradeUnreadableMessage;
+import '../data/stored_registry.dart' show SecureKey;
 import '../data/trade_slots.dart';
 import '../data/xr_swap_service.dart';
 import '../theme/theme.dart';
@@ -94,7 +95,7 @@ class FoundAgainCard extends StatefulWidget {
 
 class _FoundAgainCardState extends State<FoundAgainCard> {
   List<FoundAgain> _items = const [];
-  List<({String listKey, bool earned})> _unreadable = const [];
+  List<({SecureKey listKey, bool earned})> _unreadable = const [];
   String? _busy;
 
   @override
@@ -124,8 +125,8 @@ class _FoundAgainCardState extends State<FoundAgainCard> {
     setState(() => _busy = f.entryKey);
     try {
       await FoundAgainStore.restore(f);
-      _snack(FoundAgainWords.resuming(FoundAgainWords.kind(f.listKey)));
-      final run = resumeFor(f.listKey);
+      _snack(FoundAgainWords.resuming(FoundAgainWords.kind(f.listKey.name)));
+      final run = resumeFor(f.listKey.name);
       if (run != null) await run(f.id).catchError((Object _) {});
     } catch (e) {
       _snack('$e');
@@ -138,7 +139,7 @@ class _FoundAgainCardState extends State<FoundAgainCard> {
   Future<void> _dismiss(FoundAgain f) async {
     // Only a Lightning trade of the open wallet goes without a word: it locked nothing. Anything else,
     // and everything of another wallet, warns first.
-    if (f.owned && resumeFor(f.listKey) == null) {
+    if (f.owned && resumeFor(f.listKey.name) == null) {
       await FoundAgainStore.dismiss(f);
       await _refresh();
       return;
@@ -163,7 +164,7 @@ class _FoundAgainCardState extends State<FoundAgainCard> {
     await _refresh();
   }
 
-  Future<void> _useSavedCopy(String listKey) async {
+  Future<void> _useSavedCopy(SecureKey listKey) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
@@ -200,7 +201,7 @@ class _FoundAgainCardState extends State<FoundAgainCard> {
             const Text(FoundAgainWords.unreadableTitle, key: ValueKey('unreadableLists'), style: AmbraText.title),
             const SizedBox(height: 6),
             for (final u in _unreadable) ...[
-              Text('${FoundAgainWords.kind(u.listKey)}: $kTradeUnreadableMessage', style: AmbraText.sub),
+              Text('${FoundAgainWords.kind(u.listKey.name)}: $kTradeUnreadableMessage', style: AmbraText.sub),
               const SizedBox(height: 6),
               if (u.earned)
                 SecondaryButton(
@@ -220,11 +221,11 @@ class _FoundAgainCardState extends State<FoundAgainCard> {
           ],
           for (final f in _items) ...[
             const SizedBox(height: 12),
-            Text(FoundAgainWords.row(FoundAgainWords.kind(f.listKey), f.when), style: AmbraText.body),
+            Text(FoundAgainWords.row(FoundAgainWords.kind(f.listKey.name), f.when), style: AmbraText.body),
             const SizedBox(height: 6),
-            if (!f.owned || resumeFor(f.listKey) == null) ...[
+            if (!f.owned || resumeFor(f.listKey.name) == null) ...[
               Text(
-                  resumeFor(f.listKey) == null
+                  resumeFor(f.listKey.name) == null
                       ? FoundAgainWords.lightningNote
                       : f.ownerUnknown
                           ? kOwnerUnknownRecord

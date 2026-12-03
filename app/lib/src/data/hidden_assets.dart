@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'prefs.dart';
 
 import 'swap_route.dart' show kBtcSentinel;
+import 'stored_registry.dart';
 
 /// The per-wallet set of HIDDEN assets (Balance-tab Hide control).
 ///
@@ -25,7 +26,7 @@ class HiddenAssets extends ChangeNotifier {
   HiddenAssets();
   static final HiddenAssets instance = HiddenAssets();
 
-  static const _prefix = 'ambra.hidden.';
+  static const _prefix = kHiddenKeys;
 
   String? _fp; // active wallet fingerprint; null until loadFor ran
   Set<String> _set = <String>{};
@@ -43,7 +44,7 @@ class HiddenAssets extends ChangeNotifier {
     final p = await Prefs.getInstance();
     Set<String> s;
     try {
-      final raw = p.getString(_prefix + fp);
+      final raw = p.getString(_prefix.of(fp));
       s = raw == null ? <String>{} : {for (final e in jsonDecode(raw) as List) '$e'};
     } catch (_) {
       s = <String>{};
@@ -70,7 +71,7 @@ class HiddenAssets extends ChangeNotifier {
     if (!changed) return;
     try {
       final p = await Prefs.getInstance();
-      await p.setString(_prefix + fp, jsonEncode(_set.toList()));
+      await p.setString(_prefix.of(fp), jsonEncode(_set.toList()));
     } catch (_) {/* best-effort persistence; the in-memory set still applies */}
     notifyListeners();
   }
