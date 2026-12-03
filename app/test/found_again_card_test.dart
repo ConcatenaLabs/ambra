@@ -129,6 +129,9 @@ void main() {
     expect(find.text(StorageUnavailableScreen.title), findsOneWidget);
     expect(find.text(StorageUnavailableScreen.body), findsOneWidget);
     expect(find.text(StorageUnavailableScreen.cannotCheck), findsOneWidget);
+    expect(StorageUnavailableScreen.cannotCheck,
+        endsWith('If this continues, restore your wallet from its recovery phrase in Ambra on another phone.'),
+        reason: 'it says what to do');
     expect(find.text(StorageUnavailableScreen.restartFirst), findsNothing);
     expect(find.text(StorageUnavailableScreen.setUpAgainLabel), findsNothing, reason: 'it could not move the file');
     expect(find.text('Restore from recovery phrase'), findsNothing);

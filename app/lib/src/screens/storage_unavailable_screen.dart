@@ -32,8 +32,8 @@ class StorageUnavailableScreen extends StatefulWidget {
   static const restartFirst = 'If this keeps happening, restart the phone, then open Ambra again.';
   // Where values read but the plugin's file could not be read: no Set up again is offered.
   static const cannotCheck =
-      'Ambra cannot check its storage on this start; restart the phone and open Ambra again, and if this '
-      'continues, your wallet\'s recovery phrase is what brings it back.';
+      'Ambra cannot check its storage on this start. Restart the phone and open Ambra again. If this '
+      'continues, restore your wallet from its recovery phrase in Ambra on another phone.';
   static const stillAfterRestart =
       'Nothing has changed after the phone restarted. You can set Ambra up again from your recovery phrase.';
   // Where the store opened and only the phrase cannot be read.

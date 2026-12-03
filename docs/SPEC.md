@@ -48,8 +48,8 @@ The plugin never goes back from its plain store within a session, so once a read
 open, every read before it, the phrase first, was answered by the encrypted store too. Where the
 file cannot be read, no value proves anything; both stores live in that file, so a value that reads
 means it is there. Such a start writes nothing and never counts toward "Set up again", which moves
-that file aside and could not: the screen asks for a restart and says that the wallet's recovery
-phrase is what brings it back if this continues.
+that file aside and could not: the screen asks for a restart and says to restore the wallet from its
+recovery phrase on another phone if this continues.
 
 - Proven open: a phrase that reads is the wallet. A refused phrase is offered a restore, warning that
   it replaces the wallet on this phone: the phrase the person enters is written over the one that
