@@ -7,7 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'hidden_assets.dart' show HiddenAssets;
 import 'secure_store.dart';
 import 'store_log.dart';
-import 'trade_slots.dart' show kCopiedLists, setAsideAllCopies;
+import 'trade_slots.dart' show kCopiedLists, setAsideAllCopies, stampOwners;
 
 /// A marker, outside the secure store, that this phone holds a wallet: written `true` when a wallet
 /// is read or saved, `false` when it is removed. With it, a session in which the secure store cannot
@@ -226,6 +226,12 @@ class WalletRepository extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(kWalletPresentKey, true);
     SecureSession.walletFp = HiddenAssets.fingerprintOf(mnemonic);
+    // Another wallet's trades left on this phone are listed as that wallet's, never as this one's.
+    try {
+      await stampOwners(phrase: mnemonic.trim());
+    } catch (e) {
+      storeLog('owners: not sorted at the restore ($e) - the next start sorts them');
+    }
     storageUnavailable = false;
     hasWallet = true;
     unlocked = true;

@@ -343,6 +343,7 @@ class SubassetSellService {
           expectedBtc: offer?.btcSats ?? BigInt.zero,
           quoteAsset: qh,
           swapNonce: swapNonce,
+          btcClaimPub: btcClaimPub,
         );
         await SubSellStore.save(rec);
         await claim(rec); // verify + claim; mutates + persists rec
@@ -442,6 +443,7 @@ class SubassetSellService {
   /// but STILL claim — recovering the dust beats letting the maker refund it. Idempotent-ish: a
   /// duplicate claim of an already-spent HTLC just errors, which the caller surfaces.
   static Future<SubSellRecord> claim(SubSellRecord rec) async {
+    await requireThisWallets('ambra.subasset.sells', rec.id);
     // ECONOMIC gate (best-effort; only when an offer's quote was attached). verifyClaimable only
     // checks the HTLC's on-chain value equals what the LSP reported, NOT that it meets the quote, so a
     // shortchanging counterparty could hand back a dust HTLC after we already paid the asset over LN.
@@ -605,6 +607,7 @@ class SubassetSellService {
           expectedBtc: rec.expectedBtc,
           quoteAsset: rec.quoteAsset,
           swapNonce: rec.swapNonce,
+          btcClaimPub: btcClaimPub,
         );
         await SubSellStore.save(claiming);
         await claim(claiming);

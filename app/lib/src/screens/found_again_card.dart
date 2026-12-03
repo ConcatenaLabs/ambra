@@ -17,7 +17,8 @@ class FoundAgainWords {
   static const title = 'Found again after the update';
   static const intro =
       'Ambra kept these aside: an earlier version of Ambra saved them, they were copies Ambra could not '
-      'match to the trades it lists, or they were kept when Ambra was set up again. Ambra can\'t tell '
+      'match to the trades it lists, they were kept when Ambra was set up again, or they belong to another '
+      'wallet that was on this phone. Ambra can\'t tell '
       'whether they finished, so it leaves each one alone until you choose: Resume picks it up where it '
       'was, if you believe it may still be in progress; Dismiss forgets it.';
   static const unreadableTitle = 'Trades Ambra cannot read right now';

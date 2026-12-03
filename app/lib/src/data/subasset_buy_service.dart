@@ -423,6 +423,7 @@ class SubassetBuyService {
   /// is already saved so drive/resume can settle or refund the locked BTC. A broadcast that then throws
   /// does NOT roll the step back (re-funding could double-lock); recovery is the drive/refund off-ramp.
   static Future<SubBuyRecord> fund(SubBuyRecord r) async {
+    await requireThisWallets('ambra.subasset.buys', r.id);
     if (r.step != SubBuyStep.secretReady) return r; // already funded (idempotent)
     // Funding spends real (testnet4) Bitcoin. Require payment auth (fail-closed) BEFORE anything moves.
     final ok = await WalletRepository.instance.requirePaymentAuth();
@@ -488,6 +489,7 @@ class SubassetBuyService {
   /// the moment the funding is visible (mempool included); the maker carries its own 0-conf policy and
   /// the CLTV refund path is unchanged.
   static Future<bool> pollFundAndSwap(SubBuyRecord r) async {
+    await requireThisWallets('ambra.subasset.buys', r.id);
     if (r.step != SubBuyStep.funding) return r.step == SubBuyStep.funded;
     if (r.quoteAsset != null) {
       if (r.fundingTxid.isEmpty && !await _recoverSeqFundingTxid(r)) return false;
@@ -572,6 +574,7 @@ class SubassetBuyService {
   /// dropped LSP job, then either device-settle once the asset is HELD, or refund the BTC once the CLTV
   /// matures. Reveals P (via nodeSettle) ONLY after the invoice reports `held` — never before.
   static Future<SubBuyRecord> drive(SubBuyRecord r) async {
+    await requireThisWallets('ambra.subasset.buys', r.id);
     if (r.terminal) return r;
     // Advance a just-funded record: confirm the BTC funding + issue the swap.
     if (r.step == SubBuyStep.funding) {
@@ -657,6 +660,7 @@ class SubassetBuyService {
 
   /// Refund the funded BTC HTLC via its CLTV branch after T_btc (a real on-chain reclaim). Terminal.
   static Future<SubBuyRecord> refund(SubBuyRecord r) async {
+    await requireThisWallets('ambra.subasset.buys', r.id);
     if (!r.refundable) throw Exception('this buy is not refundable (nothing is locked, or it already settled)');
     final m = await _mnemonic();
     final dest = await core.receiveAddress(mnemonic: m); // our own tb1

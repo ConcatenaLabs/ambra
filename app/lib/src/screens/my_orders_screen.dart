@@ -9,6 +9,7 @@ import '../data/placed_orders.dart';
 import '../data/sbtc_peg_service.dart';
 import '../data/seqob_client.dart';
 import '../data/trade_receipts.dart';
+import '../data/trade_slots.dart' show onlyThisWallets, requireThisWallets;
 import '../data/wallet_repository.dart';
 import '../rust/api.dart' as core;
 import '../theme/theme.dart';
@@ -53,7 +54,7 @@ class _MyOrdersScreenState extends State<MyOrdersScreen> {
     try {
       // A record written before its funding whose funding was never learned: find it, or clear it.
       await PlacedOrders.resolveUnfunded(byPerson: true).catchError((Object _) {});
-      final o = await PlacedOrders.list();
+      final o = await onlyThisWallets(kPlacedOrdersKey, await PlacedOrders.list(), (r) => r.id);
       if (mounted) {
         setState(() {
           _orders = o;
@@ -111,6 +112,7 @@ class _MyOrdersScreenState extends State<MyOrdersScreen> {
       _error = null;
     });
     try {
+      await requireThisWallets(kPlacedOrdersKey, rec.id);
       final m = await WalletRepository.instance.readMnemonic();
       if (m == null) throw Exception('wallet unavailable');
       // Delist first (best-effort) so no taker lifts it while we reclaim.

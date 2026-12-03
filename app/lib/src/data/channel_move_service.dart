@@ -37,7 +37,7 @@ import 'lsp_client.dart';
 import 'seqln_keys.dart' as keys;
 import 'store_log.dart';
 import 'wallet_repository.dart';
-import 'trade_slots.dart' show kChannelMovesKey, onlyThisWallets;
+import 'trade_slots.dart' show kChannelMovesKey, onlyThisWallets, requireThisWallets;
 import 'secure_store.dart';
 
 /// What to SAY for each phase of a move. ONE map, covering every phase the LSP's channel-open
@@ -268,6 +268,7 @@ class ChannelMoveService {
   /// opening a second one. Removes the record once the channel is active; leaves it in place on
   /// every failure, so the move stays resumable.
   static Future<ChannelJob> drive(ChannelMove rec, {void Function(String)? onStep}) async {
+    await requireThisWallets('ambra.ln.channelMoves', rec.id);
     void say(String s) {
       try {
         onStep?.call(s);

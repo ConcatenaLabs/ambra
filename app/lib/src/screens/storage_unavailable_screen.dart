@@ -38,8 +38,9 @@ class StorageUnavailableScreen extends StatefulWidget {
       'Ambra\'s storage on this phone opened, but the recovery phrase saved in it cannot be read in this '
       'session, so Ambra shows nothing and changes nothing. Close Ambra and open it again.';
   static const phraseNext =
-      'If it still cannot be read after the phone restarts, restore your wallet from its recovery phrase. '
-      'The trades saved on this phone stay where they are, and those of the wallet you restore carry on.';
+      'If opening Ambra again does not help, restore your wallet from its recovery phrase. Every trade '
+      'saved on this phone is kept: those of the wallet you restore carry on, and another wallet\'s are '
+      'listed on the Swap tab, to resume once that wallet is restored.';
   static const restoreTitle = 'Restore from a recovery phrase?';
   static const restoreBody =
       'Restoring replaces the wallet on this phone. Do it only with this wallet\'s own recovery phrase, or '

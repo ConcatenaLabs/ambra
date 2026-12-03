@@ -1144,6 +1144,7 @@ class SubswapService {
   /// false clear is impossible. A truly independent second Sequentia-UTXO source would be the only full fix (out
   /// of scope; noted).
   static Future<bool> abandonUnfundedSell(SubswapRecord rec, HtlcScanResult scan) async {
+    await requireThisWallets('ambra.subswaps', rec.id);
     // Gate 4a (cheap/pure PRE-DIALOG scan) + gate 1 (read): refuse a non-empty pre-dialog scan or an in-flight
     // drive before touching disk. The passed-in [scan] is the WARNING's evidence, captured BEFORE the user saw
     // the abandon dialog; it is deliberately NOT the authoritative clear signal (see the re-scan below).
@@ -1205,6 +1206,7 @@ class SubswapService {
   /// Wrapped by the PER-RECORD NO-DOUBLE-DRIVE guard (Task 3) so THIS record is never driven
   /// concurrently with its own resume; other records drive independently (multi-record store).
   static Future<SubswapRecord> runReverseBuy(SubswapRecord rec, {void Function(String)? onStep}) async {
+    await requireThisWallets('ambra.subswaps', rec.id);
     if (_isDriving(rec.id)) {
       throw Exception('This rail-crossing swap is already being driven; wait for it to finish or resume it before starting another.');
     }
@@ -1447,6 +1449,7 @@ class SubswapService {
   /// simultaneously captures the BTC and reveals P — so it can never reveal P without capturing the BTC.
   /// Wrapped by the [_driving] NO-DOUBLE-DRIVE guard (Task 3); its ~2h maker-pay poll never overlaps a resume.
   static Future<SubswapRecord> runSubmarineSell(SubswapRecord rec, {void Function(String)? onStep}) async {
+    await requireThisWallets('ambra.subswaps', rec.id);
     if (_isDriving(rec.id)) {
       throw Exception('This rail-crossing swap is already being driven; wait for it to finish or resume it before starting another.');
     }

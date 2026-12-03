@@ -133,7 +133,9 @@ Every preference the secure layer keeps outside the store starts with a prefix i
 `app/test/secure_layer_prefs_guard_test.dart` reads every preference write of the layer's modules from
 the source and fails on a key outside them. Whose a kept trade record is, is written in the record
 (`wfp`); no other state may decide it, every resume skips another wallet's records
-(`onlyThisWallets`), and a test writes its records as an open wallet's (`test/flutter_test_config.dart`
+(`onlyThisWallets`), every action on a stored record checks it first (`requireThisWallets`), and
+`test/owners_by_state_test.dart` holds, for every record type in every state, the field that proves whose
+it is, and a test writes its records as an open wallet's (`test/flutter_test_config.dart`
 opens the test wallet before every test; a test that means "no wallet" says so). The way out counts
 restarts by Android's boot count and the install time (`FailureLedger`, the `ambra/boot` channel in
 `MainActivity.kt`). The verdict reads the plugin's own file

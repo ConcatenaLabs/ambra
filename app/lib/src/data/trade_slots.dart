@@ -755,11 +755,12 @@ Future<void> _keep(String listKey, List<Map<String, dynamic>> records) async {
   await TradeListStore.kept.write(listKey, jsonEncode(kept));
 }
 
-/// At a healthy start with a wallet open: a live record that carries no owner (written before owners
-/// were recorded) gets the open wallet's fingerprint only when a key in it proves it is this wallet's
-/// ([belongsToWallet]); every other one is set aside as found again, where only the person's tap
-/// resumes it, into the wallet it belongs to. A wallet removed from this phone thus never hands its
-/// records to the next one. A list that cannot be read is left alone.
+/// At a healthy start with a wallet open, and when a wallet is set: a live record that carries no owner
+/// (written before owners were recorded) gets the open wallet's fingerprint only when a key in it proves
+/// it is this wallet's ([belongsToWallet]); every other one, and every record another wallet's owner is
+/// written in, is set aside as found again, where only the person's tap resumes it, into the wallet it
+/// belongs to. A wallet removed from this phone thus never hands its records to the next one, and they
+/// are listed as that wallet's instead of as trades in progress. A list that cannot be read is left alone.
 Future<void> stampOwners({String? phrase}) async {
   final fp = SecureSession.walletFp;
   if (fp == null || !SecureSession.canWrite) return;
@@ -773,12 +774,14 @@ Future<void> stampOwners({String? phrase}) async {
       continue;
     }
     final records = _decodeMaps(raw);
-    if (records.isEmpty || records.every((r) => r['wfp'] != null)) continue;
+    if (records.isEmpty || records.every((r) => r['wfp'] == fp)) continue;
     final live = <Map<String, dynamic>>[];
     final aside = <Map<String, dynamic>>[];
     for (final r in records) {
-      if (r['wfp'] != null) {
+      if (r['wfp'] == fp) {
         live.add(r);
+      } else if (r['wfp'] != null) {
+        aside.add(r); // another wallet's: listed as that wallet's, resumed once it is restored
       } else if (await belongsToWallet(k, r, phrase)) {
         live.add(r..['wfp'] = fp);
       } else {
@@ -796,6 +799,23 @@ Future<void> stampOwners({String? phrase}) async {
       await TradeListStore.mirror.write(k, enc);
     }
     storeLog('owners: "$k": ${records.length - aside.length} record(s) this wallet\'s, ${aside.length} set aside');
+  }
+  // Channel moves keep no file copy: sorted through their own store.
+  List<ChannelMove> moves;
+  try {
+    moves = await ChannelMoveStore.list();
+  } catch (_) {
+    return;
+  }
+  for (final mv in moves) {
+    final r = mv.toJson();
+    if (r['wfp'] == fp) continue;
+    if (r['wfp'] == null && await belongsToWallet(kChannelMovesKey, r, phrase)) {
+      await ChannelMoveStore.put(ChannelMove.fromJson({...r, 'wfp': fp}));
+    } else {
+      await _addFoundAgain(kChannelMovesKey, [r]);
+      await ChannelMoveStore.remove(mv.id, reason: 'not this wallet\'s: set aside as found again');
+    }
   }
 }
 
@@ -817,6 +837,16 @@ Future<Set<String>> idsNotThisWallets(String listKey) async {
     for (final r in _decodeMaps(await kSecureStorage.read(key: listKey)))
       if (fp == null || r['wfp'] != fp) '${r['id'] ?? ''}',
   };
+}
+
+/// Refuses to act on record [id] of [listKey] when it is another wallet's ([idsNotThisWallets]): every
+/// action that takes a stored record and acts on it calls this first, as every resume filters its
+/// records. A record not in the list (one being created) passes.
+Future<void> requireThisWallets(String listKey, String id) async {
+  if ((await idsNotThisWallets(listKey)).contains(id)) {
+    storeLog('"$listKey": record $id is another wallet\'s - not acted on');
+    throw StateError(kNotThisWalletsRecord);
+  }
 }
 
 /// [records] without those [idsNotThisWallets] names, saying what was skipped.
@@ -848,10 +878,18 @@ Future<bool> belongsToWallet(String listKey, Map<String, dynamic> record, String
       case 'ambra.subswaps':
         return low(record['legRedeem']).contains(seq) || ownBtcNode(record['btcNodeKey']);
       case 'ambra.subasset.buys':
-        return low(record['refundPub']) == seq || ownBtcNode(record['nodeKey']) || ownAssetNode(record['nodeKey'], record['asset']);
+        // The Sequentia shape refunds to the SEQ claim key, the Bitcoin shape to the BTC refund key.
+        final btcRefund = (await core.xchainBtcRefundPubkey(mnemonic: phrase)).toLowerCase();
+        return {seq, btcRefund}.contains(low(record['refundPub'])) ||
+            ownBtcNode(record['nodeKey']) ||
+            ownAssetNode(record['nodeKey'], record['asset']);
       case 'ambra.subasset.sells':
-        final btc = (await core.xchainBtcClaimPubkey(mnemonic: phrase)).toLowerCase();
-        return {seq, btc}.contains(low(record['btcClaimPub']));
+        // The claim key: written at `paying`; from `claiming` on it is also in the Bitcoin lock.
+        final keys = {seq, (await core.xchainBtcClaimPubkey(mnemonic: phrase)).toLowerCase()};
+        final leg = record['btcLeg'];
+        final legKey = leg is Map ? low(leg['taker_claim_pubkey'] ?? leg['takerClaimPubkey']) : '';
+        final legScript = leg is Map ? low(leg['redeem_script'] ?? leg['redeemScript']) : '';
+        return keys.contains(low(record['btcClaimPub'])) || keys.contains(legKey) || keys.any((k) => legScript.contains(k));
       case 'ambra.xrswaps':
         final btc = (await core.xchainBtcClaimPubkey(mnemonic: phrase)).toLowerCase();
         return low(record['takerBtcClaimPub']) == btc || low(record['takerSeqRefundPub']) == seq;
@@ -886,7 +924,10 @@ bool ownerUnknown(String listKey, Map<String, dynamic> record) {
     case 'ambra.subasset.buys':
       return none(['refundPub', 'nodeKey']);
     case 'ambra.subasset.sells':
-      return none(['btcClaimPub']);
+      final leg = record['btcLeg'];
+      return none(['btcClaimPub']) &&
+          (leg is! Map ||
+              '${leg['taker_claim_pubkey'] ?? leg['takerClaimPubkey'] ?? ''}${leg['redeem_script'] ?? leg['redeemScript'] ?? ''}'.isEmpty);
     case 'ambra.xrswaps':
       return none(['takerBtcClaimPub', 'takerSeqRefundPub']);
     case 'ambra.bridges':

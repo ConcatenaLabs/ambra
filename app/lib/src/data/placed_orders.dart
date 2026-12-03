@@ -178,9 +178,11 @@ class PlacedOrders {
       _list.removeWhere((e) => '${e['covTxid'] ?? ''}:${e['covVout'] ?? ''}' == key, reason: 'placed order removed');
 
   /// Remove a record that was never funded (its funding failed before the broadcast).
-  static Future<void> removeUnfunded(PlacedCovenant rec) =>
-      _list.removeWhere((e) => '${e['id'] ?? ''}' == rec.id && '${e['covTxid'] ?? ''}'.isEmpty,
-          reason: 'order never funded');
+  static Future<void> removeUnfunded(PlacedCovenant rec) async {
+    await requireThisWallets(kPlacedOrdersKey, rec.id);
+    await _list.removeWhere((e) => '${e['id'] ?? ''}' == rec.id && '${e['covTxid'] ?? ''}'.isEmpty,
+        reason: 'order never funded');
+  }
 
   /// For every record whose funding is not known: look for it at the covenant's address. Found, the
   /// record gets its funding transaction; not found after [kUnfundedOrderTtl], the record clears itself.

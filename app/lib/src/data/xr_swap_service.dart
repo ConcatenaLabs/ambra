@@ -1130,6 +1130,7 @@ class XrSwapService {
   /// Reclaim our asset leg via the CLTV/ELSE branch. Only do this if the maker stalled and never took
   /// the leg (otherwise the secret is already out and the BTC claim is the right move).
   static Future<XrSwapRecord> refundSeq(XrSwapRecord rec) async {
+    await requireThisWallets('ambra.xrswaps', rec.id);
     final leg = rec.seqLeg;
     if (leg == null) throw Exception('no asset leg to refund');
     if (rec.terminal) throw Exception('this swap is already settled');
@@ -1168,6 +1169,7 @@ class XrSwapService {
   /// asset leg. Refund it first (after T_seq), or let [resume] resolve the strand. Judged on the FRESH
   /// on-disk record by id (never a stale UI copy), and removes exactly that record.
   static Future<bool> abandon(XrSwapRecord record) async {
+    await requireThisWallets('ambra.xrswaps', record.id);
     final rec = await XrSwapStore.load(id: record.id);
     if (rec == null) return true; // already gone
     if (!canAbandon(rec)) return false;

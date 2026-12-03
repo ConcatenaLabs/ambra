@@ -6,6 +6,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:ambra/src/data/hidden_assets.dart';
+import 'package:ambra/src/data/channel_move_service.dart';
+import 'package:ambra/src/data/wallet_repository.dart';
 import 'package:ambra/src/data/placed_orders.dart';
 import 'package:ambra/src/data/secure_store.dart';
 import 'package:ambra/src/data/trade_slots.dart';
@@ -105,6 +107,25 @@ void main() {
     await PlacedOrders.resolveUnfunded(
         get: (_) async => http.Response('[]', 200), nowMs: kUnfundedOrderTtl.inMilliseconds + 1);
     expect((await PlacedOrders.list()).map((o) => o.makerIndex), [2]);
+  });
+
+  test('a removed wallet\'s records that carry its owner: listed as that wallet\'s once another is set', () async {
+    final other = HiddenAssets.fingerprintOf(_removed);
+    final sub = jsonEncode([{'id': 'their-swap', 'buy': true, 'state': 'claiming', 'wfp': other}]);
+    sim.enc['ambra.subswaps'] = sub;
+    mirror.files['ambra.subswaps'] = sub;
+    sim.enc[kChannelMovesKey] = jsonEncode([
+      {'id': 'move:theirs', 'chain': 'btc', 'ticker': 'BTC', 'amountAtoms': '5000', 'nodeKey': 'btc:x', 'startedMs': 1, 'wfp': other},
+    ]);
+    await WalletRepository.instance.persistNewWallet(kTestPhrase);
+    expect(sim.enc.containsKey('ambra.subswaps'), isFalse, reason: 'no longer shown as a trade in progress');
+    expect(mirror.files.containsKey('ambra.subswaps'), isFalse);
+    expect(await ChannelMoveStore.list(), isEmpty);
+    final found = await FoundAgainStore.all(phrase: kTestPhrase);
+    expect(found.map((f) => f.id).toSet(), {'their-swap', 'move:theirs'});
+    expect(found.every((f) => !f.owned && !f.ownerUnknown), isTrue, reason: 'listed as another wallet\'s');
+    // Restoring that wallet makes them resumable again.
+    expect((await FoundAgainStore.all(phrase: _removed)).every((f) => f.owned), isTrue);
   });
 
   test('every resume skips the records of another wallet', () {

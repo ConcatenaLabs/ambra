@@ -410,8 +410,10 @@ class LnTakeService {
   }
 
   /// Dismiss ONE surfaced record (nothing was committed — pure-LN holds no client-side funds).
-  static Future<void> dismiss(LnTakeRecord rec) =>
-      LnTakeStore.remove(rec.id, reason: 'user dismissed (pure-LN holds no client-side funds)');
+  static Future<void> dismiss(LnTakeRecord rec) async {
+    await requireThisWallets('ambra.ln.takes', rec.id);
+    await LnTakeStore.remove(rec.id, reason: 'user dismissed (pure-LN holds no client-side funds)');
+  }
 
   static double _pow10(int n) {
     var v = 1.0;

@@ -335,6 +335,7 @@ class LspBridgeService {
   /// Clear ONE record, refused (false) while [canAbandon] says it still protects value. Judged on the
   /// FRESH on-disk record by id; removes exactly that record.
   static Future<bool> abandon(LspBridgeRecord record) async {
+    await requireThisWallets('ambra.bridges', record.id);
     final rec = await LspBridgeStore.load(id: record.id);
     if (rec == null) return true; // already gone
     final tip = await chain.seqTipHeight();

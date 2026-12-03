@@ -68,7 +68,10 @@ belongs to. A trade record carries its wallet's fingerprint from the moment it i
 written before that is the wallet's when a key in it derives from the wallet's phrase. At the first
 start with a wallet open, such a record is given the open wallet's fingerprint only when that is
 proved; every other one is set aside the same way, so a wallet removed from the phone never hands its
-trades to the next. No resume, automatic or the person's, drives a record another wallet wrote. A
+trades to the next. A live record another wallet's owner is written in is set aside too, at every start
+and when a wallet is restored, and listed as that wallet's, to resume once it is restored. No resume,
+automatic or the person's, drives a record another wallet wrote, and no action on a stored record
+(a drive, a claim, a refund, an abandon, a removal) acts on one. A
 record nothing in which tells whose it is (a sub-asset sale saved before its claim key was recorded)
 is listed as such and resumed with no wallet. A cross-chain
 swap in progress and a move into Lightning in progress have no copy and do not come back. Without the
