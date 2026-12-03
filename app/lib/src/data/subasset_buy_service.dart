@@ -431,16 +431,16 @@ class SubassetBuyService {
     if (!ok) throw Exception('Authentication failed or cancelled; BTC not locked.');
     final m = await _mnemonic();
     // Bring our asset node's device signer online so it can register + later settle the HODL invoice.
-    r.nodeKey = LightningService.instance.ownerKeyOf(await LightningService.instance.connectNode(m, asset: r.asset));
+    r.nodeKey = await LightningService.instance.connectNode(m, asset: r.asset);
     await SubBuyStore.save(r);
     // Best-effort JIT inbound liquidity so the maker can pay us over LN (idempotent; a funded channel
     // may already have inbound room).
     try {
-      await LspClient.channelInbound(nodeKey: LightningService.instance.lspKeyOf(r.nodeKey), asset: r.asset, amount: r.assetAtoms.toInt());
+      await LspClient.channelInbound(nodeKey: r.nodeKey, asset: r.asset, amount: r.assetAtoms.toInt());
     } catch (_) {/* best-effort */}
     // Register the HODL invoice on H at our OWN node (NO bolt11; the maker pays H BY HASH). Device keeps P.
     final inv = await LspClient.nodeInvoice(
-        nodeKey: LightningService.instance.lspKeyOf(r.nodeKey), asset: r.asset, amount: r.assetAtoms.toInt(), paymentHash: r.hashHex);
+        nodeKey: r.nodeKey, asset: r.asset, amount: r.assetAtoms.toInt(), paymentHash: r.hashHex);
     if (!(inv.hodl || (inv.paymentHash != null && inv.paymentHash!.isNotEmpty))) {
       throw Exception('Could not register the Lightning invoice on your node.');
     }
@@ -547,11 +547,11 @@ class SubassetBuyService {
     if (r.vout < 0) return;
     final m = await _mnemonic();
     try {
-      r.nodeKey = LightningService.instance.ownerKeyOf(await LightningService.instance.connectNode(m, asset: r.asset)); // node up for pay/settle
+      r.nodeKey = await LightningService.instance.connectNode(m, asset: r.asset); // node up for pay/settle
       final resp = await LightningService.instance.swapSub(
         side: 'buy',
         asset: r.asset,
-        nodeKey: LightningService.instance.lspKeyOf(r.nodeKey),
+        nodeKey: r.nodeKey,
         hodl: true,
         paymentHash: r.hashHex,
         assetAmount: r.assetAtoms,
@@ -594,7 +594,7 @@ class SubassetBuyService {
     } catch (_) {}
     HodlInvoiceStatus? status;
     try {
-      status = await LightningService.instance.invoiceStatus(nodeKey: LightningService.instance.lspKeyOf(r.nodeKey), paymentHash: r.hashHex);
+      status = await LightningService.instance.invoiceStatus(nodeKey: r.nodeKey, paymentHash: r.hashHex);
     } catch (_) {/* keep waiting */}
     if (status != null && status.settled) {
       r.step = SubBuyStep.settled;
@@ -635,7 +635,7 @@ class SubassetBuyService {
     final m = await _mnemonic();
     // The settle changes the channel commitment, so the device signer must be online to co-sign it.
     await LightningService.instance.connectNode(m, asset: r.asset);
-    await LspClient.nodeSettle(nodeKey: LightningService.instance.lspKeyOf(r.nodeKey), paymentHash: r.hashHex, preimage: r.preimage);
+    await LspClient.nodeSettle(nodeKey: r.nodeKey, paymentHash: r.hashHex, preimage: r.preimage);
     r.step = SubBuyStep.settled;
     await SubBuyStore.save(r);
     final qtk = _quoteTicker(r);

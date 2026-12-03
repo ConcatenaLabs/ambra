@@ -1756,7 +1756,7 @@ class _MoveSheetState extends State<_MoveSheet> {
         asset: leg.asset,
         ticker: leg.ticker,
         amountAtoms: atoms.toString(),
-        nodeKey: LightningService.instance.ownerKeyOf(nodeKey),
+        nodeKey: nodeKey,
         pollPath: null,
         startedMs: DateTime.now().millisecondsSinceEpoch,
         sent: false,

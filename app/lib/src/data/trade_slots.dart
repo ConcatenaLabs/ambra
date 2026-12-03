@@ -1014,20 +1014,28 @@ Future<bool?> _keyDerives(SecureKey listKey, Map<String, dynamic> record, String
   Future<String> seq() => _derived(phrase, 'seqClaim', () => core.xchainSeqClaimPubkey(mnemonic: phrase));
   Future<String> btcClaim() => _derived(phrase, 'btcClaim', () => core.xchainBtcClaimPubkey(mnemonic: phrase));
   Future<String> btcRefund() => _derived(phrase, 'btcRefund', () => core.xchainBtcRefundPubkey(mnemonic: phrase));
-  Future<bool> ownBtcNode(Object? key) async =>
-      low(key).isNotEmpty && low(key) == await _derived(phrase, 'btcNode', () => ownNodeKeyForBtc(phrase));
-  Future<bool> ownAssetNode(Object? key, Object? asset) async =>
-      low(key).isNotEmpty &&
-      asset != null &&
-      low(key) == await _derived(phrase, 'assetNode:$asset', () => ownNodeKeyForAsset(phrase, '$asset'));
+  // A node key is compared as the public key it names ([sameNodeKey]): null when the record has none of
+  // that kind, or one that is not a key.
+  Future<bool?> ownBtcNode(Object? key) async => low(key).isEmpty
+      ? null
+      : sameNodeKey('$key', await _derived(phrase, 'btcNode', () => ownNodeKeyForBtc(phrase)), prefix: 'btc:');
+  Future<bool?> ownAssetNode(Object? key, Object? asset) async => low(key).isEmpty || asset == null
+      ? null
+      : sameNodeKey('$key', await _derived(phrase, 'assetNode:$asset', () => ownNodeKeyForAsset(phrase, '$asset')),
+          prefix: 'seq:$asset:');
+  // True when any piece of the record proves it this wallet's; otherwise false when one proves it is not;
+  // otherwise (only a node key that is not a key) Ambra cannot tell.
+  bool? anyProof(List<bool?> proofs) => proofs.contains(true) ? true : proofs.contains(false) ? false : null;
   switch (listKey) {
     case kSubswapsKey:
-      return low(record['legRedeem']).contains(await seq()) || await ownBtcNode(record['btcNodeKey']);
+      return anyProof([low(record['legRedeem']).contains(await seq()), await ownBtcNode(record['btcNodeKey'])]);
     case kSubBuysKey:
       // The Sequentia shape refunds to the SEQ claim key, the Bitcoin shape to the BTC refund key.
-      return {await seq(), await btcRefund()}.contains(low(record['refundPub'])) ||
-          await ownBtcNode(record['nodeKey']) ||
-          await ownAssetNode(record['nodeKey'], record['asset']);
+      return anyProof([
+        {await seq(), await btcRefund()}.contains(low(record['refundPub'])),
+        await ownBtcNode(record['nodeKey']),
+        await ownAssetNode(record['nodeKey'], record['asset']),
+      ]);
     case kSubSellsKey:
       // The claim key: written at `paying`; from `claiming` on it is also in the Bitcoin lock.
       final keys = {await seq(), await btcClaim()};
@@ -1038,7 +1046,7 @@ Future<bool?> _keyDerives(SecureKey listKey, Map<String, dynamic> record, String
     case kXrSwapsKey:
       return low(record['takerBtcClaimPub']) == await btcClaim() || low(record['takerSeqRefundPub']) == await seq();
     case kBridgesKey:
-      return low(record['leg_redeem']).contains(await seq()) || await ownBtcNode(record['btc_node_key']);
+      return anyProof([low(record['leg_redeem']).contains(await seq()), await ownBtcNode(record['btc_node_key'])]);
     case kPlacedOrdersKey:
       final index = record['makerIndex'];
       if (index is! num) return false;
@@ -1047,12 +1055,25 @@ Future<bool?> _keyDerives(SecureKey listKey, Map<String, dynamic> record, String
       final recipe = jsonDecode('${record['preparedJson'] ?? '{}'}');
       return recipe is Map && low(recipe['maker_recv_address']) == mine;
     case kChannelMovesKey:
-      return await ownBtcNode(record['nodeKey']) || await ownAssetNode(record['nodeKey'], record['asset']);
+      return anyProof([await ownBtcNode(record['nodeKey']), await ownAssetNode(record['nodeKey'], record['asset'])]);
     case kCrossChainKey:
       return low(record['btcRefundPub']) == await btcRefund();
     default:
       return null; // a Lightning trade: nothing in it derives from the phrase
   }
+}
+
+/// Whether a record's node key [recorded] and the wallet's own [own] name the same public key, whatever
+/// the spelling. Each is read as an optional [prefix] of its kind (`btc:`, `seq:<asset>:`), then exactly
+/// one compressed public key in hexadecimal, in either case, and the keys' bytes are compared. Null when
+/// [recorded] is not such a key: Ambra cannot tell from it. The one comparison of node keys in the owner
+/// proof ([keyProof]).
+bool? sameNodeKey(String recorded, String own, {required String prefix}) {
+  final shape = RegExp('^(?:${RegExp.escape(prefix)})?(0[23][0-9a-f]{64})\$', caseSensitive: false);
+  String? bytes(String key) => shape.firstMatch(key)?.group(1)!.toLowerCase();
+  final a = bytes(recorded), b = bytes(own);
+  if (a == null || b == null) return null;
+  return a == b;
 }
 
 /// Whether nothing in [record] can tell whose it is: it carries no owner (written before owners were

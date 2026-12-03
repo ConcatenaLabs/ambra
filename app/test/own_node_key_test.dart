@@ -1,16 +1,15 @@
-// The wallet's own node can have two spellings: the LSP's, and the key the wallet derives from its
-// phrase. A record names the node by the derived key, which is what proves the record is the open
-// wallet's; the LSP is always spoken to in its own spelling, including for a node a record names.
-import 'dart:async';
+// A record keeps the wallet's own node key as the LSP gave it, and the LSP is asked with exactly that
+// string. Whose the record is compares the key it names with the wallet's own by the public key's bytes:
+// two spellings of one key are one key, two keys are never equal, and a string that is not a key tells
+// nothing. Nothing about a spelling is remembered, so a restart changes nothing.
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:ambra/src/data/channel_move_service.dart';
-import 'package:ambra/src/data/lightning_service.dart';
 import 'package:ambra/src/data/lsp_client.dart';
 import 'package:ambra/src/data/secure_store.dart';
-import 'package:ambra/src/data/seqln_keys.dart' show ownNodeKeyForBtc;
+import 'package:ambra/src/data/seqln_keys.dart' show ownNodeKeyForBtc, ownNodeKeyForAsset;
 import 'package:ambra/src/data/trade_slots.dart';
 import 'package:ambra/src/rust/api/signer.dart' show LnNodeKeys;
 import 'package:ambra/src/rust/frb_generated.dart';
@@ -23,13 +22,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/test_wallet.dart';
 
-/// The core's node-key derivations, as a hash of the phrase.
+/// The core's node keys: a compressed public key in lower-case hexadecimal, as the device's static key is.
 class _Keys implements RustLibApi {
   @override
   dynamic noSuchMethod(Invocation i) {
     final n = i.memberName.toString();
     if (n.contains('SeqlnDeriveNode') || n.contains('SeqlnDeriveAsset')) {
-      final m = '${i.namedArguments[#mnemonic]}';
+      final m = '${i.namedArguments[#mnemonic]}:${i.namedArguments[#node] ?? i.namedArguments[#assetId] ?? ''}';
       return LnNodeKeys(transportPrivkey: Uint8List.fromList(sha256.convert(utf8.encode('node:$m')).bytes), signingSeed: 'x');
     }
     if (n.contains('DevicePubkey')) return '03${sha256.convert(i.namedArguments[#staticPrivkey] as List<int>)}';
@@ -37,52 +36,78 @@ class _Keys implements RustLibApi {
   }
 }
 
+const _removed = 'legal winner thank year wave sausage worth useful legal winner thank yellow';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() => RustLib.initMock(api: _Keys()));
-  setUp(() {
+  void phone() {
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({});
     SecureSession.reset();
-  });
+  }
+
+  setUp(phone);
   tearDown(() => LspClient.client = http.Client());
 
-  final ln = LightningService.instance;
-  late String derived, lsp;
+  late String own, bare;
   setUp(() {
-    derived = ownNodeKeyForBtc(kTestPhrase);
-    // The LSP answers with the bare public key, without the chain in front.
-    lsp = derived.substring('btc:'.length);
+    own = ownNodeKeyForBtc(kTestPhrase);
+    bare = own.substring('btc:'.length);
   });
 
-  ChannelMove move(String nodeKey) => ChannelMove.fromJson({
-        'id': 'move:1', 'chain': 'btc', 'ticker': 'BTC', 'amountAtoms': '5000', 'nodeKey': nodeKey, 'startedMs': 1,
-        'wfp': kTestWalletFp,
-      });
+  Map<String, dynamic> move(String nodeKey, {String? wfp, String? asset}) => ChannelMove.fromJson({
+        'id': 'move:1', 'chain': asset == null ? 'btc' : 'seq', 'asset': ?asset, 'ticker': 'BTC', 'amountAtoms': '5000',
+        'nodeKey': nodeKey, 'startedMs': 1, 'wfp': ?wfp,
+      }).toJson();
+  Future<Owner> owner(Map<String, dynamic> r) => ownerOf(kChannelMovesKey, r, phrase: kTestPhrase);
 
-  test('connecting gives the LSP its own spelling back; the record names the derived key, and is the open wallet\'s',
+  test('the one comparison: an optional prefix of its kind, then one compressed key, compared by its bytes', () {
+    expect(sameNodeKey(bare, own, prefix: 'btc:'), isTrue);
+    expect(sameNodeKey('BTC:${bare.toUpperCase()}', own, prefix: 'btc:'), isTrue);
+    expect(sameNodeKey(own, bare, prefix: 'btc:'), isTrue);
+    expect(sameNodeKey('btc:02${'ab' * 32}', own, prefix: 'btc:'), isFalse);
+    for (final notAKey in ['btc:x', '', 'btc:', '04${bare.substring(2)}', '${bare}00', bare.substring(2), 'seq:$bare',
+        'btc:btc:$bare', '$bare$bare', ' $bare']) {
+      expect(sameNodeKey(notAKey, own, prefix: 'btc:'), isNull, reason: '"$notAKey" is not a key of its kind');
+    }
+  });
+
+  test('a record whose key is spelt another way is the open wallet\'s; another key is not; a non-key tells nothing',
       () async {
-    final logged = <String>[];
-    late String connected;
-    runZoned(() {
-      connected = ln.nodeKeyFromLsp(lspKey: lsp, derived: derived);
-      ln.nodeKeyFromLsp(lspKey: lsp, derived: derived); // a second connect
-    }, zoneSpecification: ZoneSpecification(print: (_, _, _, line) => logged.add(line)));
-    expect(connected, lsp, reason: 'what connectNode returns, for every call to the LSP');
-    expect(logged.where((l) => l.contains('[ambra-store] own node')), hasLength(1), reason: 'logged once');
-    expect(ln.ownerKeyOf(lsp), derived);
-    expect(ln.lspKeyOf(derived), lsp);
-    expect(await ownerOf(kChannelMovesKey, move(ln.ownerKeyOf(lsp)).toJson(), phrase: kTestPhrase), Owner.mine);
-    // Named in the LSP's spelling, the record's stamp and key would disagree: nothing would drive it.
-    expect(await ownerOf(kChannelMovesKey, move(lsp).toJson(), phrase: kTestPhrase), Owner.unknown);
-    // An LSP that answers with the derived key, or none, changes nothing.
-    expect(ln.nodeKeyFromLsp(lspKey: derived, derived: derived), derived);
-    expect(ln.nodeKeyFromLsp(lspKey: '', derived: derived), derived);
-    expect(ln.ownerKeyOf(derived), derived);
+    for (final spelling in [own, bare, bare.toUpperCase(), 'BTC:$bare', 'btc:${bare.toUpperCase()}']) {
+      expect(await owner(move(spelling)), Owner.mine, reason: spelling);
+      expect(await owner(move(spelling, wfp: kTestWalletFp)), Owner.mine, reason: '$spelling, stamped');
+    }
+    // An asset node, with and without its prefix.
+    final asset = 'ab' * 32;
+    final ownAsset = ownNodeKeyForAsset(kTestPhrase, asset);
+    final assetPub = ownAsset.split(':').last;
+    for (final spelling in [ownAsset, assetPub, 'SEQ:${asset.toUpperCase()}:$assetPub']) {
+      expect(await owner(move(spelling, asset: asset)), Owner.mine, reason: spelling);
+    }
+    // Another wallet's key.
+    final theirs = ownNodeKeyForBtc(_removed);
+    expect(await owner(move(theirs)), Owner.other);
+    expect(await owner(move(theirs.substring(4).toUpperCase())), Owner.other);
+    expect(await owner(move(theirs, wfp: kTestWalletFp)), Owner.unknown, reason: 'stamped as this wallet\'s, another key');
+    // Not a key: cannot tell.
+    for (final notAKey in ['btc:x', 'seq:x', '$bare$bare']) {
+      expect(await owner(move(notAKey)), Owner.unknown, reason: notAKey);
+    }
   });
 
-  test('a move the record names by the derived key still asks the LSP in its own spelling', () async {
-    ln.nodeKeyFromLsp(lspKey: lsp, derived: derived);
+  test('a restart in between changes nothing: nothing about a spelling is remembered', () async {
+    final before = [for (final s in [own, bare, 'BTC:$bare']) await owner(move(s))];
+    phone(); // a new start: fresh stores, a fresh session
+    final after = [for (final s in [own, bare, 'BTC:$bare']) await owner(move(s))];
+    expect(after, before);
+    expect(after, everyElement(Owner.mine));
+    final service = File('lib/src/data/lightning_service.dart').readAsStringSync();
+    expect(service, isNot(contains('Spelling')), reason: 'no spelling is kept in memory');
+  });
+
+  test('a channel move asks the LSP with exactly the key it stored', () async {
     final asked = <String>[];
     LspClient.client = MockClient((req) async {
       if (req.url.path.endsWith('/channel/open')) {
@@ -96,39 +121,23 @@ void main() {
       }
       return http.Response('{}', 404);
     });
-    final rec = move(derived);
+    // As an LSP that spells the key otherwise gave it.
+    final rec = ChannelMove.fromJson(move('BTC:${bare.toUpperCase()}', wfp: kTestWalletFp));
     await ChannelMoveStore.put(rec);
     expect((await ChannelMoveService.drive(rec)).isActive, isTrue);
-    expect(asked, [lsp, lsp], reason: 'the channel open and the deposit check');
+    expect(asked, ['BTC:${bare.toUpperCase()}', 'BTC:${bare.toUpperCase()}'], reason: 'the open and the deposit check');
   });
 
-  test('every call to the LSP with a node a record names goes through its spelling; every record of an '
-      'owner key takes the derived one', () {
+  test('the resumes hand the LSP the stored key as it is', () {
     String src(String f) => File('lib/src/data/$f').readAsStringSync();
+    expect('rec.btcNodeKey.isNotEmpty ? rec.btcNodeKey : await LightningService.instance.connectNode('
+        .allMatches(src('subswap_service.dart')), hasLength(2), reason: 'the swap\'s two pays');
+    expect(src('subasset_buy_service.dart'), contains('invoiceStatus(nodeKey: r.nodeKey, paymentHash: r.hashHex)'));
+    expect('nodeOnchain)(rec.nodeKey)'.allMatches(src('channel_move_service.dart')).length +
+        'nodeOnchain(rec.nodeKey)'.allMatches(src('channel_move_service.dart')).length, 2, reason: 'the move\'s two checks');
+    // connectNode gives back the LSP's key, as the records keep it.
     final service = src('lightning_service.dart');
     final at = service.indexOf('Future<String> connectNode(');
-    expect(service.substring(at, service.indexOf('\n  }', at)), contains('final nodeKey = nodeKeyFromLsp('));
-    // The record's key, handed to the LSP.
-    for (final (f, use) in [
-      ('channel_move_service.dart', 'lspKeyOf(record.nodeKey)'),
-      ('channel_move_service.dart', 'lspKeyOf(rec.nodeKey)'),
-      ('subasset_buy_service.dart', 'lspKeyOf(r.nodeKey)'),
-      ('subswap_service.dart', 'lspKeyOf(rec.btcNodeKey)'),
-    ]) {
-      expect(src(f), contains(use), reason: f);
-    }
-    for (final (f, field) in [('subasset_buy_service.dart', 'r.nodeKey'), ('channel_move_service.dart', 'rec.nodeKey'),
-        ('channel_move_service.dart', 'record.nodeKey'), ('subswap_service.dart', 'rec.btcNodeKey')]) {
-      final bare = RegExp('(nodeKey: |nodeOnchain\\)\\(|nodeOnchain\\(|node: )${RegExp.escape(field)}\\b');
-      expect(bare.hasMatch(src(f)), isFalse, reason: '$f hands $field to the LSP as the record spells it');
-    }
-    // The owner key written into a record.
-    // Both places a buy writes its node key: the swap's start, and the node brought up to settle.
-    expect('r.nodeKey = LightningService.instance.ownerKeyOf('.allMatches(src('subasset_buy_service.dart')), hasLength(2));
-    expect(RegExp(r'r\.nodeKey = await ').hasMatch(src('subasset_buy_service.dart')), isFalse);
-    expect(src('lsp_bridge_service.dart'), contains('rec.btcNodeKey = LightningService.instance.ownerKeyOf(nodeKey)'));
-    expect(src('subswap_service.dart'), contains('rec.btcNodeKey = LightningService.instance.ownerKeyOf(btcNodeKey)'));
-    expect('..btcNodeKey = LightningService.instance.ownerKeyOf(btcNodeKey)'.allMatches(src('subswap_service.dart')), hasLength(2));
-    expect(File('lib/src/screens/shell.dart').readAsStringSync(), contains('nodeKey: LightningService.instance.ownerKeyOf(nodeKey)'));
+    expect(service.substring(at, service.indexOf('\n  }', at)), contains('final nodeKey = node.key.isNotEmpty\n        ? node.key'));
   });
 }
