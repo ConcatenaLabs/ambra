@@ -46,8 +46,8 @@ class _Keys implements RustLibApi {
 }
 
 /// The plugin's file at a start: as the plugin left it, the same with a plain entry the plugin has
-/// already moved still on disk, or missing.
-enum _File { asLeft, lagging, missing }
+/// already moved still on disk, missing, or cut off mid-write with no copy kept aside.
+enum _File { asLeft, lagging, missing, cut }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -81,6 +81,8 @@ void main() {
               '    <string name="${StoreFile.keyPrefix}_${kMnemonicKey.name}">v</string>\n</map>'));
         case _File.missing:
           if (f.existsSync()) f.deleteSync();
+        case _File.cut:
+          f.writeAsStringSync('<map><string name="half');
       }
       return f.path;
     };
@@ -314,6 +316,42 @@ void main() {
     expect(SecureSession.canWrite, isFalse);
     expect(sim.log.where((l) => l.startsWith('write')), isEmpty);
   });
+
+  test('11. the phrase\'s plain entry still on disk, the check value reads, an unrelated value refused: the '
+      'wallet, and not degraded', () async {
+    // The check value is the first value with no plain entry: it proves the store open, so the plugin is
+    // not asked to list its keys, and the refused value stays unread at this start.
+    SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true, kOneModeUpgradedKey.name: true});
+    sim.enc[kMnemonicKey.name] = kTestPhrase;
+    sim.enc[kOneModeCheckKey.name] = kOneModeCheckValue;
+    sim.enc[kRefCurrencyKey.name] = 'USD';
+    sim.refuse.add(kRefCurrencyKey.name);
+    file = _File.lagging;
+    await start();
+    expect(offers(), 'the wallet');
+    expect(SecureSession.state, SecureState.healthy);
+    expect(SecureSession.degraded, isFalse, reason: 'automatic resumes run');
+  });
+
+  for (final f in [_File.missing, _File.cut]) {
+    test('12. the plugin\'s file ${f == _File.missing ? 'missing' : 'cut, with no copy kept aside'}: restart at '
+        'every start, never Set up again; nothing written', () async {
+      SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true});
+      sim.enc[kMnemonicKey.name] = kTestPhrase;
+      sim.enc[kOneModeCheckKey.name] = kOneModeCheckValue;
+      file = f;
+      for (var n = 1; n <= 3; n++) {
+        boot = 'i1:b$n'; // a phone restart before every start
+        await start();
+        expect(offers(), 'restart', reason: 'start $n');
+        expect(repo.canSetUpAgain, isFalse, reason: 'start $n');
+        expect(repo.storageUnchecked, isTrue, reason: 'start $n');
+        expect(SecureSession.canWrite, isFalse, reason: 'start $n');
+      }
+      expect(sim.log.where((l) => l.startsWith('write') || l.startsWith('delete')), isEmpty);
+      expect(sim.plain, isEmpty);
+    });
+  }
 
   group('the plain store\'s names, from the plugin\'s file', () {
     const p = StoreFile.keyPrefix;

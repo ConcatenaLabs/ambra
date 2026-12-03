@@ -36,14 +36,20 @@ database live in the app's data directory.
 plain store for the rest of the session: every encrypted entry reads as missing, and anything written
 lands in the plain store, which the plugin later moves over the newer encrypted value. So the app
 decides once, at start and before any write, whether the encrypted store is open
-(`WalletRepository.load`). A value read back proves it open exactly when the plugin's plain store
-holds no entry under that value's key: the plugin answers a read from its encrypted store or, where
-that did not open, from its plain store, and there only under a key with a plain entry. The plain
+(`WalletRepository.load`). The decision holds for the whole session: if the phone's keystore fails
+while Ambra is open, the plugin sends every later write of that session to its plain store, so those
+values are kept unencrypted on the phone, and the next start finds plain entries and treats the store
+as not proven. Ambra does not close this gap. A value read back proves it open exactly when the
+plugin's plain store holds no entry under that value's key: the plugin answers a read from its
+encrypted store or, where that did not open, from its plain store, and there only under a key with a
+plain entry. The plain
 entries' names are in the plugin's own file. A value whose key has a plain entry proves nothing.
 The plugin never goes back from its plain store within a session, so once a read proves the store
 open, every read before it, the phrase first, was answered by the encrypted store too. Where the
 file cannot be read, no value proves anything; both stores live in that file, so a value that reads
-means it is there.
+means it is there. Such a start writes nothing and never counts toward "Set up again", which moves
+that file aside and could not: the screen asks for a restart and says that the wallet's recovery
+phrase is what brings it back if this continues.
 
 - Proven open: a phrase that reads is the wallet. A refused phrase is offered a restore, warning that
   it replaces the wallet on this phone: the phrase the person enters is written over the one that

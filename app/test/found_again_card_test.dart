@@ -118,4 +118,21 @@ void main() {
     WalletRepository.instance.phraseUnreadable = false;
     SecureSession.reset();
   });
+
+  testWidgets('values read but the plugin\'s file cannot be read: restart, and the phrase; never Set up again',
+      (t) async {
+    SecureSession.state = SecureState.unavailable;
+    WalletRepository.instance.storageUnchecked = true;
+    WalletRepository.instance.canSetUpAgain = false;
+    await t.pumpWidget(const MaterialApp(home: StorageUnavailableScreen()));
+    await t.pumpAndSettle();
+    expect(find.text(StorageUnavailableScreen.title), findsOneWidget);
+    expect(find.text(StorageUnavailableScreen.body), findsOneWidget);
+    expect(find.text(StorageUnavailableScreen.cannotCheck), findsOneWidget);
+    expect(find.text(StorageUnavailableScreen.restartFirst), findsNothing);
+    expect(find.text(StorageUnavailableScreen.setUpAgainLabel), findsNothing, reason: 'it could not move the file');
+    expect(find.text('Restore from recovery phrase'), findsNothing);
+    WalletRepository.instance.storageUnchecked = false;
+    SecureSession.reset();
+  });
 }

@@ -30,6 +30,10 @@ class StorageUnavailableScreen extends StatefulWidget {
       'cross-chain swap in progress and a move into Lightning in progress have no copy and do not come back. '
       'Without the recovery phrase, Ambra cannot open the old wallet again.';
   static const restartFirst = 'If this keeps happening, restart the phone, then open Ambra again.';
+  // Where values read but the plugin's file could not be read: no Set up again is offered.
+  static const cannotCheck =
+      'Ambra cannot check its storage on this start; restart the phone and open Ambra again, and if this '
+      'continues, your wallet\'s recovery phrase is what brings it back.';
   static const stillAfterRestart =
       'Nothing has changed after the phone restarted. You can set Ambra up again from your recovery phrase.';
   // Where the store opened and only the phrase cannot be read.
@@ -113,9 +117,11 @@ class _StorageUnavailableScreenState extends State<StorageUnavailableScreen> {
                 Text(
                     phraseOnly
                         ? StorageUnavailableScreen.phraseNext
-                        : WalletRepository.instance.canSetUpAgain
-                            ? StorageUnavailableScreen.stillAfterRestart
-                            : StorageUnavailableScreen.restartFirst,
+                        : WalletRepository.instance.storageUnchecked
+                            ? StorageUnavailableScreen.cannotCheck
+                            : WalletRepository.instance.canSetUpAgain
+                                ? StorageUnavailableScreen.stillAfterRestart
+                                : StorageUnavailableScreen.restartFirst,
                     key: const ValueKey('storageNext'),
                     style: AmbraText.muted),
               ]),
