@@ -1719,7 +1719,7 @@ class SubswapService {
     // must not block another record's settle/refund (the web resumeSubswap over activeSubswaps).
     List<SubswapRecord> recs;
     try {
-      recs = await SubswapStore.loadAll();
+      recs = await onlyThisWallets('ambra.subswaps', await SubswapStore.loadAll(), (r) => r.id);
     } catch (e) {
       storeLog('subswap resume: store UNREADABLE ($e) - nothing driven, records stay persisted');
       return; // fail-safe already applied inside loadAll (guard closed); retry next boot/choke point

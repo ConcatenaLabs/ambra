@@ -37,6 +37,7 @@ import 'lsp_client.dart';
 import 'seqln_keys.dart' as keys;
 import 'store_log.dart';
 import 'wallet_repository.dart';
+import 'trade_slots.dart' show kChannelMovesKey, onlyThisWallets;
 import 'secure_store.dart';
 
 /// What to SAY for each phase of a move. ONE map, covering every phase the LSP's channel-open
@@ -253,6 +254,12 @@ class ChannelMoveService {
   /// The id for a move on [nodeKey]: one in flight per hosted node.
   static String idFor(String nodeKey) => 'move:$nodeKey';
 
+  /// Attaches this device to one of its hosted nodes, and whether Lightning is deployed for this build
+  /// (tests: a fake node).
+  static Future<String> Function(String mnemonic, String chain, String? asset) connect =
+      (m, chain, asset) => LightningService.instance.connectNode(m, chain: chain, asset: asset);
+  static bool Function() lightningConfigured = () => LightningService.instance.configured;
+
   /// Drive [rec] to an active channel, reporting each phase through [onStep].
   ///
   /// Issues `/channel/open` when the record has no job yet, and re-issues it if the job id turns
@@ -360,7 +367,7 @@ class ChannelMoveService {
       storeLog('channel_move: resume skipped - secure store not readable this session');
       return;
     }
-    if (!LightningService.instance.configured) return;
+    if (!lightningConfigured()) return;
     final m = await WalletRepository.instance.readMnemonic();
     if (m == null) return;
     final recorded = {for (final r in await ChannelMoveStore.list()) r.nodeKey};
@@ -372,7 +379,7 @@ class ChannelMoveService {
       final key = chain == 'btc' ? keys.ownNodeKeyForBtc(m) : keys.ownNodeKeyForAsset(m, asset!);
       try {
         if (await LspClient.nodeOnchain(key) == null) continue; // never provisioned
-        await LightningService.instance.connectNode(m, chain: chain, asset: asset);
+        await connect(m, chain, asset);
         if (recorded.contains(key)) continue; // [resume] drives it
         final info = await LspClient.nodeOnchain(key);
         if (info == null || !info.owesChannel) continue;
@@ -474,8 +481,8 @@ class ChannelMoveService {
       storeLog('channel_move: resume skipped - secure store not readable this session');
       return;
     }
-    if (!LightningService.instance.configured) return;
-    final recs = await ChannelMoveStore.list();
+    if (!lightningConfigured()) return;
+    final recs = await onlyThisWallets(kChannelMovesKey, await ChannelMoveStore.list(), (r) => r.id);
     if (recs.isEmpty) return;
     final m = await WalletRepository.instance.readMnemonic();
     if (m == null) {
@@ -485,7 +492,7 @@ class ChannelMoveService {
     storeLog('channel move resume: ${recs.length} record(s)');
     for (var rec in recs.where((r) => onlyId == null || r.id == onlyId)) {
       try {
-        await LightningService.instance.connectNode(m, chain: rec.chain, asset: rec.asset);
+        await connect(m, rec.chain, rec.asset);
         if (!rec.sent) {
           // Written before its deposit, which may never have been sent: the node says.
           final unsent = await settleUnsent(rec);

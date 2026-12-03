@@ -26,6 +26,7 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -71,6 +72,14 @@ class SecureStore {
   Future<void> delete({required String key}) async {
     _refuse(key);
     await _plugin.delete(key: key);
+  }
+
+  /// A recovery phrase the person set (restored or created): it is not computed from any read, so it
+  /// may be written over a phrase that could not be read. Nothing is written where the store did not open.
+  Future<void> writePhrase({required String key, required String value}) async {
+    if (!SecureSession.canWrite) throw SecureStoreUnavailable(key);
+    await _plugin.write(key: key, value: value);
+    SecureSession.unreadable.remove(key);
   }
 
   /// Nothing is written where the store did not open, nor from the background job; and a value that
@@ -235,52 +244,60 @@ Future<void> clearSecureLayerPrefs() async {
 }
 
 /// Failures that persist across starts, by name (`store`, or `list:<key>`). A way out that cannot be
-/// undone is earned only by failures that span a phone restart: the kernel's boot id
-/// (`/proc/sys/kernel/random/boot_id`) is new at every boot and nothing an app does changes it, so
-/// closing and reopening Ambra cannot fake one.
+/// undone is earned only by failures in two different boots of this install. Each failure is marked
+/// with Android's boot count, which only a phone restart raises, and with when this install was made
+/// (`ambra/boot`, `MainActivity.kt`). A history from another install (restored with the app's data)
+/// or from a later boot than this one, and any mark not in that form (such as one taken from the
+/// clock), never counts. Where Android gives no boot count, the way out is not offered.
 class FailureLedger {
   FailureLedger._();
 
-  /// This boot's id, or, where it cannot be read, the boot time from the uptime (`boot@<seconds>`).
-  static Future<String?> Function() bootMarker = _bootMarker;
+  /// This boot's mark, `i<install time>:b<boot count>`; null where Android does not give both.
+  static Future<String?> Function() bootMarker = androidBootMarker;
 
-  static Future<String?> _bootMarker() async {
+  static const _boot = MethodChannel('ambra/boot');
+
+  /// The mark from Android (`MainActivity.kt`); null with no boot count or install time, or no channel.
+  static Future<String?> androidBootMarker() async {
     try {
-      final id = File('/proc/sys/kernel/random/boot_id').readAsStringSync().trim();
-      if (id.isNotEmpty) return id;
-    } catch (_) {}
-    try {
-      final up = double.parse(File('/proc/uptime').readAsStringSync().split(' ').first);
-      return 'boot@${DateTime.now().millisecondsSinceEpoch ~/ 1000 - up.round()}';
+      final m = await _boot.invokeMapMethod<String, Object?>('mark');
+      final boots = m?['bootCount'];
+      final installed = m?['firstInstall'];
+      if (boots is int && boots > 0 && installed is int && installed > 0) return 'i$installed:b$boots';
     } catch (_) {}
     return null;
   }
 
   static String _key(String name) => 'ambra.storage.failures.$name';
 
-  static bool _sameBoot(String a, String b) {
-    if (a.startsWith('boot@') && b.startsWith('boot@')) {
-      return (int.parse(a.substring(5)) - int.parse(b.substring(5))).abs() < 120;
-    }
-    return a == b;
+  static ({String install, int boot})? _parse(String? mark) {
+    final m = RegExp(r'^i(\d+):b(\d+)$').firstMatch(mark ?? '');
+    return m == null ? null : (install: m.group(1)!, boot: int.parse(m.group(2)!));
   }
 
   /// Notes a failure of [name] at this start; returns whether the way out is now earned.
   static Future<bool> failed(String name) async {
     final prefs = await SharedPreferences.getInstance();
-    final boots = prefs.getStringList(_key(name)) ?? const <String>[];
-    final boot = await bootMarker() ?? 'unknown';
-    final next = [...boots, boot];
+    final marks = prefs.getStringList(_key(name)) ?? const <String>[];
+    final now = await bootMarker();
+    final next = [...marks, ?now];
     await prefs.setStringList(_key(name), next.length > 10 ? next.sublist(next.length - 10) : next);
-    return _earned(next);
+    return _earned(next, now);
   }
 
   static Future<bool> earned(String name) async =>
-      _earned((await SharedPreferences.getInstance()).getStringList(_key(name)) ?? const []);
+      _earned((await SharedPreferences.getInstance()).getStringList(_key(name)) ?? const [], await bootMarker());
 
-  /// At least two failed starts, one of them after a phone restart later than the first failure.
-  static bool _earned(List<String> boots) =>
-      boots.length >= 2 && boots.skip(1).any((b) => b != 'unknown' && boots.first != 'unknown' && !_sameBoot(b, boots.first));
+  /// Failures in at least two different boots of this install, none later than this boot.
+  static bool _earned(List<String> marks, String? now) {
+    final here = _parse(now);
+    if (here == null) return false;
+    final boots = {
+      for (final m in marks.map(_parse))
+        if (m != null && m.install == here.install && m.boot <= here.boot) m.boot,
+    };
+    return boots.length >= 2;
+  }
 
   static Future<void> cleared(String name) async => (await SharedPreferences.getInstance()).remove(_key(name));
 }
@@ -345,13 +362,13 @@ class SecureSession {
     if (!canWrite) throw SecureStoreUnavailable(key);
   }
 
-  /// A new start (tests).
+  /// A new start (tests). The open wallet ([walletFp]) is left to the test harness, which opens one
+  /// before every test.
   static void reset() {
     state = SecureState.healthy;
     upgradeFailed = false;
     backgroundReadOnly = false;
     unreadable.clear();
-    walletFp = null;
   }
 }
 

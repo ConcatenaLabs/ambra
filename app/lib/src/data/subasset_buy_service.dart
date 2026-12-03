@@ -720,7 +720,7 @@ class SubassetBuyService {
     }
     List<SubBuyRecord> recs;
     try {
-      recs = await SubBuyStore.activeAll();
+      recs = await onlyThisWallets('ambra.subasset.buys', await SubBuyStore.activeAll(), (r) => r.id);
     } catch (e) {
       storeLog('sub-asset BUY resume: store UNREADABLE ($e) - nothing driven, records stay persisted');
       return; // unreadable store: nothing to drive now; records stay persisted

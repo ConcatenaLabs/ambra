@@ -47,20 +47,30 @@ decides once, at start and before any write, whether the store opened (`WalletRe
 
 In a session where it did not open, nothing at all is written to the secure store, no resume runs,
 and the app shows "Ambra can't open its secure storage" and asks to close Ambra and open it again;
-it never offers to create a wallet. Where the store opened but refused the phrase itself, the screen
-also offers a restore from the recovery phrase, warning that it replaces the wallet on this phone.
-Where the store opened and holds no phrase, there is no wallet, and the welcome screen offers Create.
+it never offers to create a wallet. Where a read was refused, the screen also offers a restore from the
+recovery phrase, warning that it replaces the wallet on this phone. Where the store opened (another
+value in it still reads) and only the phrase cannot be read, the screen says that, and the restore is
+the way out: the phrase the person enters is written over the one that could not be read, and every
+trade record stays where it is. Where the store opened and holds no phrase, there is no wallet, and the
+welcome screen offers Create.
 
 A store whose key is gone (a lost keystore key, an install carried to another phone) never opens
 again. The storage screen first asks the person to restart the phone; once the store has still failed
-after a restart (the kernel's boot id has changed since the first failure, which closing the app cannot
-fake), it offers "Set up again from your recovery phrase". That sets aside every trade record's file
+in two different boots of this install (by Android's boot count, which closing the app cannot raise; a
+failure history restored from another install never counts, and a phone that gives no boot count is
+never offered it), and nothing in the store reads, it offers "Set up again from your recovery phrase".
+That sets aside every trade record's file
 copy, moves the plugin's file aside (renamed, not deleted), clears everything the secure layer keeps
 outside the store, and closes the app. The next start finds a new, empty store, as on a fresh phone,
 and the person restores their wallet from its phrase. Nothing set aside comes back by itself: each kept
 record is listed on the Swap tab and resumed only by the person's tap, and only into the wallet it
 belongs to. A trade record carries its wallet's fingerprint from the moment it is written; a record
-written before that is the wallet's when a key in it derives from the wallet's phrase. A cross-chain
+written before that is the wallet's when a key in it derives from the wallet's phrase. At the first
+start with a wallet open, such a record is given the open wallet's fingerprint only when that is
+proved; every other one is set aside the same way, so a wallet removed from the phone never hands its
+trades to the next. No resume, automatic or the person's, drives a record another wallet wrote. A
+record nothing in which tells whose it is (a sub-asset sale saved before its claim key was recorded)
+is listed as such and resumed with no wallet. A cross-chain
 swap in progress and a move into Lightning in progress have no copy and do not come back. Without the
 recovery phrase, nothing on the phone can open the old wallet again.
 
@@ -76,7 +86,8 @@ excluding every domain from every mode): a wallet moves to another phone by its 
 
 A placed covenant order is recorded before its coins move: the order is stored, and read back from
 both of its copies, before the covenant is funded, and the funding is refused if that fails. A record
-whose funding never reaches the chain clears itself after an hour. A Move to Lightning is recorded
+whose funding never reaches the chain clears itself after an hour. What reads back must be the open
+wallet's: with no wallet open, or under another wallet's owner, nothing is funded. A Move to Lightning is recorded
 the same way before its deposit is sent, refused in a session that could not read part of its store,
 and keeps its deposit's transaction id (from signing for Bitcoin, from the broadcast for a Sequentia
 asset); the record clears only when that transaction is unknown to the network a day later.

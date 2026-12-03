@@ -8,8 +8,9 @@ import 'recover_screen.dart';
 
 /// Shown instead of the welcome screen when this phone holds a wallet (its marker says so) but the
 /// secure store cannot read the phrase in this session (the plugin's fallback lasts the engine's life,
-/// so only closing the app helps). Where the store opened but refused the phrase, it offers a restore
-/// that warns it replaces the wallet. Never a way to create one: a wallet created now would replace
+/// so only closing the app helps). Where a read was refused, it offers a restore that warns it replaces
+/// the wallet; where the store opened and only the phrase cannot be read, that restore is the way out,
+/// and Set up again is never offered. Never a way to create one: a wallet created now would replace
 /// the one this phone holds at its next healthy start.
 class StorageUnavailableScreen extends StatefulWidget {
   const StorageUnavailableScreen({super.key});
@@ -31,6 +32,14 @@ class StorageUnavailableScreen extends StatefulWidget {
   static const restartFirst = 'If this keeps happening, restart the phone, then open Ambra again.';
   static const stillAfterRestart =
       'It still cannot be opened after the phone restarted. You can set Ambra up again from your recovery phrase.';
+  // Where the store opened and only the phrase cannot be read.
+  static const phraseTitle = "Ambra can't read your recovery phrase";
+  static const phraseBody =
+      'Ambra\'s storage on this phone opened, but the recovery phrase saved in it cannot be read in this '
+      'session, so Ambra shows nothing and changes nothing. Close Ambra and open it again.';
+  static const phraseNext =
+      'If it still cannot be read after the phone restarts, restore your wallet from its recovery phrase. '
+      'The trades saved on this phone stay where they are, and those of the wallet you restore carry on.';
   static const restoreTitle = 'Restore from a recovery phrase?';
   static const restoreBody =
       'Restoring replaces the wallet on this phone. Do it only with this wallet\'s own recovery phrase, or '
@@ -85,6 +94,7 @@ class _StorageUnavailableScreenState extends State<StorageUnavailableScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final phraseOnly = WalletRepository.instance.phraseUnreadable;
     return Scaffold(
       body: AmbraBackground(
         child: SafeArea(
@@ -92,14 +102,18 @@ class _StorageUnavailableScreenState extends State<StorageUnavailableScreen> {
             Expanded(
               child: ListView(padding: const EdgeInsets.all(24), children: [
                 const SizedBox(height: 40),
-                const Text(StorageUnavailableScreen.title, key: ValueKey('storageUnavailable'), style: AmbraText.title),
+                Text(phraseOnly ? StorageUnavailableScreen.phraseTitle : StorageUnavailableScreen.title,
+                    key: const ValueKey('storageUnavailable'), style: AmbraText.title),
                 const SizedBox(height: 14),
-                const Text(StorageUnavailableScreen.body, key: ValueKey('storageBody'), style: AmbraText.muted),
+                Text(phraseOnly ? StorageUnavailableScreen.phraseBody : StorageUnavailableScreen.body,
+                    key: const ValueKey('storageBody'), style: AmbraText.muted),
                 const SizedBox(height: 10),
                 Text(
-                    WalletRepository.instance.canSetUpAgain
-                        ? StorageUnavailableScreen.stillAfterRestart
-                        : StorageUnavailableScreen.restartFirst,
+                    phraseOnly
+                        ? StorageUnavailableScreen.phraseNext
+                        : WalletRepository.instance.canSetUpAgain
+                            ? StorageUnavailableScreen.stillAfterRestart
+                            : StorageUnavailableScreen.restartFirst,
                     key: const ValueKey('storageNext'),
                     style: AmbraText.muted),
               ]),

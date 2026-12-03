@@ -694,6 +694,7 @@ class LspBridgeService {
       return null;
     }
     if (record != null) {
+      if ((await onlyThisWallets('ambra.bridges', [record], (r) => r.id)).isEmpty) return null;
       final fresh = await LspBridgeStore.load(id: record.id);
       storeLog('bridge resume (targeted): id=${record.id} '
           '${fresh == null ? 'NOT FOUND on disk (driving the caller\'s copy)' : 'found, state=${fresh.state.name}'}');
@@ -701,7 +702,7 @@ class LspBridgeService {
     }
     List<LspBridgeRecord> recs;
     try {
-      recs = await LspBridgeStore.loadAll();
+      recs = await onlyThisWallets('ambra.bridges', await LspBridgeStore.loadAll(), (r) => r.id);
     } catch (e) {
       storeLog('bridge resume: store UNREADABLE ($e) - nothing driven, records stay persisted');
       return null;

@@ -7,7 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'hidden_assets.dart' show HiddenAssets;
 import 'secure_store.dart';
 import 'store_log.dart';
-import 'trade_slots.dart' show setAsideAllCopies;
+import 'trade_slots.dart' show kCopiedLists, setAsideAllCopies;
 
 /// A marker, outside the secure store, that this phone holds a wallet: written `true` when a wallet
 /// is read or saved, `false` when it is removed. With it, a session in which the secure store cannot
@@ -47,6 +47,10 @@ class WalletRepository extends ChangeNotifier {
   /// Whether the storage screen offers to set the wallet up again: earned by failed starts that span a
   /// phone restart ([FailureLedger]); until then it says to restart the phone.
   bool canSetUpAgain = false;
+
+  /// The store opened but the phrase in it cannot be read: other values still read. Restoring from the
+  /// phrase is the way out; nothing is set aside.
+  bool phraseUnreadable = false;
 
   /// Closes the app (tests replace it).
   static void Function() exitApp = () => exit(0);
@@ -94,6 +98,17 @@ class WalletRepository extends ChangeNotifier {
         }
       }
     } catch (_) {}
+    return false;
+  }
+
+  /// Whether a value other than the phrase reads from the secure store: the check value the upgrade
+  /// writes, a trade list, or the app-lock choice.
+  Future<bool> _anotherValueReads() async {
+    for (final k in [kOneModeCheckKey, _kLockEnabled, ...kCopiedLists]) {
+      try {
+        if (await _storage.read(key: k) != null) return true;
+      } catch (_) {}
+    }
     return false;
   }
 
@@ -167,6 +182,9 @@ class WalletRepository extends ChangeNotifier {
         if (phrase != null) SecureSession.walletFp = HiddenAssets.fingerprintOf(phrase);
       } catch (_) {}
     }
+    // A refused read leaves open whether the store opened: it did when anything else in it reads. Then
+    // only the phrase is lost to this session, and records that still read are never moved aside.
+    phraseUnreadable = refused && !has && await _anotherValueReads();
     SecureSession.state = refused
         ? SecureState.refused
         : opened == false
@@ -176,6 +194,8 @@ class WalletRepository extends ChangeNotifier {
     try {
       if (!storageUnavailable) {
         await FailureLedger.cleared('store');
+        canSetUpAgain = false;
+      } else if (phraseUnreadable) {
         canSetUpAgain = false;
       } else {
         canSetUpAgain = fileOnly ? await FailureLedger.earned('store') : await FailureLedger.failed('store');
@@ -202,7 +222,7 @@ class WalletRepository extends ChangeNotifier {
   Future<String?> readMnemonic() => _storage.read(key: _kMnemonic);
 
   Future<void> persistNewWallet(String mnemonic) async {
-    await _storage.write(key: _kMnemonic, value: mnemonic.trim());
+    await _storage.writePhrase(key: _kMnemonic, value: mnemonic.trim());
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(kWalletPresentKey, true);
     SecureSession.walletFp = HiddenAssets.fingerprintOf(mnemonic);

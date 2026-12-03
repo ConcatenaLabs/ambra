@@ -13,6 +13,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/android_fss_sim.dart';
+import 'support/test_wallet.dart';
 
 class _BrokenMirror extends MemMirror {
   @override
@@ -22,7 +23,7 @@ class _BrokenMirror extends MemMirror {
 final _spk = '5120${'cc' * 32}';
 const _addr = 'tex1qcovenant';
 
-PlacedCovenant unfunded({int createdMs = 1000}) => PlacedCovenant(
+PlacedCovenant unfunded({int createdMs = 1000, bool pegged = false}) => PlacedCovenant(
       covTxid: '',
       covVout: kVoutUnknown,
       pay: 'aa' * 32,
@@ -35,6 +36,8 @@ PlacedCovenant unfunded({int createdMs = 1000}) => PlacedCovenant(
       expiryLocktime: 5,
       posted: false,
       createdMs: createdMs,
+      pegged: pegged,
+      advertiseAs: pegged ? 'btc' : null,
       covenantAddress: _addr,
     );
 
@@ -57,6 +60,32 @@ void main() {
     final rec = (await PlacedOrders.list()).single;
     expect(rec.funded, isFalse);
     expect(rec.preparedJson, '{"recipe":1}');
+  });
+
+  // The record as each funding flow builds it: the swap screen's plain order and the bridge service's
+  // pegged one, written with the wallet open as on a phone.
+  for (final pegged in [false, true]) {
+    test('${pegged ? 'the bridge service' : 'the swap screen'}: written and read back with its owner', () async {
+      expect(SecureSession.walletFp, kTestWalletFp);
+      await PlacedOrders.putBeforeFunding(unfunded(pegged: pegged));
+      for (final raw in [sim.enc[kPlacedOrdersKey], await TradeListStore.mirror.read(kPlacedOrdersKey)]) {
+        final rec = (jsonDecode(raw!) as List).single as Map;
+        expect(rec['wfp'], kTestWalletFp);
+        expect(rec['pegged'], pegged);
+      }
+    });
+  }
+
+  test('a record that reads back as another wallet\'s refuses the funding', () async {
+    await PlacedOrders.putBeforeFunding(unfunded());
+    SecureSession.walletFp = 'another wallet';
+    await expectLater(PlacedOrders.putBeforeFunding(unfunded()), throwsA(isA<StateError>()));
+  });
+
+  test('with no wallet open, nothing is funded', () async {
+    SecureSession.walletFp = null;
+    await expectLater(PlacedOrders.putBeforeFunding(unfunded()), throwsA(isA<StateError>()));
+    expect(sim.enc[kPlacedOrdersKey], isNull);
   });
 
   test('a file copy that cannot be written refuses the funding', () async {

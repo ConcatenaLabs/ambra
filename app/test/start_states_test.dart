@@ -14,15 +14,24 @@ import 'dart:io';
 
 import 'package:ambra/src/data/node_config.dart' show kNodeResetByUpdateKey;
 import 'package:ambra/src/data/channel_move_service.dart';
+import 'package:ambra/src/data/lightning_service.dart';
+import 'package:ambra/src/data/lsp_client.dart';
+import 'package:ambra/src/data/seqln_keys.dart';
 import 'package:ambra/src/data/placed_orders.dart';
 import 'package:ambra/src/data/secure_store.dart';
 import 'package:ambra/src/data/subswap_service.dart';
 import 'package:ambra/src/data/trade_slots.dart';
 import 'package:ambra/src/data/wallet_repository.dart';
+import 'package:ambra/src/rust/api.dart' as core;
+import 'package:ambra/src/rust/frb_generated.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/android_fss_sim.dart';
+import 'support/test_wallet.dart';
 
 enum S { s1, s2, s3, s4phrase, s4other }
 
@@ -91,11 +100,14 @@ Map<String, dynamic> oldOrder() => {
       'recvAtoms': '2000',
       'makerIndex': 7,
       'covenantSpkHex': '5120${'cc' * 32}',
-      'preparedJson': '{}',
+      'preparedJson': jsonEncode({'maker_recv_address': ownMakerAddress}),
       'expiryLocktime': 5,
       'posted': true,
       'createdMs': 1,
     };
+
+/// The test wallet's maker address for index 7 (set once the core is loaded).
+var ownMakerAddress = '';
 
 late AndroidFssSim sim;
 late MemMirror mirror;
@@ -104,11 +116,17 @@ var fileMode = F.file;
 late MemMirror keptFiles;
 
 /// The phone's boot id (a restart gives a new one), and whether the app closed itself.
-var boot = 'boot-1';
+var boot = 'i1:b1';
 var exited = false;
 
-/// The live submarine record an earlier version kept in its mirror (still in progress).
-final liveRec = rec('live', SubState.claiming, preimage: 'cd' * 32).toJson();
+/// The live submarine record an earlier version kept in its mirror (still in progress). Written
+/// before owners were recorded, it is the test wallet's by the key in its redeem script.
+final liveRec = (rec('live', SubState.claiming, preimage: 'cd' * 32)..legRedeem = ownRedeem).toJson();
+
+/// A redeem script holding the test wallet's claim key (set once the core is loaded).
+var ownRedeem = '';
+
+final _hostLib = Platform.environment['AMBRA_CORE_LIB'] ?? '../ambra_core/target/debug/libambra_core.so';
 
 /// What an earlier version leaves for [h]: secure entries, file copies, preferences, scan stores.
 Map<String, Object> seed(H h) {
@@ -117,14 +135,14 @@ Map<String, Object> seed(H h) {
   prefs['ambra.shell.tab'] = 0; // every earlier install wrote something outside the secure store
   // The encrypted copy: a finished record (deleted only from the plain copy), the live one, an old
   // single-record buy, a node choice, an order with no id.
-  sim.enc['ambra.subswaps'] = jsonEncode([rec('done1', SubState.claiming).toJson(), liveRec]);
+  sim.enc['ambra.subswaps'] = jsonEncode([(rec('done1', SubState.claiming)..legRedeem = ownRedeem).toJson(), liveRec]);
   mirror.files['ambra.subswaps'] = jsonEncode([liveRec]);
   sim.enc['ambra.subswap.active'] = jsonEncode(rec('legacy', SubState.claiming).toJson()..remove('id'));
   sim.enc['ambra.node.origin'] = 'https://old-node.example';
   sim.enc['ambra.dex.placed'] = jsonEncode([oldOrder()]);
   sim.enc['ambra.sites.default'] = '[{"pairing":1}]';
   final wallet = h == H.h1 || h == H.h2 || h == H.h3;
-  if (wallet) sim.enc['ambra.mnemonic'] = 'test phrase';
+  if (wallet) sim.enc['ambra.mnemonic'] = kTestPhrase;
   final scan = Directory('${support.path}/liquid-testnet/enc_cache/w1')..createSync(recursive: true);
   switch (h) {
     case H.h2:
@@ -184,7 +202,7 @@ Future<void> setUpPhone(H h) async {
   WalletRepository.supportDir = () async => support.path;
   keptFiles = MemMirror();
   TradeListStore.kept = keptFiles;
-  boot = 'boot-1';
+  boot = 'i1:b1';
   exited = false;
   FailureLedger.bootMarker = () async => boot;
   WalletRepository.exitApp = () => exited = true;
@@ -211,6 +229,12 @@ Future<List<String>> submarineIds() async => [
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  // Whose an earlier version's record is can be told only from the keys in it, derived by the core.
+  setUpAll(() async {
+    await RustLib.init(externalLibrary: ExternalLibrary.open(_hostLib));
+    ownRedeem = 'a914${(await core.xchainSeqClaimPubkey(mnemonic: kTestPhrase)).toLowerCase()}87';
+    ownMakerAddress = (await core.covenantMakerAddress(mnemonic: kTestPhrase, index: 7)).address;
+  });
   tearDown(() {
     debugUpgradeAfterWrite = null;
     SecureSession.reset();
@@ -399,9 +423,45 @@ void main() {
   group('across starts', () {
     setUp(() => fileMode = F.file);
 
+    test('only the phrase cannot be read: no Set up again across a restart; a restore writes over it; records stay', () async {
+      await setUpPhone(H.h3);
+      SharedPreferences.setMockInitialValues(seed(H.h3));
+      await start();
+      await start();
+      expect(await done(), isTrue);
+      final records = sim.enc['ambra.subswaps'];
+      sim.refuse.add('ambra.mnemonic');
+      for (var n = 1; n <= 3; n++) {
+        if (n == 3) boot = 'i1:b2'; // the phone restarted
+        expect(await start(), Shows.sc, reason: 'start $n');
+        expect(WalletRepository.instance.phraseUnreadable, isTrue, reason: 'start $n');
+        expect(WalletRepository.instance.canSetUpAgain, isFalse, reason: 'start $n');
+      }
+      // The person restores: the phrase they type is written over the one that could not be read.
+      await WalletRepository.instance.persistNewWallet(kTestPhrase);
+      expect(sim.enc['ambra.mnemonic'], kTestPhrase);
+      expect(sim.enc['ambra.subswaps'], records, reason: 'nothing was set aside');
+      expect(keptFiles.files, isEmpty);
+      expect(await start(), Shows.a);
+    });
+
+    test('the store did not open and nothing in it reads: Set up again after a restart, as before', () async {
+      await setUpPhone(H.h3);
+      SharedPreferences.setMockInitialValues(seed(H.h3));
+      await start();
+      await start();
+      sim.refuse.addAll(sim.enc.keys);
+      for (var n = 1; n <= 3; n++) {
+        if (n == 3) boot = 'i1:b2';
+        expect(await start(), Shows.sc, reason: 'start $n');
+        expect(WalletRepository.instance.phraseUnreadable, isFalse);
+        expect(WalletRepository.instance.canSetUpAgain, n == 3, reason: 'start $n');
+      }
+    });
+
     Future<void> faultAcrossARestart() async {
       for (var n = 1; n <= 3; n++) {
-        if (n == 3) boot = 'boot-2'; // the phone restarted
+        if (n == 3) boot = 'i1:b2'; // the phone restarted
         sim.restartEngine(fail: true);
         expect(await start(), Shows.sc, reason: 'start $n');
         // Two app starts in one boot do not earn it: only a phone restart that did not help does.
@@ -431,12 +491,12 @@ void main() {
       expect(mirror.files.containsKey('ambra.subswaps'), isFalse, reason: 'the copy is set aside, not left to be adopted');
       expect(keptFiles.files['ambra.subswaps'], contains('"id":"live"'));
       // Restore from the same phrase: nothing is adopted by itself.
-      await WalletRepository.instance.persistNewWallet('test phrase');
+      await WalletRepository.instance.persistNewWallet(kTestPhrase);
       expect(await SubswapStore.loadAll(), isEmpty);
-      final f = (await FoundAgainStore.all(phrase: 'test phrase')).singleWhere((x) => x.id == 'live');
+      final f = (await FoundAgainStore.all(phrase: kTestPhrase)).singleWhere((x) => x.id == 'live');
       expect(f.owned, isTrue);
       expect(f.kept, isTrue);
-      await FoundAgainStore.restore(f, phrase: 'test phrase');
+      await FoundAgainStore.restore(f, phrase: kTestPhrase);
       expect((await SubswapStore.loadAll()).map((r) => r.id), ['live']);
       expect(keptFiles.files.containsKey('ambra.subswaps'), isFalse);
     });
@@ -454,10 +514,10 @@ void main() {
       await expectLater(FoundAgainStore.restore(f, phrase: 'another phrase'), throwsA(isA<StateError>()));
       expect(await SubswapStore.loadAll(), isEmpty);
       await WalletRepository.instance.removeWallet();
-      await WalletRepository.instance.persistNewWallet('test phrase');
-      f = (await FoundAgainStore.all(phrase: 'test phrase')).singleWhere((x) => x.id == 'live');
+      await WalletRepository.instance.persistNewWallet(kTestPhrase);
+      f = (await FoundAgainStore.all(phrase: kTestPhrase)).singleWhere((x) => x.id == 'live');
       expect(f.owned, isTrue);
-      await FoundAgainStore.restore(f, phrase: 'test phrase');
+      await FoundAgainStore.restore(f, phrase: kTestPhrase);
       expect((await SubswapStore.loadAll()).map((r) => r.id), ['live']);
     });
 
@@ -483,8 +543,44 @@ void main() {
       await setUpAgainAndReopen();
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getKeys().where((k) => kSecureLayerPrefixes.any(k.startsWith) && !k.startsWith('ambra.storage.failures')), isEmpty);
-      await WalletRepository.instance.persistNewWallet('test phrase');
+      await WalletRepository.instance.persistNewWallet(kTestPhrase);
       expect(await ChannelMoveStore.list(), isEmpty, reason: 'no stale marker blocks the list');
+
+      // Node recovery, through a fake node: this wallet's BTC node holds a deposit that never became
+      // a channel. Recovery attaches the device, records the move, opens the channel, and clears it.
+      final btcNode = ownNodeKeyForBtc(kTestPhrase);
+      final attached = <String>[];
+      final opened = <Map<String, dynamic>>[];
+      ChannelMoveService.lightningConfigured = () => true;
+      ChannelMoveService.connect = (m, chain, asset) async {
+        expect(m, kTestPhrase);
+        attached.add(chain);
+        return chain == 'btc' ? btcNode : ownNodeKeyForAsset(m, asset!);
+      };
+      LspClient.client = MockClient((r) async {
+        if (r.url.path.endsWith('/node/onchain')) {
+          if (r.url.queryParameters['node'] != btcNode) return http.Response('{}', 404);
+          return http.Response(
+              jsonEncode({'node_up': true, 'onchain_msat': 5000000, 'channels': 0, 'channel_states': []}), 200);
+        }
+        if (r.url.path.endsWith('/channel/open') && r.method == 'POST') {
+          opened.add(jsonDecode(r.body) as Map<String, dynamic>);
+          return http.Response(jsonEncode({'job_id': 'j1', 'poll': '/channel/open/j1', 'status': 'active'}), 200);
+        }
+        return http.Response('{}', 404);
+      });
+      addTearDown(() {
+        ChannelMoveService.lightningConfigured = () => LightningService.instance.configured;
+        ChannelMoveService.connect =
+            (m, chain, asset) => LightningService.instance.connectNode(m, chain: chain, asset: asset);
+        LspClient.client = http.Client();
+      });
+      await ChannelMoveService.recoverFromNodes();
+      expect(attached, contains('btc'));
+      expect(opened, [
+        {'chain': 'btc', 'amount': 5000, 'node': btcNode},
+      ]);
+      expect(await ChannelMoveStore.list(), isEmpty, reason: 'the channel is active, so the move is done');
     });
 
     test('every preference the secure layer writes is one set up again clears', () async {
@@ -502,7 +598,7 @@ void main() {
       await start();
       sim.refuse.clear();
       await WalletRepository.instance.removeWallet();
-      await WalletRepository.instance.persistNewWallet('test phrase');
+      await WalletRepository.instance.persistNewWallet(kTestPhrase);
       await faultAcrossARestart();
       final written = (await SharedPreferences.getInstance()).getKeys().difference(seeded);
       expect(written, isNotEmpty);
@@ -527,13 +623,27 @@ void main() {
       expect((await SubswapStore.loadAll()).map((r) => r.id), isNot(contains('a')), reason: 'a was driven (a settled record is cleared)');
     });
 
+    test('no resume drives a live record another wallet wrote', () async {
+      await setUpPhone(H.h3);
+      await start();
+      await start();
+      final store = TradeListStore(listKey: 'ambra.subswaps', legacyKey: 'ambra.subswap.active');
+      await store.upsert(rec('mine', SubState.settled).toJson());
+      await store.upsert({...rec('theirs', SubState.settled).toJson(), 'wfp': 'a removed wallet'});
+      await SubswapService.resume();
+      await SubswapService.resume(byPerson: true, onlyId: 'theirs');
+      final left = (await SubswapStore.loadAll()).map((r) => r.id);
+      expect(left, isNot(contains('mine')), reason: 'this wallet\'s settled record was driven, and cleared');
+      expect(left, contains('theirs'), reason: 'the other wallet\'s was not driven');
+    });
+
     test('a start whose only sign is the file (no wallet) does not count toward the way out', () async {
       StoreFile.settle = const Duration(milliseconds: 1);
       await setUpPhone(H.h0);
       sim.enc['ambra.node.origin'] = 'https://a.example';
       sim.restartEngine(fail: true); // what the file shows: encrypted entries, nothing returned
       for (var n = 1; n <= 3; n++) {
-        if (n == 3) boot = 'boot-2';
+        if (n == 3) boot = 'i1:b2';
         await start();
       }
       expect(WalletRepository.instance.canSetUpAgain, isFalse);
@@ -579,7 +689,7 @@ void main() {
       expect((await UnreadableLists.current()).single.earned, isFalse);
       await expectLater(UnreadableLists.useSavedCopy('ambra.subswaps'), throwsA(isA<StateError>()),
           reason: 'not before a phone restart');
-      boot = 'boot-2';
+      boot = 'i1:b2';
       await start();
       expect((await UnreadableLists.current()).single.earned, isTrue);
       await UnreadableLists.useSavedCopy('ambra.subswaps');
@@ -608,7 +718,7 @@ void main() {
       await start();
       expect(await done(), isTrue);
       for (var n = 1; n <= 2; n++) {
-        if (n == 2) boot = 'boot-2';
+        if (n == 2) boot = 'i1:b2';
         sim.enc.clear();
         sim.restartEngine();
         expect(await start(), Shows.sc, reason: 'start $n');
@@ -637,7 +747,7 @@ void main() {
     test('the background job\'s engine writes nothing to the secure store', () async {
       await setUpPhone(H.h3);
       SecureSession.backgroundReadOnly = true;
-      expect(await kSecureStorage.read(key: 'ambra.mnemonic'), 'test phrase');
+      expect(await kSecureStorage.read(key: 'ambra.mnemonic'), kTestPhrase);
       await expectLater(kSecureStorage.write(key: 'ambra.node.origin', value: 'x'), throwsA(isA<SecureStoreUnavailable>()));
       expect(File('lib/main.dart').readAsStringSync(), contains('SecureSession.backgroundReadOnly = true;'));
     });

@@ -1033,10 +1033,13 @@ class XrSwapService {
       storeLog('xr_swap: resume skipped - secure store not readable this session');
       return null;
     }
-    if (record != null) return _resumeOne(record, onStep: onStep);
+    if (record != null) {
+      if ((await onlyThisWallets('ambra.xrswaps', [record], (r) => r.id)).isEmpty) return null;
+      return _resumeOne(record, onStep: onStep);
+    }
     List<XrSwapRecord> recs;
     try {
-      recs = await XrSwapStore.loadAll();
+      recs = await onlyThisWallets('ambra.xrswaps', await XrSwapStore.loadAll(), (r) => r.id);
     } catch (e) {
       storeLog('xr resume: store UNREADABLE ($e) - nothing driven, records stay persisted');
       return null;

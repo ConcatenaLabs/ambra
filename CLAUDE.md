@@ -129,9 +129,14 @@ takes `byPerson` and `onlyId`: an automatic one stays off in a degraded session,
 wherever the store can be written and drives only the record opened.
 
 Every preference the secure layer keeps outside the store starts with a prefix in
-`kSecureLayerPrefixes`, and `clearSecureLayerPrefs` clears them all when the wallet is set up again; a
-test runs the layer's flows and fails on a key outside them. Whose a kept trade record is, is written in
-the record (`wfp`); no other state may decide it. The verdict reads the plugin's own file
+`kSecureLayerPrefixes`, and `clearSecureLayerPrefs` clears them all when the wallet is set up again;
+`app/test/secure_layer_prefs_guard_test.dart` reads every preference write of the layer's modules from
+the source and fails on a key outside them. Whose a kept trade record is, is written in the record
+(`wfp`); no other state may decide it, every resume skips another wallet's records
+(`onlyThisWallets`), and a test writes its records as an open wallet's (`test/flutter_test_config.dart`
+opens the test wallet before every test; a test that means "no wallet" says so). The way out counts
+restarts by Android's boot count and the install time (`FailureLedger`, the `ambra/boot` channel in
+`MainActivity.kt`). The verdict reads the plugin's own file
 (`StoreFile`): `app/test/store_file_test.dart` fails when a plugin upgrade changes the file name or the
 key prefix, so recheck `StoreFile` against the new plugin source before upgrading it.
 

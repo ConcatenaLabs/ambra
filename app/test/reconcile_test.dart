@@ -11,10 +11,14 @@ import 'package:ambra/src/data/secure_store.dart';
 import 'package:ambra/src/data/subswap_service.dart';
 import 'package:ambra/src/data/trade_slots.dart';
 import 'package:ambra/src/data/wallet_repository.dart';
+import 'package:ambra/src/rust/api.dart' as core;
+import 'package:ambra/src/rust/frb_generated.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support/android_fss_sim.dart';
+import 'support/test_wallet.dart';
 
 Map<String, dynamic> sub(String id, String state, {String p = ''}) => SubswapRecord(
       id: id,
@@ -31,7 +35,14 @@ Map<String, dynamic> sub(String id, String state, {String p = ''}) => SubswapRec
       legVout: 0,
       seqLocktime: 999999,
       makerRefundPub: '02${'11' * 32}',
+      legRedeem: ownRedeem,
     ).toJson();
+
+/// A redeem script holding the test wallet's claim key, so a record from before owners were recorded is
+/// proved the test wallet's (set once the core is loaded).
+var ownRedeem = '';
+var ownMakerAddress = '';
+final _hostLib = Platform.environment['AMBRA_CORE_LIB'] ?? '../ambra_core/target/debug/libambra_core.so';
 
 late AndroidFssSim sim;
 late MemMirror mirror;
@@ -50,6 +61,11 @@ Future<void> start() async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(() async {
+    await RustLib.init(externalLibrary: ExternalLibrary.open(_hostLib));
+    ownRedeem = 'a914${(await core.xchainSeqClaimPubkey(mnemonic: kTestPhrase)).toLowerCase()}87';
+    ownMakerAddress = (await core.covenantMakerAddress(mnemonic: kTestPhrase, index: 1)).address;
+  });
   setUp(() {
     sim = AndroidFssSim()..install();
     mirror = MemMirror();
@@ -60,7 +76,7 @@ void main() {
       final f = File('${dir.path}/FlutterSecureStorage.xml')..writeAsStringSync(sim.toXml());
       return f.path;
     };
-    sim.enc['ambra.mnemonic'] = 'test phrase';
+    sim.enc['ambra.mnemonic'] = kTestPhrase;
     SharedPreferences.setMockInitialValues({kWalletPresentKey: true});
   });
   tearDown(SecureSession.reset);
@@ -111,7 +127,7 @@ void main() {
 
   test('channel moves an earlier version kept are set aside, and the cold-start drive reads none', () async {
     sim.enc[kChannelMovesKey] = jsonEncode([
-      {'id': 'move:n1', 'chain': 'btc', 'ticker': 'BTC', 'amountAtoms': '1000', 'nodeKey': 'n1', 'startedMs': 1, 'wfp': HiddenAssets.fingerprintOf('test phrase')},
+      {'id': 'move:n1', 'chain': 'btc', 'ticker': 'BTC', 'amountAtoms': '1000', 'nodeKey': 'n1', 'startedMs': 1, 'wfp': HiddenAssets.fingerprintOf(kTestPhrase)},
     ]);
     await start();
     expect(sim.enc.containsKey(kChannelMovesKey), isFalse);
@@ -128,7 +144,8 @@ void main() {
     sim.enc[kCrossChainKey] = jsonEncode({'step': 'btcLocked', 'seqAsset': 'aa', 'seqAmount': '1', 'btcAmount': '1', 'feeBtc': '1'});
     sim.enc['ambra.dex.placed'] = jsonEncode([
       {'covTxid': 'c0', 'covVout': 0, 'pay': 'a', 'receive': 'b', 'sellAtoms': '1', 'recvAtoms': '2', 'makerIndex': 1,
-       'covenantSpkHex': '5120ab', 'preparedJson': '{}', 'expiryLocktime': 5, 'posted': true, 'createdMs': 1},
+       'covenantSpkHex': '5120ab', 'preparedJson': jsonEncode({'maker_recv_address': ownMakerAddress}),
+       'expiryLocktime': 5, 'posted': true, 'createdMs': 1},
     ]);
     await start();
     expect((jsonDecode(sim.enc[kCrossChainKey]!) as Map)['cameBack'], isTrue);

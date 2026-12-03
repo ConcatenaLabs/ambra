@@ -35,6 +35,22 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // What the storage way out counts restarts by (FailureLedger): Android's boot count, which
+        // only a phone restart raises, and when this install was made, which a restore of the app's
+        // data onto another install does not carry. Absent (0) where Android does not give it.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ambra/boot").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "mark" -> {
+                    val boots = android.provider.Settings.Global.getInt(
+                        contentResolver, android.provider.Settings.Global.BOOT_COUNT, 0)
+                    val installed = try {
+                        packageManager.getPackageInfo(packageName, 0).firstInstallTime
+                    } catch (e: Exception) { 0L }
+                    result.success(mapOf("bootCount" to boots, "firstInstall" to installed))
+                }
+                else -> result.notImplemented()
+            }
+        }
         // The leaf wallet's Android side: the foreground service while the app runs,
         // the scheduled pass while it does not, and the notification of a coin received.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ambra/leaves").setMethodCallHandler { call, result ->

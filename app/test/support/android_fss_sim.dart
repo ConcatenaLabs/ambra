@@ -71,6 +71,7 @@ class AndroidFssSim {
         return store.containsKey(key);
       case 'write':
         store[key!] = args['value'] as String;
+        refuse.remove(key); // a new value is encrypted with the current key, so it reads
         return null;
       case 'delete':
         store.remove(key);

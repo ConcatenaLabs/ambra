@@ -219,7 +219,13 @@ class _FoundAgainCardState extends State<FoundAgainCard> {
             Text(FoundAgainWords.row(FoundAgainWords.kind(f.listKey), f.when), style: AmbraText.body),
             const SizedBox(height: 6),
             if (!f.owned || resumeFor(f.listKey) == null) ...[
-              Text(resumeFor(f.listKey) == null ? FoundAgainWords.lightningNote : kNotThisWalletsRecord, style: AmbraText.sub),
+              Text(
+                  resumeFor(f.listKey) == null
+                      ? FoundAgainWords.lightningNote
+                      : f.ownerUnknown
+                          ? kOwnerUnknownRecord
+                          : kNotThisWalletsRecord,
+                  style: AmbraText.sub),
               const SizedBox(height: 6),
               GhostButton(
                 key: ValueKey('foundAgainDismiss-${f.id}'),

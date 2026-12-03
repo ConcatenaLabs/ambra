@@ -189,7 +189,7 @@ class PlacedOrders {
     final fetch = get ?? (Uri u) => http.get(u, headers: {...Backend.authHeaders}).timeout(const Duration(seconds: 20));
     if (!SecureSession.mayResume(byPerson: byPerson)) return;
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
-    for (final rec in await list()) {
+    for (final rec in await onlyThisWallets(kPlacedOrdersKey, await list(), (r) => r.id)) {
       if (rec.funded) continue;
       try {
         final found = rec.covenantAddress.isEmpty ? null : await _fundingAt(fetch, rec);

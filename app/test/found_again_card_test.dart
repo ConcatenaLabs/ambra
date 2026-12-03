@@ -5,6 +5,7 @@
 import 'package:ambra/src/data/secure_store.dart';
 import 'package:ambra/src/data/trade_slots.dart';
 import 'package:ambra/src/screens/found_again_card.dart';
+import 'package:ambra/src/data/wallet_repository.dart';
 import 'package:ambra/src/screens/storage_unavailable_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -50,6 +51,18 @@ void main() {
     expect(FoundAgainWords.dismissBody, contains('coins can be lost'));
   });
 
+  testWidgets('a record whose wallet cannot be told says so, and is never called another wallet\'s', (t) async {
+    final items = [
+      const FoundAgain(listKey: 'ambra.subasset.sells', record: {'id': 'u1'}, owned: false, ownerUnknown: true),
+      const FoundAgain(listKey: 'ambra.subasset.sells', record: {'id': 'o1'}, owned: false),
+    ];
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: ListView(children: [FoundAgainCard(load: () async => items)]))));
+    await t.pumpAndSettle();
+    expect(find.text(kOwnerUnknownRecord), findsOneWidget);
+    expect(find.text(kNotThisWalletsRecord), findsOneWidget, reason: 'only the record another wallet\'s key names');
+    expect(find.byKey(const ValueKey('foundAgainResume-u1')), findsNothing);
+  });
+
   testWidgets('the storage screen says to close and reopen, and warns before a restore; no new wallet', (t) async {
     // The store did not open: nothing can be written, so no restore is offered.
     SecureSession.state = SecureState.unavailable;
@@ -69,6 +82,22 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text(StorageUnavailableScreen.restoreBody), findsOneWidget);
     expect(StorageUnavailableScreen.restoreBody, contains('replaces the wallet on this phone'));
+    SecureSession.reset();
+  });
+
+  testWidgets('only the phrase cannot be read: its own words, a restore, and never Set up again', (t) async {
+    SecureSession.state = SecureState.refused;
+    WalletRepository.instance.phraseUnreadable = true;
+    WalletRepository.instance.canSetUpAgain = false;
+    await t.pumpWidget(const MaterialApp(home: StorageUnavailableScreen()));
+    await t.pumpAndSettle();
+    expect(find.text(StorageUnavailableScreen.phraseTitle), findsOneWidget);
+    expect(find.text(StorageUnavailableScreen.phraseBody), findsOneWidget);
+    expect(find.text(StorageUnavailableScreen.phraseNext), findsOneWidget);
+    expect(find.text(StorageUnavailableScreen.title), findsNothing, reason: 'the storage did open');
+    expect(find.text('Restore from recovery phrase'), findsOneWidget);
+    expect(find.text(StorageUnavailableScreen.setUpAgainLabel), findsNothing);
+    WalletRepository.instance.phraseUnreadable = false;
     SecureSession.reset();
   });
 }
