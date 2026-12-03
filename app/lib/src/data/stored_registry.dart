@@ -22,6 +22,12 @@ final class SecureKey {
   String toString() => name;
 }
 
+/// A key of the secure store that holds trade records: only these have a found-again list beside them
+/// ([foundAgainOf]).
+final class RecordsKey extends SecureKey {
+  const RecordsKey._(super.name) : super._();
+}
+
 /// A family of secure-store keys: a fixed start and the part that varies.
 final class SecureKeys {
   const SecureKeys._(this.start);
@@ -65,15 +71,15 @@ const kReverseActiveKey = SecureKey._('ambra.xchain.reverse.active');
 const kReverseOrphanedKey = SecureKey._('ambra.xchain.reverse.orphaned');
 
 // --- the secure store: records ---
-const kSubBuysKey = SecureKey._('ambra.subasset.buys');
-const kSubSellsKey = SecureKey._('ambra.subasset.sells');
-const kXrSwapsKey = SecureKey._('ambra.xrswaps');
-const kBridgesKey = SecureKey._('ambra.bridges');
-const kLnTakesKey = SecureKey._('ambra.ln.takes');
-const kSubswapsKey = SecureKey._('ambra.subswaps');
-const kPlacedOrdersKey = SecureKey._('ambra.dex.placed');
-const kChannelMovesKey = SecureKey._('ambra.ln.channelMoves');
-const kCrossChainKey = SecureKey._('ambra.xchain.active');
+const kSubBuysKey = RecordsKey._('ambra.subasset.buys');
+const kSubSellsKey = RecordsKey._('ambra.subasset.sells');
+const kXrSwapsKey = RecordsKey._('ambra.xrswaps');
+const kBridgesKey = RecordsKey._('ambra.bridges');
+const kLnTakesKey = RecordsKey._('ambra.ln.takes');
+const kSubswapsKey = RecordsKey._('ambra.subswaps');
+const kPlacedOrdersKey = RecordsKey._('ambra.dex.placed');
+const kChannelMovesKey = RecordsKey._('ambra.ln.channelMoves');
+const kCrossChainKey = RecordsKey._('ambra.xchain.active');
 // Earlier versions' single records.
 const kSubBuyOldKey = SecureKey._('ambra.subasset.buy.active');
 const kSubSellOldKey = SecureKey._('ambra.subasset.sell.active');
@@ -83,8 +89,8 @@ const kLnTakeOldKey = SecureKey._('ambra.ln.active');
 const kSubswapOldKey = SecureKey._('ambra.subswap.active');
 const kPlacedOrderOldKey = SecureKey._('ambra.dex.placed.single');
 
-/// The found-again list beside a list of records: what was set aside from it.
-SecureKey foundAgainOf(SecureKey list) => SecureKey._('${list.name}.foundAgain');
+/// The found-again list beside a list of records: what was set aside from it. Only a [RecordsKey] has one.
+SecureKey foundAgainOf(RecordsKey list) => SecureKey._('${list.name}.foundAgain');
 
 // --- the preferences: the secure layer's own state ---
 const kWalletPresentKey = PrefKey._('ambra.storage.walletPresent');
@@ -199,6 +205,9 @@ class StoredEntry {
 
   /// The exact secure-store key of this entry.
   SecureKey get secure => handle as SecureKey;
+
+  /// The key of this entry's records.
+  RecordsKey get records => handle as RecordsKey;
 
   bool get isRecords => kind != StoredKind.value;
 }
@@ -334,23 +343,23 @@ Iterable<StoredEntry> get kSecureRecords =>
     kStored.where((e) => e.isRecords && e.keptIn == StoredIn.secure);
 
 /// The lists of trades with a file copy and an earlier version's single-record key.
-List<({SecureKey list, SecureKey legacy})> get kTradeLists => [
+List<({RecordsKey list, SecureKey legacy})> get kTradeLists => [
       for (final e in kStored)
-        if (e.fileCopy && e.handle != kPlacedOrdersKey) (list: e.secure, legacy: e.legacy!),
+        if (e.fileCopy && e.handle != kPlacedOrdersKey) (list: e.records, legacy: e.legacy!),
     ];
 
 /// The stores whose markers the one-mode upgrade sets.
 List<SecureKey> get kMarkedStoreKeys => [for (final e in kStored) if (e.marked) e.secure];
 
 /// The lists with a file copy.
-List<SecureKey> get kCopiedLists => [for (final e in kStored) if (e.fileCopy) e.secure];
+List<RecordsKey> get kCopiedLists => [for (final e in kStored) if (e.fileCopy) e.records];
 
 /// Every exact key of the secure store other than the phrase, with the found-again lists and the keys
 /// earlier versions used.
 List<SecureKey> get kSecureKeysBesidesPhrase => [
       for (final e in kStored)
         if (e.handle is SecureKey && e.handle != kMnemonicKey) e.secure,
-      for (final e in kSecureRecords) foundAgainOf(e.secure),
+      for (final e in kSecureRecords) foundAgainOf(e.records),
       for (final e in kStored)
         if (e.legacy != null) e.legacy!,
       kSitesKeys.of('default'),

@@ -23,7 +23,7 @@ void main() {
   // Every key of the registry (an exact key, or a family's start), and the key builders of the layer
   // (`_key`, `_name`), each of which gives a key of one family.
   final consts = <String, String>{
-    for (final m in RegExp(r"const (k\w+) = (?:SecureKey|PrefKey|SecureKeys|PrefKeys)\._\('([^']+)'\)")
+    for (final m in RegExp(r"const (k\w+) = (?:SecureKey|RecordsKey|PrefKey|SecureKeys|PrefKeys)\._\('([^']+)'\)")
         .allMatches(File('lib/src/data/stored_registry.dart').readAsStringSync()))
       m.group(1)!: m.group(2)!,
   };

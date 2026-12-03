@@ -33,7 +33,7 @@ List<String> offences(String path, String src) => [
 
 /// The keys the registry declares: each constant's name, and the key (or a family's start) it holds.
 List<({String constant, String key})> registryKeys(String src) => [
-      for (final m in RegExp(r"const (k\w+) = (?:SecureKey|PrefKey|SecureKeys|PrefKeys)\._\('([^']+)'\)").allMatches(src))
+      for (final m in RegExp(r"const (k\w+) = (?:SecureKey|RecordsKey|PrefKey|SecureKeys|PrefKeys)\._\('([^']+)'\)").allMatches(src))
         (constant: m.group(1)!, key: m.group(2)!),
     ];
 

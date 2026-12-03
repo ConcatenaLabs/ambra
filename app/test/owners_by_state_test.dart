@@ -36,7 +36,7 @@ final _hash = sha256.convert(List<int>.generate(32, (_) => 0xcd)).toString();
 typedef Row = ({String list, String state, Map<String, dynamic> record, bool proved});
 
 /// The registry's key for a list named [name].
-SecureKey keyOf(String name) => kStored.firstWhere((e) => e.key == name).secure;
+RecordsKey keyOf(String name) => kStored.firstWhere((e) => e.key == name).records;
 
 late AndroidFssSim sim;
 late MemMirror mirror;

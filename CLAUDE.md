@@ -135,7 +135,8 @@ owners, the found-again lists and the lists set aside at "Set up again" all read
 each plugin, `secure_store.dart` for the secure store and `prefs.dart` for the preferences, and each
 takes a key only the registry can make (`SecureKey`, `PrefKey`): an exact key is a constant there, and a
 family (`SecureKeys`, `PrefKeys`) gives a key through `of(suffix)`, so a key the registry does not name,
-or a suffix on an exact key, does not compile. A key found in a store rather than named in code is read
+or a suffix on an exact key, does not compile. A store of records has a `RecordsKey`, the only kind with
+a found-again list beside it (`foundAgainOf`). A key found in a store rather than named in code is read
 or removed through `readBack`, which never writes. `app/test/stored_registry_guard_test.dart` checks
 that no other file imports either plugin or names its class, and that every key of the registry is used
 by code; `app/test/keys_written_test.dart` holds the set of keys the start and the services write. A

@@ -296,7 +296,7 @@ class ChannelMoveService {
         chain: record.chain,
         amount: int.parse(record.amountAtoms),
         asset: record.asset,
-        node: record.nodeKey,
+        node: LightningService.instance.lspKeyOf(record.nodeKey),
       );
       record = record.withPoll(started.poll ?? started.jobId);
       await ChannelMoveStore.put(record);
@@ -422,7 +422,7 @@ class ChannelMoveService {
   /// channel, or the node cannot say).
   static Future<String?> _depositStillOnNode(ChannelMove rec) async {
     try {
-      final info = await LspClient.nodeOnchain(rec.nodeKey);
+      final info = await LspClient.nodeOnchain(LightningService.instance.lspKeyOf(rec.nodeKey));
       final amount = BigInt.tryParse(rec.amountAtoms) ?? BigInt.zero;
       if (info == null || !info.nodeUp || amount <= BigInt.zero || info.onchainAtoms < amount) return null;
       storeLog('channel move: ${rec.id} reported active on a reused channel; ${info.onchainAtoms} still on the node');
@@ -461,7 +461,7 @@ class ChannelMoveService {
       }
       return null;
     }
-    final info = await (onchain ?? LspClient.nodeOnchain)(rec.nodeKey);
+    final info = await (onchain ?? LspClient.nodeOnchain)(LightningService.instance.lspKeyOf(rec.nodeKey));
     final amount = BigInt.tryParse(rec.amountAtoms) ?? BigInt.zero;
     if (info != null && info.nodeUp && amount > BigInt.zero && info.onchainAtoms >= amount) {
       final sent = rec.markSent();

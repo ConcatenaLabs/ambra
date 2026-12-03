@@ -597,7 +597,7 @@ class TradeSlots {
 /// The channel moves' and the cross-chain swap's keys.
 
 /// Where a list's found-again records are kept. No resume reads it.
-SecureKey foundAgainKey(SecureKey listKey) => foundAgainOf(listKey);
+SecureKey foundAgainKey(RecordsKey listKey) => foundAgainOf(listKey);
 
 List<Map<String, dynamic>> _decodeMaps(String? raw) {
   if (raw == null || raw.isEmpty) return [];
@@ -788,7 +788,7 @@ Future<void> stampOwners({String? phrase}) async {
   // Every record store the registry names in the secure store, each by how it is kept.
   for (final e in kSecureRecords) {
     if (e.fileCopy) {
-      await _sortList(e.secure, fp, phrase);
+      await _sortList(e.records, fp, phrase);
     } else if (e.handle == kChannelMovesKey) {
       await _sortChannelMoves(fp, phrase);
     } else if (e.handle == kCrossChainKey) {
@@ -800,7 +800,7 @@ Future<void> stampOwners({String? phrase}) async {
 }
 
 /// [stampOwners] for a list with a file copy: both copies are written with what stays live.
-Future<void> _sortList(SecureKey k, String fp, String phrase) async {
+Future<void> _sortList(RecordsKey k, String fp, String phrase) async {
   String? raw;
   try {
     raw = await kSecureStorage.read(key: k);
@@ -938,7 +938,7 @@ Future<String?> openPhrase() async {
 }
 
 /// Adds [records] to [listKey]'s found-again list, once each (by id and content).
-Future<void> _addFoundAgain(SecureKey listKey, List<Map<String, dynamic>> records) async {
+Future<void> _addFoundAgain(RecordsKey listKey, List<Map<String, dynamic>> records) async {
   final kept = _decodeMaps(await kSecureStorage.read(key: foundAgainKey(listKey)));
   final keys = {for (final r in kept) _entryKey(r)};
   for (final r in records) {
@@ -1147,7 +1147,7 @@ Future<void> reconcileTradeLists() async {
   await _reconcile(kPlacedOrdersKey, setAside: false);
 }
 
-Future<void> _reconcile(SecureKey listKey, {required bool setAside}) async {
+Future<void> _reconcile(RecordsKey listKey, {required bool setAside}) async {
   final String? secureRaw;
   try {
     secureRaw = await kSecureStorage.read(key: listKey);
@@ -1232,7 +1232,7 @@ int newerOf(Map a, Map b) {
 /// record are two entries.
 String _entryKey(Map<String, dynamic> r) => '${r['id'] ?? ''}#${jsonEncode(r)}';
 
-Future<void> _upgradeList(SecureKey listKey, SecureKey legacyKey) async {
+Future<void> _upgradeList(RecordsKey listKey, SecureKey legacyKey) async {
   final secureRaw = await kSecureStorage.read(key: listKey);
   final mirrorRaw = await TradeListStore.mirror.read(listKey.name);
   final mirrorUnreadable = mirrorRaw != null && mirrorRaw.isNotEmpty && TradeListStore._entryCount(mirrorRaw) < 0;
@@ -1344,7 +1344,7 @@ class FoundAgain {
       this.kept = false,
       this.ownerUnknown = false,
       this.live = false});
-  final SecureKey listKey;
+  final RecordsKey listKey;
   final Map<String, dynamic> record;
 
   /// It belongs to the wallet now open ([belongsToWallet]): only then can the person resume it.
@@ -1397,7 +1397,7 @@ class FoundAgainStore {
   FoundAgainStore._();
 
   /// Every list whose records can be found again: the six trade lists and the channel moves.
-  static List<SecureKey> get listKeys => [for (final e in kSecureRecords) e.secure];
+  static List<RecordsKey> get listKeys => [for (final e in kSecureRecords) e.records];
 
   /// The records set aside that their live list does not hold at all: a record whose id is live is
   /// never listed (the live one is its newest version).

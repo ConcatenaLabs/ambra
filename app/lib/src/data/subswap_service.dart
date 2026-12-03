@@ -1379,7 +1379,7 @@ class SubswapService {
       //    amountMsat + maxCltv so the node binds them (client-side gates above remain the PRIMARY guard).
       step('Paying the maker over Lightning…');
       final btcNodeKey = await LightningService.instance.connectNode(m, chain: 'btc');
-      rec.btcNodeKey = btcNodeKey;
+      rec.btcNodeKey = LightningService.instance.ownerKeyOf(btcNodeKey);
       await SubswapStore.save(rec);
       final pay = await LspClient.nodePay(
         nodeKey: btcNodeKey,
@@ -1534,7 +1534,7 @@ class SubswapService {
         ..legRedeem = htlc.redeemScriptHex
         ..legP2shSpk = htlc.p2ShSpkHex // persist the HTLC P2SH spk/address so a resume in the confirm
         ..legP2shAddr = htlc.p2ShAddress // window can re-derive/scan the funding outpoint (crash-safety)
-        ..btcNodeKey = btcNodeKey
+        ..btcNodeKey = LightningService.instance.ownerKeyOf(btcNodeKey)
         ..bolt11 = hold.bolt11 ?? ''
         ..state = SubState.funding;
       await SubswapStore.save(rec);
@@ -1783,7 +1783,7 @@ class SubswapService {
         final finalCltv = bolt11MinFinalCltv(rec.bolt11);
         final expectMsat = rec.btcSats * BigInt.from(1000);
         final payMaxCltv = finalCltv ?? 0;
-        final btcNodeKey = rec.btcNodeKey.isNotEmpty ? rec.btcNodeKey : await LightningService.instance.connectNode(m, chain: 'btc');
+        final btcNodeKey = rec.btcNodeKey.isNotEmpty ? LightningService.instance.lspKeyOf(rec.btcNodeKey) : await LightningService.instance.connectNode(m, chain: 'btc');
         final pay = await LspClient.nodePay(
           nodeKey: btcNodeKey,
           bolt11: rec.bolt11,
@@ -1797,7 +1797,7 @@ class SubswapService {
         if (_kHex64.hasMatch(preimage) && _sha256Hex(preimage) == rec.hashHex.toLowerCase()) {
           rec
             ..preimageHex = preimage
-            ..btcNodeKey = btcNodeKey
+            ..btcNodeKey = LightningService.instance.ownerKeyOf(btcNodeKey)
             ..state = SubState.claiming;
           await SubswapStore.save(rec);
           await _claimReverse(rec, m);
@@ -1914,7 +1914,7 @@ class SubswapService {
     // (C) A SELL whose asset HTLC is funded: re-check the hold — settle with P if HELD, else refund after T_seq.
     if (!rec.buy && rec.legTxid.isNotEmpty && rec.state == SubState.settling) {
       try {
-        final btcNodeKey = rec.btcNodeKey.isNotEmpty ? rec.btcNodeKey : await LightningService.instance.connectNode(m, chain: 'btc');
+        final btcNodeKey = rec.btcNodeKey.isNotEmpty ? LightningService.instance.lspKeyOf(rec.btcNodeKey) : await LightningService.instance.connectNode(m, chain: 'btc');
         HodlInvoiceStatus? s;
         try {
           s = await LspClient.invoiceStatus(nodeKey: btcNodeKey, paymentHash: rec.hashHex);

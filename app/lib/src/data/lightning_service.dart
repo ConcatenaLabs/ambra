@@ -29,16 +29,6 @@ import 'store_log.dart';
 /// asset leg, so every Lightning call that takes an asset checks for it first.
 const String kLnBtc = 'BTC';
 
-/// The key a record names the wallet's own node by: the one the wallet derives from its phrase, which
-/// is what proves the record is this wallet's. The LSP's answer is never taken in its place; when it
-/// names the node otherwise, that is logged and the derived key is used.
-String ownNodeKeyFrom({required String lspKey, required String derived}) {
-  if (lspKey.isNotEmpty && lspKey != derived) {
-    storeLog('own node: the LSP names it "$lspKey"; the wallet\'s own key "$derived" is used');
-  }
-  return derived;
-}
-
 class LightningService extends ChangeNotifier {
   LightningService._();
   static final LightningService instance = LightningService._();
@@ -312,6 +302,32 @@ class LightningService extends ChangeNotifier {
 
   final Map<String, _OwnNode> _own = {};
 
+  // The wallet's own nodes have two spellings when the LSP names one otherwise than the wallet derives
+  // it: the LSP is always spoken to in its own ([connectNode] returns it, and [lspKeyOf] gives it back
+  // for a key read from a record), and a record names the node by the derived key ([ownerKeyOf]),
+  // which is what proves the record is this wallet's.
+  final Map<String, String> _lspSpelling = {};
+  final Map<String, String> _derivedSpelling = {};
+
+  /// The key a record names the wallet's own node by, for the node the LSP calls [lspKey].
+  String ownerKeyOf(String lspKey) => _derivedSpelling[lspKey] ?? lspKey;
+
+  /// The key the LSP knows the wallet's own node by, for [ownKey] read from a record.
+  String lspKeyOf(String ownKey) => _lspSpelling[ownKey] ?? ownKey;
+
+  /// The LSP's key for a node it provisioned ([lspKey], or the [derived] one when it gave none). When
+  /// the two differ, both are kept, and that is logged once.
+  @visibleForTesting
+  String nodeKeyFromLsp({required String lspKey, required String derived}) {
+    if (lspKey.isEmpty) return derived;
+    if (lspKey != derived && _lspSpelling[derived] != lspKey) {
+      _lspSpelling[derived] = lspKey;
+      _derivedSpelling[lspKey] = derived;
+      storeLog('own node: the LSP names it "$lspKey"; records name it "$derived"');
+    }
+    return lspKey;
+  }
+
   /// The registry key for this device's OWN hosted node for [asset] (or the BTC node when
   /// [chain] == 'btc'), reconstructable purely from the mnemonic. Used to thread `?nodes=` into
   /// [getStatus] and to name the node in deposit/open/close.
@@ -339,7 +355,7 @@ class LightningService extends ChangeNotifier {
       chain: btc ? 'btc' : 'seq',
       label: label,
     );
-    final nodeKey = ownNodeKeyFrom(
+    final nodeKey = nodeKeyFromLsp(
         lspKey: node.key, derived: btc ? keys.ownNodeKeyForBtc(mnemonic) : keys.ownNodeKeyForAsset(mnemonic, asset!));
     final existing = _own[nodeKey];
     if (existing != null && existing.connected) return nodeKey; // already serving

@@ -472,7 +472,7 @@ class LspBridgeService {
       // PAY BY BARE HASH from the user's OWN hosted BTC node. IRREVERSIBLE (the payment lands HELD).
       step('Paying the Bitcoin hold over Lightning…');
       final nodeKey = await chain.btcNodeKey();
-      rec.btcNodeKey = nodeKey;
+      rec.btcNodeKey = LightningService.instance.ownerKeyOf(nodeKey);
       rec.holdMinFinalCltv = minFinalCltv;
       await LspBridgeStore.save(rec);
       final pay = await chain.lspNodePayHash(
