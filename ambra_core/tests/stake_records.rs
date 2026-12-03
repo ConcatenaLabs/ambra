@@ -30,9 +30,9 @@
 //! - a move, signed for the next block; the same move signed the legacy way is
 //!   refused by the mempool and a block, and so is the same move without its
 //!   statement (`bad-record-auth`; a node without the rule takes it);
-//! - a leave; then a join finished from a coin already at the staking key (the
-//!   recovery path when a join's record never went out), the same record
-//!   without its statement refused (`bad-record-auth`), and a second leave;
+//! - a leave; then a join made from a coin already at the staking address
+//!   (one transaction, no payment), the same record without its statement
+//!   refused (`bad-record-auth`), and a second leave;
 //! - a record spend with no readable tip is refused before anything is built.
 //!
 //! `records_across_the_fork_height`, on a chain switching at height 14, the way
@@ -45,11 +45,22 @@
 //! the join and a move with their statements are mined, and a move without one
 //! is still taken below the height.
 //!
-//! `a_join_finishes_after_its_statement_expired` (a node with the rule;
-//! statements last two blocks here): a join's record kept out of blocks past
-//! its expiry is dropped by the node and refused by the mempool and a block
-//! (`bad-record-auth-expired`); its coin is back at the staking key, counted,
-//! and the join finishes from it with a fresh statement.
+//! `a_dropped_join_is_made_again_from_its_coin` (a node with the rule;
+//! statements last two blocks here): a join's record kept out of blocks is read
+//! as waiting with its own expiry; past it the node drops it, the mempool and a
+//! block refuse it (`bad-record-auth-expired`), the wallet reads "in no pool",
+//! the explorer no longer knows the record, and the payment's coin is in the
+//! balance of a wallet scanned afresh; the join is made again from that coin
+//! with one transaction.
+//!
+//! `a_join_waits_where_the_rule_is_off`: the same record past its expiry on a
+//! node where the rule is not active is not dropped: read as waiting, still
+//! known to the explorer, and mined once a producer takes it.
+//!
+//! `two_wallets_with_one_phrase_join_at_once` (a node with the rule): two
+//! wallets of one phrase join from readings made before either sent, their
+//! payments the same transaction and then spending different coins; one
+//! membership results, nothing is left waiting, and only fees are spent.
 //!
 //! `records_at_the_floor_rate`: with the node holding the Sequence token at
 //! the testnet's rate, a join, a move and a leave paying the relay floor are
@@ -62,27 +73,54 @@
 //! that would leave less is refused in plain words with nothing sent; the leave
 //! after it is mined.
 //!
-//! `join_coins_are_known_by_origin`: coins another wallet paid the staking key
-//! (one of the amount the app used to pay) and the fees of blocks that key
-//! produced (immature rewards) are neither counted as a join's nor used, and a
-//! join still works; a web wallet's interrupted join of this phrase (its payment
-//! of the web wallet's own amount, `web_wallet_join_coin`) is counted and
-//! finished, wholly into the record.
+//! `coins_at_the_staking_key_are_the_wallets`: the coin of an unfinished
+//! join (a web wallet's, of its own amount), a payout (the fees of blocks the
+//! key produced, mature) and a stranger's payment are each counted in the
+//! balance of Ambra's wallet as the app builds and scans it, and an ordinary
+//! send of everything spends each; the stake is never selected.
+//!
+//! `a_strangers_payment_is_never_under_a_join`: another wallet's unconfirmed
+//! payment to the staking address and to the wallet's address is in the
+//! balance, but a join neither makes its record from it nor pays from it
+//! (`staking::payment_utxos`: confirmed, explicit tSEQ coins only), though the
+//! kit's builder left to itself would; the join's record is mined whatever
+//! becomes of that payment.
+//!
+//! `a_join_leaves_other_assets_alone`: a wallet holding an issued asset joins;
+//! its payment spends only confirmed, explicit tSEQ coins, the fewest that cover
+//! it, so the asset's coins are untouched and no output is blinded, where the
+//! kit's builder handed every coin would have swept them in.
+//!
+//! `a_join_from_confidential_tseq_says_the_way`: tSEQ held in a confirmed
+//! confidential coin cannot pay a join, and the wallet says so with the way out
+//! (send it to the usual address first); that send is made, and once it is in a
+//! block the join is made and mined.
+//!
+//! `a_join_right_after_the_wallets_own_send`: the wallet, scanned as the app
+//! scans it with its updates saved, sends; once the send is mined its change
+//! pays a join.
+//!
+//! `a_store_saved_by_the_release_opens_in_the_new_wallet`: a store
+//! saved by the current release, without the staking key, opens in the new
+//! wallet as saved, with nothing cleared, and after a scan the join's coin at
+//! the staking address is counted.
 //!
 //! Every join pays what `pool_costs` gives at the rate in force (priced from the
 //! sizes both Sequentia wallets share); unbonds and
 //! claims pay their measured size at the wallet's rate.
 //!
-//! `waiting_coins_and_a_leave_at_the_network_minimum`: a membership lookup
+//! `coins_at_the_key_and_a_leave_at_the_network_minimum`: a membership lookup
 //! answering 503 is an error, never "in no pool"; with the token's rate low
 //! enough that a leave at the wallet's rate costs more than the membership
 //! holds, the leave pays all above the dust floor, which clears the network's
 //! minimum and is mined, while the same leave one atom under that minimum is
 //! refused (`min relay fee not met`), and one sending back only 1,000 atoms,
 //! dust at that rate, is refused (`dust`); lower still, the wallet refuses in plain
-//! words and sends nothing; a coin an earlier join left that is too small to
-//! make a membership is counted, left alone, and a join pays afresh; a large one
-//! goes wholly into the next membership, with no change.
+//! words and sends nothing; a coin at the staking address too small to make a
+//! membership is left in the balance while a join pays; a payout more than twice
+//! a join's amount is not locked into a record (the join pays an exact coin); a
+//! coin under that cap goes wholly into the next membership in one transaction,
+//! with no change, exactly as the review showed.
 //!
 //! `stakes_under_both_locks`: a stake under the height lock the web wallet and
 //! the extension bond with and one under the time lock the app bonds with, both
@@ -119,6 +157,7 @@ use ambra_core::staking::{self, StakeChain, StakeFee, REFUSAL_MARK};
 use lwk_common::{ElementsParamsBuilder, Network, Signer as _};
 use lwk_signer::SwSigner;
 use lwk_wollet::bitcoin::bip32::ChildNumber;
+use lwk_wollet::clients::blocking::{BlockchainBackend as _, EsploraClient};
 use lwk_wollet::clients::LastUnused;
 use lwk_wollet::elements::confidential::{Asset, Nonce, Value};
 use lwk_wollet::elements::encode::{deserialize, serialize};
@@ -133,7 +172,7 @@ use lwk_wollet::{
     build_delegation_create_tx, build_delegation_spend_tx, parse_delegation_script, parse_record_statement,
     record_statement_hash, sequentia_stake_script, sign_key_coin_input, sign_stake_record_input,
     Chain, DelegationCreatePlan, DelegationSpendPlan, DownloadTxResult, StakeRecordSigning, TxBuilder, Update, Wollet,
-    WolletBuilder, WolletDescriptor, RECORD_STATEMENT_EXPIRY_BLOCKS,
+    RECORD_STATEMENT_EXPIRY_BLOCKS,
 };
 use serde_json::{json, Value as Json};
 
@@ -322,6 +361,11 @@ impl Node {
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+
+    /// A transaction by id, decoded, or None when the node does not know it.
+    fn try_rpc_tx(&self, txid: &str) -> Option<Json> {
+        try_rpc(self.port, "getrawtransaction", json!([txid, true])).ok()
     }
 
     fn rpc(&self, method: &str, params: Json) -> Json {
@@ -742,14 +786,50 @@ fn route(port: u16, method: &str, path: &str, body: &str) -> (&'static str, Stri
             Ok(id) => ("200 OK", id.as_str().unwrap().to_string()),
             Err(e) => ("400 Bad Request", e),
         },
+        // A transaction with each input's prevout (its script), and its status: what a waiting
+        // record's reading needs (its expiry from its statement; whether it moves a record).
+        ("GET", ["tx", txid]) => {
+            let txs = chain_txs(port);
+            let Some((tx, h)) = txs.iter().find(|(t, _)| t["txid"].as_str() == Some(txid)) else {
+                return ("404 Not Found", String::new());
+            };
+            let mut e = esplora_tx(tx, *h);
+            let vin: Vec<Json> = tx["vin"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| {
+                    let prev = txs.iter().find_map(|(p, _)| {
+                        (p["txid"] == i["txid"]).then(|| {
+                            p["vout"].as_array().unwrap().iter().find(|o| o["n"] == i["vout"]).cloned()
+                        })?
+                    });
+                    json!({
+                        "txid": i["txid"],
+                        "vout": i["vout"],
+                        "prevout": prev.map(|o| json!({"scriptpubkey": o["scriptPubKey"]["hex"]})),
+                    })
+                })
+                .collect();
+            e["vin"] = Json::Array(vin);
+            ("200 OK", e.to_string())
+        }
+        // As the real explorer answers it: "unconfirmed" for a transaction it does not hold.
+        ("GET", ["tx", txid, "status"]) => {
+            let h = chain_txs(port).iter().find(|(t, _)| t["txid"].as_str() == Some(txid)).and_then(|(_, h)| *h);
+            ("200 OK", status(h).to_string())
+        }
         ("GET", ["tx", txid, "outspend", vout]) => {
             let vout: u32 = vout.parse().unwrap();
-            let spent = chain_txs(port).iter().any(|(tx, _)| {
+            let spender = chain_txs(port).into_iter().find(|(tx, _)| {
                 tx["vin"].as_array().unwrap().iter().any(|i| {
                     i["txid"].as_str() == Some(txid) && i["vout"].as_u64() == Some(vout as u64)
                 })
             });
-            ("200 OK", json!({"spent": spent}).to_string())
+            match spender {
+                Some((tx, _)) => ("200 OK", json!({"spent": true, "txid": tx["txid"]}).to_string()),
+                None => ("200 OK", json!({"spent": false}).to_string()),
+            }
         }
         ("GET", ["scripthash", hash, rest @ ..]) => {
             let txs = chain_txs(port);
@@ -928,13 +1008,11 @@ impl Ambra {
                 .build()
                 .unwrap(),
         );
-        let desc = ambra_core::descriptor_from_mnemonic(MNEMONIC).unwrap();
-        let mut wollet = WolletBuilder::new(network, WolletDescriptor::from_str(&desc).unwrap())
-            .build()
-            .unwrap();
-        register_scripts(&mut wollet);
         let staker_secret = staking::staker_secret(MNEMONIC).unwrap();
         let staker = staking::public_bytes(&staker_secret);
+        // The wallet as the app builds it: its staking key is part of it.
+        let mut wollet = ambra_wollet(network);
+        register_scripts(&mut wollet);
         assert_eq!(
             staker.to_hex(),
             ambra_core::api::staker_public_key(MNEMONIC.to_string()).unwrap(),
@@ -969,9 +1047,24 @@ impl Ambra {
         self.pset_rate = (FEE_RATE as f64 * 100_000_000f64 / rate as f64) as f32;
     }
 
-    /// The transactions this wallet sent, by which a join's coin is known.
-    fn sent(&self) -> std::collections::HashSet<Txid> {
-        staking::sent_by_wallet(&self.wollet).unwrap()
+    /// The coins at the staking address a record can be made from, as the app reads them
+    /// (`staking::join_coins`): the wallet's own, explicit, of the Sequence token, spendable now
+    /// and confirmed.
+    fn key_coins(&self) -> Vec<staking::KeyCoin> {
+        // This wallet is handed its transactions rather than scanned, so it holds no heights: each
+        // coin's confirmation is read from the explorer, as a scan would give it.
+        let coins = self
+            .wollet
+            .staking_key_coins()
+            .unwrap()
+            .into_iter()
+            .map(|mut c| {
+                let (_, mined) = staking::tx_status(&self.esplora, &c.outpoint.txid.to_string()).unwrap();
+                c.height = mined.then_some(1);
+                c
+            })
+            .collect();
+        staking::join_coins(coins, self.asset())
     }
 
     /// What a join pays the staking key now, at the rate in force.
@@ -1012,6 +1105,40 @@ impl Ambra {
             .unwrap();
         self.signer.sign(&mut pset).unwrap();
         self.wollet.finalize(&mut pset).unwrap()
+    }
+
+    /// [`Ambra::pset_tx`], an error (a builder that cannot cover the payment) returned.
+    fn try_pset_tx(&mut self, builder: TxBuilder) -> Result<Transaction, String> {
+        let mut pset = builder.fee_rate(Some(self.pset_rate)).finish(&self.wollet).map_err(|e| format!("{e:?}"))?;
+        self.signer.sign(&mut pset).map_err(|e| format!("{e:?}"))?;
+        self.wollet.finalize(&mut pset).map_err(|e| format!("{e:?}"))
+    }
+
+    /// A join's payment as the app builds it: from the fewest confirmed, explicit tSEQ coins that
+    /// cover it (`staking::payment_utxos`, `staking::pay_from_fewest`).
+    fn pay_as_the_app(&mut self, atoms: u64) -> Transaction {
+        let funds = staking::payment_utxos(&self.wollet, self.asset()).unwrap();
+        let staker = self.staker.clone();
+        let network = self.chain.network;
+        let least_fee = self.fee.atoms(staking::LEAST_PAYMENT_VB);
+        staking::pay_from_fewest(&funds.candidates, funds.short_because(atoms), atoms, least_fee, |picked| {
+            self.try_pset_tx(staking::add_delegation_authorization(TxBuilder::new(network), &staker, atoms).set_wallet_utxos(picked))
+                .map_err(|e| anyhow::anyhow!(e))
+        })
+        .unwrap()
+    }
+
+    /// [`Ambra::pay_as_the_app`], its refusal returned.
+    fn try_pay_as_the_app(&mut self, atoms: u64) -> Result<Transaction, String> {
+        let funds = staking::payment_utxos(&self.wollet, self.asset()).unwrap();
+        let staker = self.staker.clone();
+        let network = self.chain.network;
+        let least_fee = self.fee.atoms(staking::LEAST_PAYMENT_VB);
+        staking::pay_from_fewest(&funds.candidates, funds.short_because(atoms), atoms, least_fee, |picked| {
+            self.try_pset_tx(staking::add_delegation_authorization(TxBuilder::new(network), &staker, atoms).set_wallet_utxos(picked))
+                .map_err(|e| anyhow::anyhow!(e))
+        })
+        .map_err(|e| e.to_string())
     }
 
     fn applied(&mut self, tx: &Transaction) {
@@ -1096,6 +1223,77 @@ enum SpentCoin {
 }
 
 /// The fee a transaction pays, in atoms.
+fn key_coins_of(wollet: &Wollet, asset: AssetId) -> Vec<staking::KeyCoin> {
+    staking::join_coins(wollet.staking_key_coins().unwrap(), asset)
+}
+
+/// Ambra's wallet for this phrase on `network`, built as the app builds it
+/// (`ambra_core::build_wollet_on`, with the staking key).
+fn ambra_wollet(network: Network) -> Wollet {
+    let desc = ambra_core::descriptor_from_mnemonic(MNEMONIC).unwrap();
+    let staker = staking::public_bytes(&staking::staker_secret(MNEMONIC).unwrap());
+    let wollet = ambra_core::build_wollet_on(network, &desc, &staker.to_hex(), None).unwrap();
+    // The kit's check, as the app makes it once the wallet is built.
+    wollet.check_staking_key(&SwSigner::new(MNEMONIC, false).unwrap()).unwrap();
+    wollet
+}
+
+/// The kit's own esplora stand-in (`lwk_wollet/tests/node_esplora.py`), serving what the kit's
+/// `EsploraClient` reads in a scan, from the node's RPC: Ambra's wallet scanned as the app scans
+/// it, with each transaction at its height, and a transaction the network dropped gone.
+struct KitEsplora {
+    child: Child,
+    url: String,
+}
+
+impl KitEsplora {
+    fn start(node: &Node) -> KitEsplora {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../SWK/lwk_wollet/tests/node_esplora.py");
+        assert!(script.exists(), "the kit's esplora stand-in, at {}", script.display());
+        let port = free_port();
+        let mut child = Command::new("python3")
+            .arg("-I")
+            .arg(&script)
+            .args([node.port.to_string(), port.to_string(), "u".into(), "p".into()])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("python3");
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        assert!(line.starts_with("ready"), "the kit's esplora: {line:?}");
+        KitEsplora { child, url: format!("http://127.0.0.1:{port}") }
+    }
+
+    /// A wallet built afresh and scanned in full, as the app does at each opening.
+    fn scanned(&self, network: Network) -> Wollet {
+        let mut wollet = ambra_wollet(network);
+        let mut client = EsploraClient::new(&self.url, network).unwrap();
+        if let Some(update) = client.full_scan(&wollet).unwrap() {
+            wollet.apply_update(update).unwrap();
+        }
+        wollet
+    }
+}
+
+impl Drop for KitEsplora {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The wallet's spendable coins at its descriptor's addresses (not at the staking address).
+fn descriptor_coins(wollet: &Wollet) -> Vec<OutPoint> {
+    wollet
+        .spendable_utxos()
+        .unwrap()
+        .into_iter()
+        .filter(|u| !wollet.is_staking_key_script(&u.script_pubkey))
+        .map(|u| u.outpoint)
+        .collect()
+}
+
 fn fee_paid(tx: &Transaction) -> u64 {
     tx.output
         .iter()
@@ -1269,16 +1467,21 @@ fn join(node: &Node, ambra: &mut Ambra, producer: &str, pool: &[u8]) -> (Transac
     let costs = staking::pool_costs(&ambra.fee);
     let pay = ambra.pay_for_join(node);
     let paid = costs.join_payment(&ambra.fee);
+    // What its review shows: no coin at the staking address that makes a membership, so a payment.
+    let shape = staking::plan_join(&ambra.key_coins(), &ambra.fee);
+    assert_eq!((shape.coin.as_ref(), shape.payment), (None, paid), "a join with a payment");
     let tip = node.tip();
-    let record = staking::join_with_signed(
+    let (record, expiry) = staking::join_with_signed(
         &ambra.chain,
         &ambra.esplora,
         &pay,
         &ambra.staker_secret,
         pool,
         &ambra.fee,
+        &shape,
     )
     .unwrap();
+    assert_eq!(expiry, Some(tip + RECORD_STATEMENT_EXPIRY_BLOCKS), "the note keeps the record's own expiry");
     let record = Txid::from_str(&record).unwrap();
     let block = node.produce(producer);
     assert!(
@@ -1293,6 +1496,7 @@ fn join(node: &Node, ambra: &mut Ambra, producer: &str, pool: &[u8]) -> (Transac
         .unwrap()
         .to_string();
     let tx = decode(&raw);
+    ambra.applied(&tx);
     let value = assert_signed_record(&tx, ambra, tip + RECORD_STATEMENT_EXPIRY_BLOCKS);
     assert_eq!(node.vsize(&raw), staking::vsize_of(&raw).unwrap());
     assert!(fee_paid(&tx) >= ambra.fee.atoms(node.vsize(&raw)));
@@ -1386,14 +1590,14 @@ fn records_from_block_one() {
     ));
     let pay = ambra.pay_for_join(&node);
     let coin = staking::authorization_coin(&ambra.chain, &pay, &staker).unwrap();
-    let (create_raw, _) = staking::build_delegation_create(
+    let (create_raw, _) = staking::build_join_record(
         &ambra.chain,
         &coin,
         &ambra.staker_secret,
         &pool_p,
         node.tip(),
         &ambra.fee,
-        staking::pool_costs(&ambra.fee).join_create_fee(&ambra.fee),
+        &staking::plan_join(&[coin.clone()], &ambra.fee),
     )
     .unwrap();
     refused_everywhere(
@@ -1410,10 +1614,12 @@ fn records_from_block_one() {
     // --- Join ----------------------------------------------------------------
     let (pay, record) = join(&node, &mut ambra, &producer, &pool_p);
     // Found with no hint at all: the record spends the coin at the staking
-    // key, so its history holds it; the wallet's own history does not.
-    assert!(staking::records_in_wallet_history(&ambra.wollet, &staker)
-        .unwrap()
-        .is_empty());
+    // key, which is the wallet's own, so both histories hold it.
+    assert_eq!(
+        staking::records_in_wallet_history(&ambra.wollet, &staker).unwrap().len(),
+        1,
+        "the record is in the wallet's own history"
+    );
     let found = ambra
         .find(&[])
         .expect("the join is found through the staking key's history");
@@ -1505,41 +1711,28 @@ fn records_from_block_one() {
     assert!(ambra.find(&[&pool_p, &pool_q]).is_none());
     let _ = left;
 
-    // --- A join finished from a coin already at the staking key ---------------
-    assert_eq!(
-        staking::join_with_key_coin(
-            &ambra.chain,
-            &ambra.esplora,
-            &ambra.staker_secret,
-            &pool_p,
-            &ambra.fee,
-            &ambra.sent(),
-        )
-        .unwrap(),
-        None,
-        "no coin at the staking key: the join starts with a payment"
-    );
+    // --- A join from a coin already at the staking address -------------------
+    assert!(ambra.key_coins().is_empty(), "no coin at the staking address");
+    assert!(staking::plan_join(&ambra.key_coins(), &ambra.fee).coin.is_none(), "a join starts with a payment");
     let pay = ambra.pay_for_join(&node);
     staking::broadcast(&ambra.esplora, &hex_of(&pay)).unwrap();
     assert!(node.produce(&producer).contains(&pay.txid()));
     ambra.applied(&pay);
-    let coins = staking::key_coins(&ambra.chain, &ambra.esplora, &staker).unwrap();
+    let coins = ambra.key_coins();
     assert_eq!(coins.len(), 1);
     assert_eq!(coins[0].txid, pay.txid());
-    assert_eq!(
-        staking::join_coins(&ambra.chain, &ambra.esplora, &staker, &ambra.sent()).unwrap(),
-        coins,
-        "the wallet counts the coin a join left waiting"
-    );
+    let shape = staking::plan_join(&coins, &ambra.fee);
+    assert_eq!(shape.coin.as_ref(), Some(&coins[0]), "the review names the coin; no payment");
+    assert_eq!(shape.payment, 0);
     // Ambra's record from that coin, and the same without its statement.
-    let (create_raw, _) = staking::build_delegation_create(
+    let (create_raw, _) = staking::build_join_record(
         &ambra.chain,
         &coins[0],
         &ambra.staker_secret,
         &pool_p,
         node.tip(),
         &ambra.fee,
-        staking::pool_costs(&ambra.fee).create,
+        &shape,
     )
     .unwrap();
     let unsigned =
@@ -1558,26 +1751,25 @@ fn records_from_block_one() {
         assert_eq!(node.mempool_verdict(&hex_of(&unsigned)), None);
         println!("a node without the rule takes the join without its statement as well");
     }
-    let resumed = staking::join_with_key_coin(
+    let (from_coin, _) = staking::join_from_coin(
         &ambra.chain,
         &ambra.esplora,
         &ambra.staker_secret,
         &pool_p,
         &ambra.fee,
-        &ambra.sent(),
+        &shape,
     )
-    .unwrap()
-    .expect("the coin at the staking key finishes the join");
-    let resumed = Txid::from_str(&resumed).unwrap();
-    assert!(node.produce(&producer).contains(&resumed));
+    .unwrap();
+    let from_coin = Txid::from_str(&from_coin).unwrap();
+    assert!(node.produce(&producer).contains(&from_coin));
     assert_eq!(node.delegation_of(&staker), Some(pool_p.to_hex()));
     println!(
-        "payment {} alone in block {}, join finished from its coin {resumed} in block {}",
+        "payment {} alone in block {}, join made from its coin {from_coin} in block {}",
         pay.txid(),
         node.tip() - 1,
         node.tip()
     );
-    assert_eq!(ambra.find(&[]).unwrap().txid, resumed.to_string());
+    assert_eq!(ambra.find(&[]).unwrap().txid, from_coin.to_string());
     let _ = spend(&node, &ambra, &producer, None, "leave");
     assert_eq!(node.delegation_of(&staker), None);
 
@@ -1775,63 +1967,81 @@ fn records_with_the_rule_far_off() {
     assert_eq!(node.delegation_of(&staker), None);
 }
 
-/// A join whose record was sent and not mined before its statement expired
-/// (held back here by a priority the producer gives it): the node drops it, a
-/// block refuses it, the coin is back at the staking key and counted, and the
-/// join finishes from it with a statement signed afresh. Statements here last
-/// two blocks rather than 144. Needs a node with the rule.
+/// What the wallet reads of its pool state now (`read_staking`), as the app reads it.
+fn read_state(ambra: &Ambra, probes: &[&[u8]]) -> staking::StakingRead {
+    let history = staking::records_in_wallet_history(&ambra.wollet, &ambra.staker).unwrap();
+    staking::read_staking(&ambra.esplora, &ambra.staker, history, probes.iter().map(|p| p.to_hex()).collect())
+        .unwrap()
+}
+
+/// A join sent and held out of blocks: its payment mined, its record kept out of the next blocks
+/// (as a record paying too little would be). Returns (payment, record txid, record tx, expiry).
+fn join_held_back(node: &Node, ambra: &mut Ambra, producer: &str, pool: &[u8]) -> (Transaction, String, Transaction, u32) {
+    let pay = ambra.pay_for_join(node);
+    let shape = staking::plan_join(&ambra.key_coins(), &ambra.fee);
+    let tip = node.tip();
+    let (record, expiry) = staking::join_with_signed(
+        &ambra.chain,
+        &ambra.esplora,
+        &pay,
+        &ambra.staker_secret,
+        pool,
+        &ambra.fee,
+        &shape,
+    )
+    .unwrap();
+    let expiry = expiry.expect("the record carries its statement");
+    assert_eq!(expiry, tip + ambra.chain.statement_blocks);
+    ambra.applied(&pay);
+    let record_tx = decode(node.rpc("getrawtransaction", json!([record])).as_str().unwrap());
+    assert_signed_record(&record_tx, ambra, expiry);
+    node.rpc("prioritisetransaction", json!([record, 0, -100_000_000]));
+    assert!(node.produce(producer).contains(&pay.txid()));
+    (pay, record, record_tx, expiry)
+}
+
+/// On a node with the rule: a join whose record was not mined before its statement expired
+/// waits, read as waiting with its own expiry; the node drops it at the expiry and a block refuses
+/// it; the wallet then reads "in no pool", the explorer no longer knows the record (the note's
+/// check), and the payment's coin is in the balance of a wallet scanned afresh; the join is
+/// made again from that same coin with one transaction. Statements here last two blocks rather
+/// than 144.
 #[test]
-fn a_join_finishes_after_its_statement_expired() {
+fn a_dropped_join_is_made_again_from_its_coin() {
     if !node_has_the_rule() {
         println!("SKIPPED: this sequentiad does not read statements, so none expires");
         return;
     }
     let (producer_sk, producer_pub) = random_key();
     let producer = wif(&producer_sk);
-    let mut node = Node::start(
-        "ambra_stake_records_expiry",
-        chain_args(&producer_pub, &[]),
-    );
+    let mut node = Node::start("ambra_stake_records_expiry", chain_args(&producer_pub, &[]));
     let mut ambra = Ambra::new(&node, 1, String::new());
     ambra.chain.statement_blocks = 2;
     fund(&mut node, &mut ambra, &producer);
     bond(&node, &mut ambra, &producer);
+    let esplora = KitEsplora::start(&node);
     let staker = ambra.staker.clone();
     let (_, pool_p) = random_key();
 
-    let pay = ambra.pay_for_join(&node);
-    let tip = node.tip();
-    let record = staking::join_with_signed(
-        &ambra.chain,
-        &ambra.esplora,
-        &pay,
-        &ambra.staker_secret,
-        &pool_p,
-        &ambra.fee,
-    )
-    .unwrap();
-    ambra.applied(&pay);
-    let record_raw = node
-        .rpc("getrawtransaction", json!([record]))
-        .as_str()
-        .unwrap()
-        .to_string();
-    let record_tx = decode(&record_raw);
-    assert_signed_record(&record_tx, &ambra, tip + 2);
-    // Kept out of the next blocks, as a record paying too little would be.
-    node.rpc("prioritisetransaction", json!([record, 0, -100_000_000]));
-    assert!(node.produce(&producer).contains(&pay.txid()));
+    let (pay, record, record_tx, expiry) = join_held_back(&node, &mut ambra, &producer, &pool_p);
+    let read = read_state(&ambra, &[&pool_p]);
+    let waiting = read.waiting.as_ref().expect("read as waiting");
+    assert!(read.live.is_none());
+    assert_eq!((waiting.txid.as_str(), waiting.expiry, waiting.moves), (record.as_str(), Some(expiry), false));
+    assert_eq!(staking::tx_status(&ambra.esplora, &record).unwrap(), (true, false), "known, not mined");
+    let held = esplora.scanned(ambra.chain.network);
+    assert!(key_coins_of(&held, ambra.asset()).is_empty(), "the waiting record spends the coin");
+    println!("record {record} waits (statement to {expiry}) at block {}", node.tip());
+
     let second = node.produce(&producer);
     assert!(!second.iter().any(|t| t.to_string() == record));
-    assert_eq!(node.tip(), tip + 2, "the next block is past the statement's expiry");
+    assert_eq!(node.tip(), expiry, "the next block is past the statement's expiry");
     let mempool = node.rpc("getrawmempool", json!([]));
     assert!(
         !mempool.as_array().unwrap().iter().any(|t| t.as_str() == Some(&record)),
         "the node dropped the expired record: {mempool}"
     );
-    println!("record {record} (statement to {}) dropped at block {}", tip + 2, node.tip());
     assert_eq!(node.delegation_of(&staker), None);
-    // Sent again as it was, it is refused for good: by the mempool and a block.
     refused_everywhere(
         &node,
         &producer,
@@ -1841,43 +2051,252 @@ fn a_join_finishes_after_its_statement_expired() {
         EXPIRED,
         EXPIRED,
     );
+    // Read, not remembered: in no pool; the note's record unknown to the explorer (dropped).
+    let read = read_state(&ambra, &[&pool_p]);
+    assert!(read.live.is_none() && read.waiting.is_none(), "in no pool");
+    assert_eq!(staking::tx_status(&ambra.esplora, &record).unwrap(), (false, false), "dropped");
+    // The coin it spent reads unspent again: what ends the note where records do not expire.
+    let spent = record_tx.input[0].previous_output;
+    assert_eq!(staking::coin_spender(&ambra.esplora, &spent.txid.to_string(), spent.vout).unwrap(), None);
+    // The payment's coin is back in the balance of a wallet scanned afresh.
+    let after = esplora.scanned(ambra.chain.network);
+    let coins = key_coins_of(&after, ambra.asset());
+    let key_spk = lwk_wollet::sequentia_delegation::p2wpkh_script_pubkey(&staker);
+    let paid = pay.output.iter().find(|o| o.script_pubkey == key_spk).unwrap().value.explicit().unwrap();
+    assert_eq!(coins.iter().map(|c| (c.txid, c.value)).collect::<Vec<_>>(), vec![(pay.txid(), paid)]);
+    assert!(
+        after.spendable_utxos().unwrap().iter().any(|u| u.outpoint.txid == pay.txid()),
+        "counted in the balance"
+    );
+    println!("record dropped at block {}; its coin {}:{} is in the balance", node.tip(), coins[0].txid, coins[0].vout);
 
-    // The coin the payment left is back at the staking key: counted, and the
-    // next join finishes from it with a fresh statement.
-    let waiting = staking::join_coins(&ambra.chain, &ambra.esplora, &staker, &ambra.sent()).unwrap();
-    assert_eq!(waiting.len(), 1);
-    assert_eq!(waiting[0].txid, pay.txid());
-    assert!(ambra.find(&[&pool_p]).is_none(), "no record: the wallet says it is not in a pool");
+    // Made again from the same coin, with one transaction.
+    let shape = staking::plan_join(&coins, &ambra.fee);
+    assert_eq!(shape.coin.as_ref(), Some(&coins[0]));
+    assert_eq!(shape.payment, 0, "no second payment");
+    let mempool_before = node.rpc("getrawmempool", json!([])).as_array().unwrap().len();
     let tip = node.tip();
-    let resumed = staking::join_with_key_coin(
+    let (again, again_expiry) = staking::join_from_coin(
         &ambra.chain,
         &ambra.esplora,
         &ambra.staker_secret,
         &pool_p,
         &ambra.fee,
-        &ambra.sent(),
+        &shape,
     )
-    .unwrap()
-    .expect("the coin finishes the join");
-    let resumed_raw = node
-        .rpc("getrawtransaction", json!([resumed]))
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert_signed_record(&decode(&resumed_raw), &ambra, tip + 2);
-    assert!(node
-        .produce(&producer)
-        .iter()
-        .any(|t| t.to_string() == resumed));
-    assert_eq!(node.delegation_of(&staker), Some(pool_p.to_hex()));
-    assert!(staking::join_coins(&ambra.chain, &ambra.esplora, &staker, &ambra.sent())
-        .unwrap()
-        .is_empty());
-    println!(
-        "join finished from the coin by {resumed} (statement to {}) in block {}",
-        tip + 2,
-        node.tip()
+    .unwrap();
+    assert_eq!(again_expiry, Some(tip + 2));
+    assert_eq!(
+        node.rpc("getrawmempool", json!([])).as_array().unwrap().len(),
+        mempool_before + 1,
+        "one transaction"
     );
+    let again_tx = decode(node.rpc("getrawtransaction", json!([again])).as_str().unwrap());
+    assert_eq!(again_tx.input[0].previous_output, OutPoint::new(coins[0].txid, coins[0].vout), "the same coin");
+    assert_signed_record(&again_tx, &ambra, tip + 2);
+    assert!(node.produce(&producer).iter().any(|t| t.to_string() == again));
+    assert_eq!(node.delegation_of(&staker), Some(pool_p.to_hex()));
+    let read = read_state(&ambra, &[&pool_p]);
+    assert_eq!(read.live.map(|r| r.txid), Some(again.clone()));
+    println!("join made again from the coin by {again} in block {}", node.tip());
+}
+
+/// Where the rule is not active (a node with its height far off, or one without it): a join's
+/// record held out of blocks past its statement's expiry is not dropped. The wallet reads it as
+/// waiting, with its expiry, and the explorer still knows it; no time is promised for it (the app
+/// shows one only where the rule binds); it is mined once a producer takes it.
+#[test]
+fn a_join_waits_where_the_rule_is_off() {
+    let (producer_sk, producer_pub) = random_key();
+    let producer = wif(&producer_sk);
+    let extra = if node_has_the_rule() { vec!["-posstakeauthheight=1000".to_string()] } else { vec![] };
+    let mut node = Node::start("ambra_stake_records_waits", chain_args(&producer_pub, &extra));
+    let mut ambra = Ambra::new(&node, 1, String::new());
+    ambra.chain.statement_blocks = 2;
+    fund(&mut node, &mut ambra, &producer);
+    bond(&node, &mut ambra, &producer);
+    let staker = ambra.staker.clone();
+    let (_, pool_p) = random_key();
+
+    let (_, record, _, expiry) = join_held_back(&node, &mut ambra, &producer, &pool_p);
+    for _ in 0..3 {
+        let block = node.produce(&producer);
+        assert!(!block.iter().any(|t| t.to_string() == record));
+    }
+    assert!(node.tip() > expiry, "past its statement's expiry");
+    let read = read_state(&ambra, &[&pool_p]);
+    assert!(read.live.is_none());
+    assert_eq!(read.waiting.as_ref().map(|w| (w.txid.as_str(), w.expiry)), Some((record.as_str(), Some(expiry))));
+    assert_eq!(staking::tx_status(&ambra.esplora, &record).unwrap(), (true, false), "still known");
+    let record_tx = decode(node.rpc("getrawtransaction", json!([record])).as_str().unwrap());
+    let spent = record_tx.input[0].previous_output;
+    assert_eq!(
+        staking::coin_spender(&ambra.esplora, &spent.txid.to_string(), spent.vout).unwrap(),
+        Some(record.clone()),
+        "its coin is spent by the record: the note keeps guarding"
+    );
+    println!("record {record} still waits at block {}, past its expiry {expiry}", node.tip());
+    node.rpc("prioritisetransaction", json!([record, 0, 100_000_000]));
+    assert!(node.produce(&producer).iter().any(|t| t.to_string() == record));
+    assert_eq!(node.delegation_of(&staker), Some(pool_p.to_hex()));
+    println!("then mined in block {}", node.tip());
+}
+
+/// Two wallets with the same phrase join at once, each from its own reading made before
+/// either sent; a node with the rule (statements last two blocks here). A key holds at most one
+/// record on the chain, so one membership results. Twice: both devices reading the same wallet (they
+/// build the same payment, byte for byte, so it goes out once, and the second record, conflicting
+/// with the first, is refused at once in plain words), then the second device's payment spending
+/// another coin (its payment goes out; its record is refused at once, or waits and is dropped at
+/// its expiry). Either way what the second device paid stays the wallet's, and nothing but fees is
+/// spent.
+#[test]
+fn two_wallets_with_one_phrase_join_at_once() {
+    if !node_has_the_rule() {
+        println!("SKIPPED: without the rule a second record is never dropped ");
+        return;
+    }
+    let (producer_sk, producer_pub) = random_key();
+    let producer = wif(&producer_sk);
+    let mut node = Node::start("ambra_stake_records_two", chain_args(&producer_pub, &[]));
+    let mut a = Ambra::new(&node, 1, String::new());
+    a.chain.statement_blocks = 2;
+    fund(&mut node, &mut a, &producer);
+    let mut b = Ambra::new(&node, 1, a.esplora.clone());
+    b.chain.statement_blocks = 2;
+    bond(&node, &mut a, &producer);
+    let esplora = KitEsplora::start(&node);
+    let (_, pool_p) = random_key();
+    let (_, pool_q) = random_key();
+    for other_coin in [false, true] {
+        join_at_once(&node, &producer, &mut a, &mut b, &esplora, &pool_p, &pool_q, other_coin);
+        spend(&node, &a, &producer, None, "leave");
+        assert_eq!(node.delegation_of(&a.staker), None);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn join_at_once(
+    node: &Node,
+    producer: &str,
+    a: &mut Ambra,
+    b: &mut Ambra,
+    esplora: &KitEsplora,
+    pool_p: &[u8],
+    pool_q: &[u8],
+    other_coin: bool,
+) {
+    let staker = a.staker.clone();
+    if other_coin {
+        // A second coin to pay from: the wallet pays itself 10 tSEQ.
+        a.wollet = esplora.scanned(a.chain.network);
+        let addr = a.wollet.address(Some(5)).unwrap().address().to_unconfidential();
+        let split = a.pset_tx(TxBuilder::new(a.chain.network).add_explicit_recipient(&addr, 10 * COIN, a.asset()).unwrap());
+        let id = node.send(&hex_of(&split));
+        assert!(node.produce(producer).contains(&id));
+    }
+    // Each device as it stands: scanned now; both read "in no pool".
+    a.wollet = esplora.scanned(a.chain.network);
+    b.wollet = esplora.scanned(b.chain.network);
+    let asset = a.asset();
+    let before = a.wollet.balance().unwrap().get(&asset).copied().unwrap_or(0);
+    assert!(read_state(a, &[pool_p, pool_q]).waiting.is_none() && read_state(b, &[pool_p, pool_q]).waiting.is_none());
+    let shape_a = staking::plan_join(&a.key_coins(), &a.fee);
+    let shape_b = staking::plan_join(&b.key_coins(), &b.fee);
+    let (pay_a, pay_b) = if other_coin {
+        // The devices' payments spend different coins (the kit's builder spends every coin of the
+        // asset it is given, so each is given one).
+        let coins: Vec<OutPoint> = b
+            .wollet
+            .spendable_utxos()
+            .unwrap()
+            .into_iter()
+            .filter(|u| u.unblinded.asset == asset && !b.wollet.is_staking_key_script(&u.script_pubkey))
+            .filter(|u| u.unblinded.value > COIN)
+            .map(|u| u.outpoint)
+            .take(2)
+            .collect();
+        assert_eq!(coins.len(), 2, "two coins to pay from");
+        let pay = |w: &mut Ambra, coin: OutPoint| {
+            let atoms = w.join_payment(node);
+            let staker = w.staker.clone();
+            w.pset_tx(staking::add_delegation_authorization(TxBuilder::new(w.chain.network), &staker, atoms).set_wallet_utxos(vec![coin]))
+        };
+        (pay(a, coins[0]), pay(b, coins[1]))
+    } else {
+        (a.pay_for_join(node), b.pay_for_join(node))
+    };
+    let same_coin = pay_a.input.iter().any(|i| pay_b.input.iter().any(|j| j.previous_output == i.previous_output));
+    assert_eq!(same_coin, !other_coin);
+    // Reading the same wallet, the two devices build the same payment, byte for byte.
+    let identical = pay_a.txid() == pay_b.txid();
+    println!("[other coin {other_coin}] the payments are {}", if identical { "one and the same transaction" } else { "different" });
+    let (record_a, _) = staking::join_with_signed(&a.chain, &a.esplora, &pay_a, &a.staker_secret, pool_p, &a.fee, &shape_a)
+        .expect("the first device's join goes out");
+    let sent_b = staking::join_with_signed(&b.chain, &b.esplora, &pay_b, &b.staker_secret, pool_q, &b.fee, &shape_b);
+    let mut ids = vec![pay_a.txid().to_string(), pay_b.txid().to_string(), record_a.clone()];
+    match &sent_b {
+        Ok((record_b, _)) => {
+            println!("[other coin {other_coin}] second device: payment {} and record {record_b} accepted; one waits", pay_b.txid());
+            ids.push(record_b.clone());
+        }
+        Err(e) => {
+            let words = e.to_string();
+            println!("[other coin {other_coin}] second device refused: {words}");
+            if same_coin && !identical {
+                assert!(node.try_rpc_tx(&pay_b.txid().to_string()).is_none(), "it sent nothing");
+            } else {
+                // Its payment is out (the first device's, when identical); its record conflicts with
+                // the first's and is refused at once, said in plain words. The payment's value is in
+                // the other device's waiting record, which the balance counts.
+                assert_eq!(words, format!("{REFUSAL_MARK}{}", staking::JOIN_HALF), "said in plain words");
+            }
+        }
+    }
+    // Mine past every expiry: one membership, never two, nothing left waiting.
+    for _ in 0..4 {
+        node.produce(producer);
+    }
+    let member = node.delegation_of(&staker).expect("one membership");
+    assert!([pool_p.to_hex(), pool_q.to_hex()].contains(&member));
+    assert!(node.rpc("getrawmempool", json!([])).as_array().unwrap().is_empty(), "nothing waits");
+    let a_now = esplora.scanned(a.chain.network);
+    let read = staking::read_staking(
+        &a.esplora,
+        &staker,
+        staking::records_in_wallet_history(&a_now, &staker).unwrap(),
+        vec![pool_p.to_hex(), pool_q.to_hex()],
+    )
+    .unwrap();
+    assert_eq!(read.live.as_ref().map(|r| r.signer.clone()), Some(member.clone()));
+    assert!(read.waiting.is_none());
+    // What the other device paid and did not use is in the balance; only fees were spent.
+    let kept = read.live.as_ref().unwrap().value;
+    let after = a_now.balance().unwrap().get(&asset).copied().unwrap_or(0);
+    ids.sort();
+    ids.dedup();
+    let fees = node_fees_of(node, &ids);
+    println!("[other coin {other_coin}] one membership with {member} ({kept} kept); balance {before} -> {after}; fees {fees}");
+    assert_eq!(after + kept + fees, before, "nothing lost but fees");
+    a.wollet = a_now;
+}
+
+/// The fees the mined transactions among `txids` paid (a transaction not mined paid none).
+fn node_fees_of(node: &Node, txids: &[String]) -> u64 {
+    txids
+        .iter()
+        .filter_map(|t| node.try_rpc_tx(t))
+        .filter(|tx| tx["blockhash"].is_string())
+        .map(|tx| {
+            tx["vout"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|o| o["scriptPubKey"]["hex"].as_str() == Some(""))
+                .filter_map(|o| atoms(&o["value"]))
+                .sum::<u64>()
+        })
+        .sum()
 }
 
 /// Ambra's join and move at the relay floor, the node holding the Sequence
@@ -2030,115 +2449,449 @@ fn records_at_a_low_rate() {
     println!("rate {rate}: joined, {moves} moves mined, the next refused, then left by {left}");
 }
 
-/// A coin at the staking key is a join's only when a transaction this wallet
-/// sent paid it: coins another wallet paid there (one of the amount the app
-/// used to pay) and the fees of blocks the key produced are neither counted nor
-/// used, and a join still works; a coin this wallet paid of the web wallet's
-/// amount (the record and its measured fee) is counted and finished.
+/// Every coin at the staking address is an ordinary coin of the wallet. Three kinds: the coin
+/// of an unfinished join (a web wallet's join of this phrase, interrupted between its payment and
+/// its record), a payout (the fees of blocks the key produced, once mature), and a stranger's
+/// payment. A wallet built as the app builds it and scanned as the app scans counts each in its
+/// balance, and an ordinary send of everything spends each; the stake is never selected. Before
+/// that, the unfinished join's coin is what a join's review names, and wholly: no change.
 #[test]
-fn join_coins_are_known_by_origin() {
+fn coins_at_the_staking_key_are_the_wallets() {
     let staker_sk = staking::staker_secret(MNEMONIC).unwrap();
     let staker = staking::public_bytes(&staker_sk);
-    // The wallet's own staking key produces blocks too, so their fees pay it;
-    // a second staker produces once the wallet has lent its weight to a pool.
-    let (other_sk, other_pub) = random_key();
-    let producer = format!("{}|{}", wif(&staker_sk), wif(&other_sk));
-    let mut node = Node::start(
-        "ambra_join_coins_origin",
-        chain_args(&staker, &[format!("-staker={}:{}", other_pub.to_hex(), COIN)]),
-    );
+    // The wallet's own staking key produces the blocks, so their fees pay it.
+    let mut node = Node::start("ambra_key_coins_f2", chain_args(&staker, &[]));
     let mut ambra = Ambra::new(&node, 1, String::new());
     let key_spk = lwk_wollet::sequentia_delegation::p2wpkh_script_pubkey(&staker);
     let asset = ambra.asset();
-    let costs = staking::pool_costs(&ambra.fee);
-    let old_amount = costs.join_payment(&ambra.fee);
-    // Funded by blocks the wallet's key produces: their fees pay it.
-    fund_with(
-        &mut node,
-        &mut ambra,
-        &wif(&staker_sk),
-        vec![
-            explicit(asset, 100_500, key_spk.clone()),
-            explicit(asset, old_amount, key_spk.clone()),
-        ],
-    );
-    bond(&node, &mut ambra, &producer);
-    let (_, pool_p) = random_key();
+    let stranger = 100_500u64;
+    let producer = wif(&staker_sk);
+    fund_with(&mut node, &mut ambra, &producer, vec![explicit(asset, stranger, key_spk.clone())]);
+    // The kit's builder spends every coin of the asset it is given: the bond is given the
+    // descriptor's, so the stranger's coin stays at the staking address for what follows.
+    let bond_tx = {
+        let s = ambra.staker.clone();
+        let mine = descriptor_coins(&ambra.wollet);
+        ambra.pset_tx(TxBuilder::new(ambra.chain.network).add_stake_output(&s, UNBONDING, 50 * COIN).set_wallet_utxos(mine))
+    };
+    let bond_id = node.send(&hex_of(&bond_tx));
+    assert!(node.produce(&producer).contains(&bond_id));
+    ambra.applied(&bond_tx);
     let (_, pool_q) = random_key();
 
-    let at_key = staking::key_coins(&ambra.chain, &ambra.esplora, &staker).unwrap();
-    let coinbase: Vec<_> = at_key
-        .iter()
-        .filter(|c| {
-            node.rpc("getrawtransaction", json!([c.txid.to_string(), true]))["vin"][0]
-                .get("coinbase")
-                .is_some()
-        })
-        .collect();
-    println!(
-        "coins at the staking key: {} ({} paid by another wallet, {} from blocks it produced)",
-        at_key.len(),
-        at_key.len() - coinbase.len(),
-        coinbase.len()
-    );
-    assert_eq!(at_key.len() - coinbase.len(), 2);
-    assert!(!coinbase.is_empty(), "the blocks' fees pay the producing key");
-    assert!(staking::join_coins(&ambra.chain, &ambra.esplora, &staker, &ambra.sent())
-        .unwrap()
-        .is_empty(), "none of them is a join's");
-    assert_eq!(
-        staking::join_with_key_coin(
-            &ambra.chain,
-            &ambra.esplora,
-            &ambra.staker_secret,
-            &pool_p,
-            &ambra.fee,
-            &ambra.sent(),
-        )
-        .unwrap(),
-        None,
-        "nothing to finish: a join starts with its own payment"
-    );
-    // A join still works, and leaves those coins where they are.
-    join(&node, &mut ambra, &producer, &pool_p);
-    spend(&node, &ambra, &producer, None, "leave");
-
-    // A web wallet's join of this phrase, interrupted between its two
-    // broadcasts: its payment to the staking key, made the way the web wallet
-    // makes it (the kit's record authorization, paid from this phrase's coins),
-    // of the web wallet's amount (web_wallet_join_coin).
+    // A web wallet's join of this phrase, interrupted between its two broadcasts.
     let web = web_wallet_join_coin(&ambra, &pool_q);
-    let pay = ambra.pset_tx(TxBuilder::new(ambra.chain.network).add_record_authorization(&staker, web));
+    // Paid from the descriptor's coins, as the web wallet's page then did (it held no key coins).
+    let mine = descriptor_coins(&ambra.wollet);
+    let pay = ambra.pset_tx(TxBuilder::new(ambra.chain.network).add_record_authorization(&staker, web).set_wallet_utxos(mine));
     staking::broadcast(&ambra.esplora, &hex_of(&pay)).unwrap();
     assert!(node.produce(&producer).contains(&pay.txid()));
-    ambra.applied(&pay);
-    let joins = staking::join_coins(&ambra.chain, &ambra.esplora, &staker, &ambra.sent()).unwrap();
-    assert_eq!(joins.len(), 1);
-    assert_eq!((joins[0].txid, joins[0].value), (pay.txid(), web));
-    let resumed = staking::join_with_key_coin(
-        &ambra.chain,
-        &ambra.esplora,
-        &ambra.staker_secret,
-        &pool_q,
-        &ambra.fee,
-        &ambra.sent(),
+    // The blocks' fees paid the key; let them mature.
+    let maturity = lwk_wollet::staking_key::DEFAULT_COINBASE_MATURITY;
+    for _ in 0..maturity {
+        node.produce(&producer);
+    }
+    let esplora = KitEsplora::start(&node);
+    let wallet = esplora.scanned(ambra.chain.network);
+    let at_key = wallet.staking_key_coins().unwrap();
+    let rewards: Vec<_> = at_key.iter().filter(|c| c.coinbase && c.spendable && c.value > 0).collect();
+    let stranger_coin = at_key.iter().find(|c| !c.coinbase && c.value == stranger).expect("the stranger's payment");
+    let join_coin = at_key.iter().find(|c| c.outpoint.txid == pay.txid()).expect("the unfinished join's coin");
+    assert!(!rewards.is_empty(), "the blocks' fees pay the producing key, and are mature");
+    let reward = rewards[0];
+    println!(
+        "coins at the staking key: a stranger's {} at {}, the unfinished join's {} at {}, {} payouts (first {} at {})",
+        stranger_coin.value, stranger_coin.outpoint, join_coin.value, join_coin.outpoint, rewards.len(), reward.value, reward.outpoint
+    );
+    // Counted in the balance.
+    let spendable = wallet.spendable_utxos().unwrap();
+    for c in [stranger_coin, join_coin, reward] {
+        assert!(spendable.iter().any(|u| u.outpoint == c.outpoint), "{} is in the balance", c.outpoint);
+    }
+    let balance = wallet.balance().unwrap().get(&asset).copied().unwrap_or(0);
+    assert_eq!(balance, spendable.iter().filter(|u| u.unblinded.asset == asset).map(|u| u.unblinded.value).sum::<u64>());
+    // A join's review names the unfinished join's coin (the smallest that makes a membership;
+    // the others are not large enough or are larger), wholly: the web wallet's amount.
+    let coins = key_coins_of(&wallet, asset);
+    let shape = staking::plan_join(&coins, &ambra.fee);
+    println!("a join's review now: coin {:?}, kept {}", shape.coin.as_ref().map(|c| c.value), shape.record);
+
+    // An ordinary send of everything spends each of them; the stake is not selected.
+    ambra.wollet = wallet;
+    let dest = ambra.address_spk(14);
+    let dest_addr = lwk_wollet::elements::Address::from_script(&dest, None, ambra.chain.network.address_params()).unwrap();
+    let send = ambra.pset_tx(TxBuilder::new(ambra.chain.network).drain_lbtc_wallet().drain_lbtc_to(dest_addr));
+    let spent: Vec<OutPoint> = send.input.iter().map(|i| i.previous_output).collect();
+    for c in [stranger_coin, join_coin, reward] {
+        assert!(spent.contains(&c.outpoint), "the ordinary send spends {}", c.outpoint);
+    }
+    assert!(!spent.iter().any(|o| o.txid == bond_tx.txid()), "the stake is never selected");
+    let id = node.send(&hex_of(&send));
+    assert!(node.produce(&producer).contains(&id));
+    let after = esplora.scanned(ambra.chain.network);
+    assert!(key_coins_of(&after, asset).iter().all(|c| ![stranger_coin.outpoint, join_coin.outpoint, reward.outpoint]
+        .contains(&OutPoint::new(c.txid, c.vout))));
+    println!("ordinary send {id} spent the three ({} inputs) and was mined in block {}", spent.len(), node.tip());
+}
+
+/// Another wallet's unconfirmed payment sits at the staking address (an amount a join could take)
+/// and at the wallet's ordinary address. A join uses neither: the record is not made from that
+/// coin, and the join's payment spends only confirmed, explicit tSEQ coins
+/// (`staking::payment_utxos`), though the kit's builder, left to itself, would take it. The join's
+/// record is mined whatever becomes of that payment.
+#[test]
+fn a_strangers_payment_is_never_under_a_join() {
+    let (producer_sk, producer_pub) = random_key();
+    let producer = wif(&producer_sk);
+    let mut node = Node::start("ambra_stranger_payment", chain_args(&producer_pub, &[]));
+    let mut ambra = Ambra::new(&node, 1, String::new());
+    let asset = ambra.asset();
+    let (stranger_sk, stranger_pub) = random_key();
+    let stranger_spk = lwk_wollet::sequentia_delegation::p2wpkh_script_pubkey(&stranger_pub);
+    fund_with(&mut node, &mut ambra, &producer, vec![explicit(asset, 5 * COIN, stranger_spk.clone())]);
+    bond(&node, &mut ambra, &producer);
+    let esplora = KitEsplora::start(&node);
+    let staker = ambra.staker.clone();
+    let key_spk = lwk_wollet::sequentia_delegation::p2wpkh_script_pubkey(&staker);
+    let (_, pool_p) = random_key();
+    // The stranger's coin, from the funding transaction.
+    let funding = chain_txs_of(&node).into_iter().find(|tx| tx.output.iter().any(|o| o.script_pubkey == stranger_spk)).unwrap();
+    let vout = funding.output.iter().position(|o| o.script_pubkey == stranger_spk).unwrap() as u32;
+    let stranger_pays = |outputs: Vec<TxOut>| {
+        let mut tx = Transaction {
+            version: 2,
+            lock_time: LockTime::ZERO,
+            input: vec![TxIn {
+                previous_output: OutPoint::new(funding.txid(), vout),
+                is_pegin: false,
+                script_sig: Script::new(),
+                sequence: Sequence::from_consensus(0xffff_fffd),
+                asset_issuance: Default::default(),
+                witness: TxInWitness::default(),
+            }],
+            output: outputs,
+        };
+        sign_key_coin_input(&mut tx, 0, 5 * COIN, &stranger_sk).unwrap();
+        tx
+    };
+    let in_range = staking::pool_costs(&ambra.fee).least_join_coin() + 10_000;
+    let gift = stranger_pays(vec![
+        explicit(asset, in_range, key_spk.clone()),
+        explicit(asset, COIN, ambra.address_spk(2)),
+        explicit(asset, 4 * COIN - in_range - 10_000, stranger_spk.clone()),
+        TxOut::new_fee(10_000, asset),
+    ]);
+    let gift_id = node.send(&hex_of(&gift));
+    println!("a stranger's payment {gift_id}, unconfirmed and replaceable: {in_range} to the staking address, 1 tSEQ to the wallet");
+
+    // The wallet as the app reads it: scanned now. The stranger's coins are in its balance.
+    ambra.wollet = esplora.scanned(ambra.chain.network);
+    assert!(ambra.wollet.spendable_utxos().unwrap().iter().any(|u| u.outpoint.txid == gift_id), "counted");
+    let shape = staking::plan_join(&key_coins_of(&ambra.wollet, asset), &ambra.fee);
+    assert!(shape.coin.is_none(), "the record is not made from the stranger's coin: a payment");
+    let allowed = staking::payment_utxos(&ambra.wollet, asset).unwrap().candidates;
+    assert!(!allowed.iter().any(|(o, _)| o.txid == gift_id), "the payment may spend none of the stranger's coins");
+    // Left to itself, the kit's builder would take them.
+    let free = ambra.pset_tx(staking::add_delegation_authorization(TxBuilder::new(ambra.chain.network), &staker, shape.payment));
+    assert!(free.input.iter().any(|i| i.previous_output.txid == gift_id), "the case is real: an unrestricted payment takes them");
+    let pay = ambra.pay_as_the_app(shape.payment);
+    assert!(!pay.input.iter().any(|i| i.previous_output.txid == gift_id));
+    let (record, _) =
+        staking::join_with_signed(&ambra.chain, &ambra.esplora, &pay, &ambra.staker_secret, &pool_p, &ambra.fee, &shape).unwrap();
+    // Whatever becomes of the other wallet's payment, the join's record is mined.
+    let replaced = stranger_pays(vec![explicit(asset, 5 * COIN - 50_000, stranger_spk.clone()), TxOut::new_fee(50_000, asset)]);
+    let replaced_id = node.send(&hex_of(&replaced));
+    let mempool = node.rpc("getrawmempool", json!([]));
+    assert!(mempool.as_array().unwrap().iter().any(|t| t.as_str() == Some(record.as_str())), "the record stays: {mempool}");
+    let block = node.produce(&producer);
+    assert!(block.iter().any(|t| t.to_string() == record) && block.contains(&replaced_id));
+    assert_eq!(node.delegation_of(&staker), Some(pool_p.to_hex()));
+    println!("the stranger replaced its payment by {replaced_id}; the join's record {record} stayed and was mined in block {}", node.tip());
+}
+
+/// A wallet holding another asset joins: its payment spends only confirmed, explicit tSEQ coins,
+/// the fewest that cover it, so the other asset's coins are untouched and no output of the payment
+/// or the record is blinded; the kit's builder, handed every coin, would have swept them in.
+#[test]
+fn a_join_leaves_other_assets_alone() {
+    let (producer_sk, producer_pub) = random_key();
+    let producer = wif(&producer_sk);
+    let mut node = Node::start("ambra_other_asset", chain_args(&producer_pub, &[]));
+    let mut ambra = Ambra::new(&node, 1, String::new());
+    fund(&mut node, &mut ambra, &producer);
+    bond(&node, &mut ambra, &producer);
+    let esplora = KitEsplora::start(&node);
+    let asset = ambra.asset();
+    let staker = ambra.staker.clone();
+    let (_, pool_p) = random_key();
+    // An asset of the wallet's own, issued to its transparent addresses in a coin larger than any
+    // tSEQ coin (so a largest-first pick over every asset would reach it first), and tSEQ coins.
+    let to = |w: &Wollet, i: u32| w.address(Some(i)).unwrap().address().to_unconfidential();
+    let (a3, a4) = (to(&ambra.wollet, 3), to(&ambra.wollet, 4));
+    let issue = ambra.pset_tx(TxBuilder::new(ambra.chain.network).issue_asset(100_000_000_000, Some(a3), 1, Some(a4), None).unwrap());
+    let issue_id = node.send(&hex_of(&issue));
+    assert!(node.produce(&producer).contains(&issue_id));
+    ambra.wollet = esplora.scanned(ambra.chain.network);
+    let mine = descriptor_coins(&ambra.wollet);
+    let split = ambra.pset_tx(
+        TxBuilder::new(ambra.chain.network)
+            .add_explicit_recipient(&to(&ambra.wollet, 5), COIN, asset)
+            .unwrap()
+            .add_explicit_recipient(&to(&ambra.wollet, 6), COIN, asset)
+            .unwrap()
+            .set_wallet_utxos(mine),
+    );
+    let split_id = node.send(&hex_of(&split));
+    assert!(node.produce(&producer).contains(&split_id));
+    ambra.wollet = esplora.scanned(ambra.chain.network);
+    let others: Vec<OutPoint> =
+        ambra.wollet.spendable_utxos().unwrap().iter().filter(|u| u.unblinded.asset != asset).map(|u| u.outpoint).collect();
+    assert!(!others.is_empty(), "the wallet holds another asset");
+    let shape = staking::plan_join(&key_coins_of(&ambra.wollet, asset), &ambra.fee);
+    // Handed every coin, the kit would sweep the other asset in.
+    let all: Vec<OutPoint> = ambra.wollet.spendable_utxos().unwrap().iter().map(|u| u.outpoint).collect();
+    let swept = ambra.pset_tx(
+        staking::add_delegation_authorization(TxBuilder::new(ambra.chain.network), &staker, shape.payment).set_wallet_utxos(all),
+    );
+    assert!(swept.input.iter().any(|i| others.contains(&i.previous_output)), "the case is real");
+    let pay = ambra.pay_as_the_app(shape.payment);
+    assert!(!pay.input.iter().any(|i| others.contains(&i.previous_output)), "the other asset's coins are untouched");
+    assert!(pay.output.iter().all(|o| o.value.is_explicit() && o.asset.is_explicit()), "no output of the payment is blinded");
+    println!(
+        "join payment {}: {} input(s) of {} tSEQ coins, {} outputs, none blinded; the other asset's {} coin(s) untouched",
+        pay.txid(),
+        pay.input.len(),
+        staking::payment_utxos(&ambra.wollet, asset).unwrap().candidates.len(),
+        pay.output.len(),
+        others.len()
+    );
+    let (record, _) =
+        staking::join_with_signed(&ambra.chain, &ambra.esplora, &pay, &ambra.staker_secret, &pool_p, &ambra.fee, &shape).unwrap();
+    assert!(node.produce(&producer).iter().any(|t| t.to_string() == record));
+    let record_tx = decode(node.rpc("getrawtransaction", json!([record])).as_str().unwrap());
+    assert!(record_tx.output.iter().all(|o| o.value.is_explicit() && o.asset.is_explicit()), "no output of the record is blinded");
+    assert_eq!(node.delegation_of(&staker), Some(pool_p.to_hex()));
+    let after = esplora.scanned(ambra.chain.network);
+    for o in &others {
+        assert!(after.spendable_utxos().unwrap().iter().any(|u| u.outpoint == *o), "{o} still the wallet's, unspent");
+    }
+}
+
+/// A wallet whose tSEQ sits in a confirmed confidential coin (as an issuance or a send to its own
+/// confidential address leaves it) cannot pay a join, which pays from transparent coins only, and
+/// is told so in words that give the way: send it to the usual address first. That send is made as
+/// the words say, its outputs are recorded, and once it is in a block the join is made and mined.
+#[test]
+fn a_join_from_confidential_tseq_says_the_way() {
+    let (producer_sk, producer_pub) = random_key();
+    let producer = wif(&producer_sk);
+    let mut node = Node::start("ambra_confidential_tseq", chain_args(&producer_pub, &[]));
+    let mut ambra = Ambra::new(&node, 1, String::new());
+    fund(&mut node, &mut ambra, &producer);
+    bond(&node, &mut ambra, &producer);
+    let esplora = KitEsplora::start(&node);
+    let asset = ambra.asset();
+    let staker = ambra.staker.clone();
+    let (_, pool_p) = random_key();
+    // All of the wallet's tSEQ to its own confidential address.
+    ambra.wollet = esplora.scanned(ambra.chain.network);
+    let blinded_addr = ambra.wollet.address(Some(8)).unwrap().address().clone();
+    assert!(blinded_addr.blinding_pubkey.is_some());
+    let hide = ambra.pset_tx(TxBuilder::new(ambra.chain.network).drain_lbtc_wallet().drain_lbtc_to(blinded_addr));
+    let hide_id = node.send(&hex_of(&hide));
+    assert!(node.produce(&producer).contains(&hide_id));
+    ambra.wollet = esplora.scanned(ambra.chain.network);
+    let shape = staking::plan_join(&key_coins_of(&ambra.wollet, asset), &ambra.fee);
+    let funds = staking::payment_utxos(&ambra.wollet, asset).unwrap();
+    println!(
+        "after a send to its confidential address: {} transparent tSEQ coin(s), {} atoms confidential",
+        funds.candidates.len(),
+        funds.confidential
+    );
+    assert_eq!(funds.short_because(shape.payment), Some(staking::COINS_CONFIDENTIAL));
+    let e = ambra.try_pay_as_the_app(shape.payment).unwrap_err();
+    assert_eq!(e, format!("{REFUSAL_MARK}{}", staking::COINS_CONFIDENTIAL), "said in words, nothing built");
+    // The way the words give: send it to the usual address, and join once that is in a block.
+    let usual = ambra.wollet.address(Some(9)).unwrap().address().to_unconfidential();
+    let back = ambra.pset_tx(TxBuilder::new(ambra.chain.network).drain_lbtc_wallet().drain_lbtc_to(usual));
+    let back_id = node.send(&hex_of(&back));
+    let blinded = back.output.iter().filter(|o| !o.value.is_explicit()).count();
+    println!(
+        "the send to the usual address {back_id}: {} outputs, {blinded} blinded, transparent {:?}",
+        back.output.len(),
+        back.output.iter().filter_map(|o| o.value.explicit()).collect::<Vec<_>>()
+    );
+    ambra.wollet = esplora.scanned(ambra.chain.network);
+    assert_eq!(
+        ambra.try_pay_as_the_app(shape.payment).unwrap_err(),
+        format!("{REFUSAL_MARK}{}", staking::COINS_ARRIVING),
+        "before its block: still arriving"
+    );
+    assert!(node.produce(&producer).contains(&back_id));
+    ambra.wollet = esplora.scanned(ambra.chain.network);
+    let pay = ambra.pay_as_the_app(shape.payment);
+    let (record, _) =
+        staking::join_with_signed(&ambra.chain, &ambra.esplora, &pay, &ambra.staker_secret, &pool_p, &ambra.fee, &shape).unwrap();
+    assert!(node.produce(&producer).iter().any(|t| t.to_string() == record));
+    assert_eq!(node.delegation_of(&staker), Some(pool_p.to_hex()));
+    let left: Vec<String> = esplora
+        .scanned(ambra.chain.network)
+        .spendable_utxos()
+        .unwrap()
+        .iter()
+        .filter(|u| u.unblinded.asset == asset)
+        .map(|u| {
+            let hidden = u.unblinded.value_bf != lwk_wollet::elements::confidential::ValueBlindingFactor::zero();
+            format!("{}{}", u.unblinded.value, if hidden { " (confidential)" } else { "" })
+        })
+        .collect();
+    println!("joined from the moved tSEQ by {record}; the wallet's tSEQ coins now: {left:?}");
+}
+
+/// A join right after one of the wallet's own sends, the wallet scanned as the app scans it (one
+/// wallet kept across scans, its updates saved): the send spends every tSEQ coin, so the join can
+/// only pay from the send's change, which must read as confirmed once its block is in.
+#[test]
+fn a_join_right_after_the_wallets_own_send() {
+    let (producer_sk, producer_pub) = random_key();
+    let producer = wif(&producer_sk);
+    let mut node = Node::start("ambra_join_after_send", chain_args(&producer_pub, &[]));
+    let mut ambra = Ambra::new(&node, 1, String::new());
+    fund(&mut node, &mut ambra, &producer);
+    bond(&node, &mut ambra, &producer);
+    let esplora = KitEsplora::start(&node);
+    let network = ambra.chain.network;
+    let asset = ambra.asset();
+    let staker = ambra.staker.clone();
+    let (_, pool_p) = random_key();
+    let store = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ambra_join_after_send_store");
+    let _ = std::fs::remove_dir_all(&store);
+    std::fs::create_dir_all(&store).unwrap();
+    let desc = ambra_core::descriptor_from_mnemonic(MNEMONIC).unwrap();
+    let mut wallet = ambra_core::build_wollet_on(network, &desc, &staker.to_hex(), Some(store.to_str().unwrap())).unwrap();
+    let scan = |w: &mut Wollet| {
+        let mut client = EsploraClient::new(&esplora.url, network).unwrap();
+        if let Some(u) = client.full_scan(w).unwrap() {
+            w.apply_update(u).unwrap();
+        }
+    };
+    scan(&mut wallet);
+    // The wallet's own send, broadcast as the app broadcasts it (not applied by hand): every tSEQ
+    // coin goes in, 1 tSEQ out, the change back.
+    let (_, stranger) = random_key();
+    let to = lwk_wollet::elements::Address::from_script(
+        &lwk_wollet::sequentia_delegation::p2wpkh_script_pubkey(&stranger),
+        None,
+        network.address_params(),
     )
-    .unwrap()
-    .expect("this wallet's join coin is finished");
-    let raw = node.rpc("getrawtransaction", json!([resumed])).as_str().unwrap().to_string();
-    let tx = decode(&raw);
-    assert_eq!(tx.output.len(), 3, "the web wallet's coin goes wholly into the record: no change");
-    assert_eq!(tx.output[0].value.explicit().unwrap() + fee_paid(&tx), web);
-    assert!(node.produce(&producer).iter().any(|t| t.to_string() == resumed));
-    assert_eq!(node.delegation_of(&staker), Some(pool_q.to_hex()));
-    let still = staking::key_coins(&ambra.chain, &ambra.esplora, &staker).unwrap();
-    for c in at_key.iter().filter(|c| !coinbase.iter().any(|b| b == c)) {
-        assert!(still.contains(c), "another wallet's coin {}:{} is left alone", c.txid, c.vout);
+    .unwrap();
+    ambra.wollet = wallet;
+    let send = ambra.pset_tx(TxBuilder::new(network).add_explicit_recipient(&to, COIN, asset).unwrap());
+    let send_id = EsploraClient::new(&esplora.url, network).unwrap().broadcast(&send).unwrap();
+    let mut wallet = std::mem::replace(&mut ambra.wollet, ambra_wollet(network));
+    scan(&mut wallet); // the app's next reading: the send in the mempool
+    assert!(node.produce(&producer).contains(&send_id));
+    scan(&mut wallet); // and the one after its block
+    let height = wallet.transactions().unwrap().iter().find(|t| t.txid == send_id).and_then(|t| t.height);
+    let funds = staking::payment_utxos(&wallet, asset).unwrap();
+    println!(
+        "after the wallet's own send {send_id} was mined: its height reads {height:?}; {} transparent confirmed tSEQ coin(s)",
+        funds.candidates.len()
+    );
+    ambra.wollet = wallet;
+    let shape = staking::plan_join(&key_coins_of(&ambra.wollet, asset), &ambra.fee);
+    let pay = ambra.try_pay_as_the_app(shape.payment);
+    println!("a join right after it: {}", match &pay { Ok(p) => format!("pays by {}", p.txid()), Err(e) => e.clone() });
+    let pay = pay.expect("the send's change, mined, pays the join");
+    let (record, _) =
+        staking::join_with_signed(&ambra.chain, &ambra.esplora, &pay, &ambra.staker_secret, &pool_p, &ambra.fee, &shape).unwrap();
+    assert!(node.produce(&producer).iter().any(|t| t.to_string() == record));
+    assert_eq!(node.delegation_of(&staker), Some(pool_p.to_hex()));
+}
+
+/// Every transaction the node has mined, decoded.
+fn chain_txs_of(node: &Node) -> Vec<Transaction> {
+    chain_txs(node.port)
+        .into_iter()
+        .filter_map(|(tx, _)| tx["hex"].as_str().map(decode))
+        .collect()
+}
+
+/// A wallet store saved by the current release (built without the staking key, every
+/// scan's update saved by `with_legacy_fs_store`) is opened by the new wallet (with the key) as it
+/// was saved, and a scan after it brings nothing new. Three saved updates: a payment in, the
+/// wallet's payment to its staking key, a payment in. On a kit before the fix (bf03c755) the
+/// store's third update is refused and Ambra falls back to an empty wallet that scans from nothing
+/// at every opening.
+#[test]
+fn a_store_saved_by_the_release_opens_in_the_new_wallet() {
+    let (producer_sk, producer_pub) = random_key();
+    let producer = wif(&producer_sk);
+    let mut node = Node::start("ambra_store_replay", chain_args(&producer_pub, &[]));
+    let mut ambra = Ambra::new(&node, 1, String::new());
+    fund(&mut node, &mut ambra, &producer);
+    let esplora = KitEsplora::start(&node);
+    let network = ambra.chain.network;
+    let desc = ambra_core::descriptor_from_mnemonic(MNEMONIC).unwrap();
+    let store = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ambra_store_replay_store");
+    let _ = std::fs::remove_dir_all(&store);
+    std::fs::create_dir_all(&store).unwrap();
+    let store_str = store.to_str().unwrap().to_string();
+    // The current release's wallet: no staking key, every update saved.
+    let release = || {
+        lwk_wollet::WolletBuilder::new(network, lwk_wollet::WolletDescriptor::from_str(&desc).unwrap())
+            .with_legacy_fs_store(&store_str)
+            .unwrap()
+            .build()
+            .unwrap()
+    };
+    let scan = |w: &mut Wollet| {
+        let mut client = EsploraClient::new(&esplora.url, network).unwrap();
+        if let Some(update) = client.full_scan(w).unwrap() {
+            w.apply_update(update).unwrap();
+        }
+    };
+    let mut old = release();
+    scan(&mut old); // U1: the payment in
+    let pay = ambra.pay_for_join(&node);
+    let pay_id = node.send(&hex_of(&pay));
+    assert!(node.produce(&producer).contains(&pay_id));
+    ambra.applied(&pay);
+    let mut old = { drop(old); release() };
+    scan(&mut old); // U2: the wallet pays its staking key
+    let addr = ambra.wollet.address(Some(3)).unwrap().address().to_unconfidential();
+    // From the descriptor's coins, so the join's coin stays at the staking address to be counted.
+    let mine = descriptor_coins(&ambra.wollet);
+    let inbound = ambra.pset_tx(
+        TxBuilder::new(network).add_explicit_recipient(&addr, COIN, ambra.asset()).unwrap().set_wallet_utxos(mine),
+    );
+    let inbound_id = node.send(&hex_of(&inbound));
+    assert!(node.produce(&producer).contains(&inbound_id));
+    let mut old = { drop(old); release() };
+    scan(&mut old); // U3: a payment in
+    let saved = old.transactions().unwrap().len();
+    assert!(saved >= 3, "the release's wallet holds its history ({saved})");
+    drop(old);
+
+    // The new wallet, as the app opens it.
+    let staker = staking::public_bytes(&staking::staker_secret(MNEMONIC).unwrap());
+    let mut new = ambra_core::build_wollet_on(network, &desc, &staker.to_hex(), Some(&store_str)).unwrap();
+    let opened = new.transactions().unwrap().len();
+    println!("store of {saved} transactions opened by the new wallet with {opened}");
+    assert_eq!(opened, saved, "the saved store opens as it was saved");
+    let before = new.status();
+    let mut client = EsploraClient::new(&esplora.url, network).unwrap();
+    let update = client.full_scan(&new).unwrap();
+    if let Some(u) = update {
+        new.apply_update(u).unwrap();
     }
-    for c in &coinbase {
-        assert!(still.contains(c), "a block's reward {}:{} is left alone", c.txid, c.vout);
-    }
-    println!("web wallet's join coin of {web} finished by {resumed}; the other wallet's coins and the rewards left alone");
+    assert!(
+        new.spendable_utxos().unwrap().iter().any(|u| u.outpoint.txid == pay.txid() && new.is_staking_key_script(&u.script_pubkey)),
+        "the join's coin at the staking address is counted"
+    );
+    assert_eq!(new.transactions().unwrap().len(), saved, "a scan after it finds nothing it did not hold");
+    let _ = before;
+    let _ = std::fs::remove_dir_all(&store);
 }
 
 /// What the web wallet pays its staking key for a join at a node holding the
@@ -2183,20 +2936,19 @@ fn web_wallet_join_coin(ambra: &Ambra, pool: &[u8]) -> u64 {
 }
 
 /// A membership the wallet's rate can no longer pay to leave is left at the
-/// network's minimum (KR218 F1): the token's rate falls until a leave at the
+/// network's minimum: the token's rate falls until a leave at the
 /// wallet's rate costs more than the membership holds, and the leave pays all
 /// it holds above the dust floor, which the node takes under its default relay
 /// policy and mines; one atom less is refused by the node (`min relay fee not
 /// met`). At a rate where even the minimum cannot be paid, the wallet refuses in
 /// plain words and sends nothing.
 ///
-/// Then the coins earlier joins left at the staking key: one too small to make
-/// a membership at today's fees is left alone (counted, never used) while a
-/// join pays afresh; and a large one is put wholly into the next membership,
-/// with no change (RV155 R2). A membership lookup that fails (503) is an error,
-/// never "in no pool" (RV155 R1).
+/// Then coins at the staking address: one too small to make a membership at
+/// today's fees stays in the balance while a join pays; one over twice a join's
+/// amount is not used; one under it goes wholly into the next membership. A
+/// membership lookup that fails (503) is an error, never "in no pool".
 #[test]
-fn waiting_coins_and_a_leave_at_the_network_minimum() {
+fn coins_at_the_key_and_a_leave_at_the_network_minimum() {
     let (producer_sk, producer_pub) = random_key();
     let producer = wif(&producer_sk);
     let mut node = Node::start("ambra_leave_floor", chain_args(&producer_pub, &[]));
@@ -2305,53 +3057,83 @@ fn waiting_coins_and_a_leave_at_the_network_minimum() {
     ambra.set_sequence_rate(&node, SEQUENCE_RATE);
     spend(&node, &ambra, &producer, None, "leave at par");
 
-    // --- Waiting coins --------------------------------------------------------
+    // --- Coins at the staking address -----------------------------------------
+    // One too small to make a membership at today's fees is not used: the join pays afresh, and
+    // the small coin stays in the balance.
     let costs = staking::pool_costs(&ambra.fee);
     let small = costs.least_join_coin() - 1;
     let pay_small = ambra.pset_tx(TxBuilder::new(ambra.chain.network).add_record_authorization(&staker, small));
     staking::broadcast(&ambra.esplora, &hex_of(&pay_small)).unwrap();
     assert!(node.produce(&producer).contains(&pay_small.txid()));
     ambra.applied(&pay_small);
-    let coins = staking::join_coins(&ambra.chain, &ambra.esplora, &staker, &ambra.sent()).unwrap();
-    assert_eq!(coins.iter().map(|c| c.value).collect::<Vec<_>>(), vec![small], "counted as this wallet's");
-    assert_eq!(staking::join_coin_to_use(&coins, &costs), None, "too small at today's fees: not used");
-    assert_eq!(
-        staking::join_with_key_coin(&ambra.chain, &ambra.esplora, &ambra.staker_secret, &pool_r, &ambra.fee, &ambra.sent())
-            .unwrap(),
-        None,
-        "the join pays afresh"
-    );
-    join(&node, &mut ambra, &producer, &pool_r);
-    let still = staking::key_coins(&ambra.chain, &ambra.esplora, &staker).unwrap();
-    assert!(still.iter().any(|c| c.txid == pay_small.txid() && c.value == small), "the small coin is left alone");
-    println!("a waiting coin of {small} (one under the {} a join needs) left alone; the join paid afresh", costs.least_join_coin());
+    let coins = ambra.key_coins();
+    assert_eq!(coins.iter().map(|c| c.value).collect::<Vec<_>>(), vec![small], "the wallet's own coin");
+    assert!(staking::plan_join(&coins, &ambra.fee).coin.is_none(), "too small at today's fees: the join pays");
+    let (pay_r, _) = join(&node, &mut ambra, &producer, &pool_r);
+    // Its value stays the wallet's: still at the staking address, or spent by the wallet's own
+    // payment like any other coin; never put into the record as a membership.
+    let at_key = ambra.key_coins().iter().any(|c| c.txid == pay_small.txid() && c.value == small);
+    let in_payment = pay_r.input.iter().any(|i| i.previous_output.txid == pay_small.txid());
+    assert!(at_key || in_payment, "the small coin is the wallet's");
+    println!("the small coin {}", if at_key { "stays at the staking address" } else { "was spent by the join's payment, as any coin may be" });
+    println!("a coin of {small} at the staking address (one under the {} a join needs) not used; the join paid", costs.least_join_coin());
     spend(&node, &ambra, &producer, None, "leave");
 
-    // A large coin: wholly into the record, no change.
+    // A payout too large to lock into a record (more than twice a join's amount) is not used: the
+    // join pays an exact coin. One under that cap is used wholly, in one transaction, no change.
+    let most = costs.most_join_coin();
+    let payout = most + 1;
+    let pay_payout = ambra.pset_tx(TxBuilder::new(ambra.chain.network).add_record_authorization(&staker, payout));
+    staking::broadcast(&ambra.esplora, &hex_of(&pay_payout)).unwrap();
+    assert!(node.produce(&producer).contains(&pay_payout.txid()));
+    ambra.applied(&pay_payout);
+    let shape = staking::plan_join(&ambra.key_coins(), &ambra.fee);
+    assert_eq!((shape.coin.as_ref(), shape.payment), (None, costs.join_payment(&ambra.fee)), "above the cap: a payment");
+    println!("a coin of {payout} at the staking address (one over the cap {most}) is not locked into a record");
     let large = costs.join_payment(&ambra.fee) + 49_260;
-    let pay_large = ambra.pset_tx(TxBuilder::new(ambra.chain.network).add_record_authorization(&staker, large));
+    assert!(large <= most);
+    // While its payment is unconfirmed the coin is not used: a join uses confirmed coins only.
+    let pay_large = ambra.pset_tx(
+        TxBuilder::new(ambra.chain.network)
+            .add_record_authorization(&staker, large)
+            .set_wallet_utxos(descriptor_coins(&ambra.wollet)),
+    );
     staking::broadcast(&ambra.esplora, &hex_of(&pay_large)).unwrap();
+    ambra.applied(&pay_large);
+    assert!(
+        staking::plan_join(&ambra.key_coins(), &ambra.fee).coin.is_none(),
+        "an unconfirmed coin at the staking address is never used"
+    );
     assert!(node.produce(&producer).contains(&pay_large.txid()));
     ambra.applied(&pay_large);
-    let coins = staking::join_coins(&ambra.chain, &ambra.esplora, &staker, &ambra.sent()).unwrap();
-    assert_eq!(coins.len(), 2, "the small coin and the large one");
-    assert_eq!(staking::join_coin_to_use(&coins, &costs).map(|c| c.value), Some(large));
+    let coins = ambra.key_coins();
+    assert!(coins.iter().any(|c| c.value == payout) && coins.iter().any(|c| c.value == large));
+    let shape = staking::plan_join(&coins, &ambra.fee);
+    assert_eq!(shape.coin.as_ref().map(|c| c.value), Some(large));
+    assert_eq!(shape.record + shape.fee, large, "the whole coin");
     let tip = node.tip();
-    let resumed = staking::join_with_key_coin(&ambra.chain, &ambra.esplora, &ambra.staker_secret, &pool_p, &ambra.fee, &ambra.sent())
-        .unwrap()
-        .expect("the large coin finishes the join");
-    let raw = node.rpc("getrawtransaction", json!([resumed])).as_str().unwrap().to_string();
+    let (from_coin, _) = staking::join_from_coin(
+        &ambra.chain,
+        &ambra.esplora,
+        &ambra.staker_secret,
+        &pool_p,
+        &ambra.fee,
+        &shape,
+    )
+    .unwrap();
+    let raw = node.rpc("getrawtransaction", json!([from_coin])).as_str().unwrap().to_string();
     let tx = decode(&raw);
     assert_eq!(tx.output.len(), 3, "record, statement, fee: no change");
     let value = assert_signed_record(&tx, &ambra, tip + RECORD_STATEMENT_EXPIRY_BLOCKS);
-    assert_eq!(value + fee_paid(&tx), large, "the whole coin, less its fee");
+    assert_eq!((value, fee_paid(&tx)), (shape.record, shape.fee), "exactly as reviewed");
     assert!(fee_paid(&tx) >= ambra.fee.atoms(node.vsize(&raw)));
-    assert!(node.produce(&producer).iter().any(|t| t.to_string() == resumed));
+    assert!(node.produce(&producer).iter().any(|t| t.to_string() == from_coin));
     assert_eq!(node.delegation_of(&staker), Some(pool_p.to_hex()));
-    let still = staking::key_coins(&ambra.chain, &ambra.esplora, &staker).unwrap();
-    assert!(still.iter().any(|c| c.txid == pay_small.txid()), "the small coin is still left alone");
+    ambra.applied(&tx);
+    let left: Vec<u64> = ambra.key_coins().iter().map(|c| c.value).collect();
+    assert!(left.contains(&payout), "the payout stays in the balance");
     println!(
-        "a waiting coin of {large} made a record of {value} ({} vB, fee {}) with no change, mined",
+        "a coin of {large} made a record of {value} ({} vB, fee {}), no change, mined",
         node.vsize(&raw),
         fee_paid(&tx)
     );

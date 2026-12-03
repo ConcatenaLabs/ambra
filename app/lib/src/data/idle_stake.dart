@@ -16,6 +16,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../rust/api.dart' as core;
 import 'config.dart';
+import 'pool_state.dart';
 import 'stake_words.dart';
 import 'stakes.dart';
 
@@ -116,15 +117,15 @@ class MapIdleAnswers implements IdleAnswers {
 String stakeId(core.StakeEntry s) => '${s.txid}:${s.vout}';
 
 /// The stakes to ask about: bonded (under its lock, or past it and not yet taken back), not
-/// answered before, and only while the wallet is in no pool and no join of it is waiting to finish.
-/// [delegated] must come from a read that succeeded: an unknown delegation is never "none".
+/// answered before, and only while the wallet is in no pool and no record of it is waiting
+/// ([delegated]: in a pool, leaving one, or a join or move waiting). [delegated] must come from a
+/// read that succeeded: "could not read" is never "in no pool".
 List<core.StakeEntry> idleStakes(
   List<core.StakeEntry> stakes, {
   required bool delegated,
-  required BigInt waitingJoin,
   required Iterable<String> answered,
 }) {
-  if (delegated || waitingJoin > BigInt.zero) return const [];
+  if (delegated) return const [];
   final done = answered.toSet();
   return [
     for (final s in stakes)
@@ -216,28 +217,65 @@ const kFullCommissionBp = 10000;
 /// How many pools the question offers.
 const kIdlePoolsOffered = 3;
 
-/// The pools to offer, by one rule every Sequentia wallet uses (the web wallet's `poolsToOffer`):
-/// declared, eligible, a payout policy in force that pays its members on the chain (split or
-/// lottery; never direct) at a commission below 100% and with no change announced, producing
-/// (rated above 0 by the board), and
-/// holding less than a third of all stake ([networkWeight], or the pools' own sum when the board
-/// gives none); those producing their share (the board's reliability of 0.9 or more) first, then
-/// the others; the smallest first within each. At most [kIdlePoolsOffered].
-List<PoolChoice> offeredPools(Iterable<PoolChoice> pools, {BigInt? networkWeight}) {
+/// Every pool with the share of all stake it would hold once this key's [stake] is with it
+/// ([shareWith]; [fromSigner]: the pool this key is in, for a move), in the one order the Stake
+/// screen's list and the question share (the web wallet's `rankPools`): those that stay under a
+/// third of all stake first; within each, those producing their share (0.9 or more) first; the
+/// smallest first within each. [networkWeight]: all stake now (else the pools' own sum);
+/// [minStake]: the network's minimum (else every weight counts).
+List<(PoolChoice, PoolShare)> rankPools(Iterable<PoolChoice> pools,
+    {BigInt? networkWeight, BigInt? minStake, BigInt? stake, String? fromSigner}) {
   final all = pools.toList();
   final total = (networkWeight != null && networkWeight > BigInt.zero)
       ? networkWeight
       : all.fold(BigInt.zero, (t, p) => t + p.weight);
-  final open = [
+  final from = fromSigner == null ? null : all.where((p) => p.signer == fromSigner).firstOrNull;
+  final m = stake ?? BigInt.zero;
+  final ranked = [
     for (final p in all)
+      (
+        p,
+        shareWith(
+          poolWeight: p.weight,
+          total0: total,
+          minStake: minStake ?? BigInt.one,
+          stake: m,
+          fromWeight: fromSigner == null ? null : (from?.weight ?? m),
+          inPoolAlready: fromSigner != null && p.signer == fromSigner,
+        )
+      ),
+  ];
+  int tier(PoolChoice p) => (p.reliability ?? 0) >= 0.9 ? 0 : 1;
+  ranked.sort((a, b) {
+    final o = (a.$2.overThird ? 1 : 0) - (b.$2.overThird ? 1 : 0);
+    if (o != 0) return o;
+    final t = tier(a.$1) - tier(b.$1);
+    if (t != 0) return t;
+    return a.$1.weight.compareTo(b.$1.weight);
+  });
+  return ranked;
+}
+
+/// The pools to offer, by one rule every Sequentia wallet uses (the web wallet's `poolsToOffer`):
+/// declared, eligible, a payout policy in force that pays its members on the chain (split or
+/// lottery; never direct) at a commission below 100% and with no change announced, producing
+/// (rated above 0 by the board), under a third of all stake once this key's [stake] joins it
+/// ([shareWith], the pool re-counted at the network's minimum), and
+/// holding less than a third of all stake ([networkWeight], or the pools' own sum when the board
+/// gives none); those producing their share (the board's reliability of 0.9 or more) first, then
+/// the others; the smallest first within each. At most [kIdlePoolsOffered].
+List<PoolChoice> offeredPools(Iterable<PoolChoice> pools,
+    {BigInt? networkWeight, BigInt? minStake, BigInt? stake}) {
+  final ranked = rankPools(pools, networkWeight: networkWeight, minStake: minStake, stake: stake);
+  final open = [
+    for (final (p, share) in ranked)
       if (p.declared &&
           p.eligible &&
           p.paysMembers &&
           !p.changePending &&
           (p.commissionBp ?? kFullCommissionBp) < kFullCommissionBp &&
           (p.reliability ?? 0) > 0 &&
-          total > BigInt.zero &&
-          p.weight * BigInt.from(3) < total)
+          !share.overThird)
         p,
   ];
   int bySize(PoolChoice a, PoolChoice b) => a.weight.compareTo(b.weight);
@@ -266,8 +304,8 @@ List<PoolChoice> poolChoicesFrom(dynamic board) {
   ];
 }
 
-/// What the question says when it offers no pool: that none can be suggested, when pools are making
-/// blocks but each is too large, unrated or without a payout policy in force (RV156 M1); that none
+/// What the question says when it offers no pool: that none can be suggested when pools are making
+/// blocks but none meets the rule, whichever part of it left each out; that none
 /// is making blocks only when none is.
 String noPoolOffered(Iterable<PoolChoice> pools) =>
     pools.any((p) => (p.reliability ?? 0) > 0) ? StakeWords.idleNoPoolOffered : StakeWords.idleNoPool;
@@ -277,19 +315,28 @@ class IdleReading {
   const IdleReading({
     required this.stakes,
     required this.delegated,
-    required this.waitingJoin,
     required this.pools,
     required this.networkWeight,
+    this.minStake,
     this.tip,
     this.blockSeconds = 60,
   });
   final List<core.StakeEntry> stakes;
+
+  /// In a pool, leaving one, or a join or move of this key waiting: no question about pools.
   final bool delegated;
-  final BigInt waitingJoin;
   final List<PoolChoice> pools;
   final BigInt networkWeight;
+
+  /// The network's minimum stake, as the board gives it (`min_stake`).
+  final BigInt? minStake;
   final int? tip;
   final int blockSeconds;
+
+  /// This key's stake that counts: every stake bonded, locked or not.
+  BigInt get stakeWeight => stakes
+      .where((s) => s.state == 'bonded' || s.state == 'unbondable')
+      .fold(BigInt.zero, (t, s) => t + s.value);
 }
 
 /// A lookup the question needed did not answer.
@@ -300,21 +347,22 @@ class IdleUnread implements Exception {
   String toString() => 'could not read $what';
 }
 
-/// Read what the question needs from its parts. Every part must answer: the board, the stakes,
-/// the waiting join, and the delegation, which is probed under this device's signers and every
-/// signer on the board (a membership moved by another device is found only by its signer). Any
-/// part that throws makes the whole reading fail.
+/// Read what the question needs from its parts. Every part must answer: the board, the stakes, and
+/// where this wallet stands with pools ([poolState]: true when in a pool, leaving, or a record
+/// waiting), probed under this device's signers and every signer on the board (a membership moved
+/// by another device is found only by its signer). Any part that throws makes the whole reading
+/// fail.
 Future<IdleReading> readIdle({
   required Future<dynamic> Function() board,
-  required Future<({List<core.StakeEntry> stakes, BigInt waitingJoin})> Function() holdings,
+  required Future<List<core.StakeEntry>> Function() holdings,
   required Future<List<String>> Function() hints,
-  required Future<core.DelegationRecord?> Function(List<String> probes) delegation,
+  required Future<bool> Function(List<String> probes) poolState,
   Future<int?> Function()? tip,
 }) async {
   final b = await board();
   final pools = poolChoicesFrom(b);
-  final h = await holdings();
-  final d = await delegation({...await hints(), for (final p in pools) p.signer}.toList());
+  final stakes = await holdings();
+  final busy = await poolState({...await hints(), for (final p in pools) p.signer}.toList());
   int? t;
   try {
     t = tip == null ? null : await tip();
@@ -322,11 +370,11 @@ Future<IdleReading> readIdle({
     t = null; // the tip only dates a height lock; without it the line says "Locked"
   }
   return IdleReading(
-    stakes: h.stakes,
-    delegated: d != null,
-    waitingJoin: h.waitingJoin,
+    stakes: stakes,
+    delegated: busy,
     pools: pools,
     networkWeight: b is Map ? BigInt.tryParse('${b['network_weight']}') ?? BigInt.zero : BigInt.zero,
+    minStake: b is Map ? BigInt.tryParse('${b['min_stake']}') : null,
     tip: t,
     blockSeconds: b is Map ? (b['block_seconds'] as num?)?.toInt() ?? 60 : 60,
   );
@@ -339,24 +387,28 @@ dynamic boardFrom(http.Response r) {
   return jsonDecode(r.body);
 }
 
-/// The stakes and the coin a join would finish from, from a reading of [h] that succeeded: a
-/// reading that failed (or never happened) is an error, never "no stakes".
-({List<core.StakeEntry> stakes, BigInt waitingJoin}) holdingsFrom(StakeHoldings h) {
+/// The stakes, from a reading of [h] that succeeded: a reading that failed (or never happened) is
+/// an error, never "no stakes".
+List<core.StakeEntry> holdingsFrom(StakeHoldings h) {
   if (h.error != null || h.readAt == null) throw IdleUnread('your stakes');
-  final w = h.waitingSplit;
-  // Unsized (the rate could not be read): any coin waiting is taken as the one a join uses, so the
-  // question waits rather than offering a join that might pay afresh beside it.
-  return (stakes: h.stakes, waitingJoin: w.sized ? (w.uses?.value ?? BigInt.zero) : h.waitingJoin);
+  return h.stakes;
 }
 
-/// [readIdle] from the node: the pool board, the stakes (read afresh), the delegation. The parts a
-/// test replaces: the HTTP [client], how the stakes are read again ([refreshHoldings]), and the
-/// delegation lookup.
+/// Whether this wallet is anywhere but in no pool, from a [PoolState]: "could not read" is an
+/// error, never "in no pool".
+bool busyFrom(PoolState s) {
+  if (s.phase == PoolPhase.unknown) throw IdleUnread('your pool membership');
+  return s.phase != PoolPhase.none;
+}
+
+/// [readIdle] from the node: the pool board, the stakes (read afresh), where this wallet stands
+/// with pools. The parts a test replaces: the HTTP [client], how the stakes are read again
+/// ([refreshHoldings]), and the pool state.
 Future<IdleReading> readIdleLive(
   String mnemonic, {
   http.Client? client,
   Future<void> Function()? refreshHoldings,
-  Future<core.DelegationRecord?> Function(List<String> probes)? delegation,
+  Future<PoolState> Function(List<String> probes)? poolState,
 }) {
   final h = StakeHoldings.instance;
   Future<http.Response> get(Uri u, [Map<String, String>? headers]) =>
@@ -371,8 +423,7 @@ Future<IdleReading> readIdleLive(
       final p = await SharedPreferences.getInstance();
       return p.getStringList(StakeHoldings.hintKey) ?? const <String>[];
     },
-    delegation: delegation ??
-        (probes) => core.findDelegation(mnemonic: mnemonic, esploraUrl: Backend.esplora, probeSigners: probes),
+    poolState: (probes) async => busyFrom(await (poolState ?? (probes) => readPoolStateLive(mnemonic, probes))(probes)),
     tip: () async {
       final r = await get(Uri.parse('${Backend.esplora}/blocks/tip/height'), Backend.authHeaders)
           .timeout(const Duration(seconds: 15));
@@ -381,9 +432,18 @@ Future<IdleReading> readIdleLive(
   );
 }
 
+/// [readPoolState] from the node and this device's note.
+Future<PoolState> readPoolStateLive(String mnemonic, List<String> probes) async => readPoolState(
+      key: await core.stakerPublicKey(mnemonic: mnemonic),
+      read: () => core.stakingState(mnemonic: mnemonic, esploraUrl: Backend.esplora, probeSigners: probes),
+      status: (txid) => core.txStatus(esploraUrl: Backend.esplora, txid: txid),
+      spender: (txid, vout) => core.coinSpender(esploraUrl: Backend.esplora, txid: txid, vout: vout),
+      notes: await PrefsNoteStore.open(),
+    );
+
 /// What a run of the question came to. With a choice made at start-up: [inPool] (a join, but the
 /// wallet is in a pool by now), [stale] (a take-back, but that stake can no longer be taken back),
-/// [unread] and [notAsked] are each said on the Stake screen, never dropped silently (RV155 R4).
+/// [unread] and [notAsked] are each said on the Stake screen, never dropped silently.
 enum IdleOutcome {
   notAsked,
   unread,
@@ -447,7 +507,7 @@ class IdleFlow {
       return IdleOutcome.unread;
     }
     final idle = idleStakes(r.stakes,
-        delegated: r.delegated, waitingJoin: r.waitingJoin, answered: already != null ? const [] : store.read());
+        delegated: r.delegated, answered: already != null ? const [] : store.read());
     if (idle.isEmpty) {
       if (already != null) {
         return already.answer == IdleAnswer.join && r.delegated ? IdleOutcome.inPool : IdleOutcome.stale;
@@ -455,7 +515,9 @@ class IdleFlow {
       return await _remind(r) ?? IdleOutcome.nothingIdle;
     }
     if (!canAsk()) return IdleOutcome.notAsked;
-    final c = already ?? await ask(idle, offeredPools(r.pools, networkWeight: r.networkWeight), r);
+    final c = already ??
+        await ask(idle,
+            offeredPools(r.pools, networkWeight: r.networkWeight, minStake: r.minStake, stake: r.stakeWeight), r);
     if (c == null) return IdleOutcome.dismissed;
     switch (c.answer) {
       case IdleAnswer.join:

@@ -3,16 +3,17 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../rust/api.dart' as core;
 import 'config.dart';
-import 'fee_asset_rule.dart';
 import 'pretty_error.dart';
 
 /// The Sequence token this wallet holds at its staking key (m/2/0): each bonded stake
 /// under either lock a Sequentia wallet bonds with (the height lock of the web wallet
 /// and the extension, the time lock of this app), each unbonding output not yet
-/// returned to the wallet, the delegation record, and the coin a join paid the key
-/// that no record has spent yet (a join that did not finish, [waitingJoin]). All of it
-/// is the holder's, so it counts in the token's figure and in the headline, in both
-/// modes. A stake returned to the wallet is on-chain again and counted there, once.
+/// returned to the wallet, and the delegation record. All of it is the holder's, so it
+/// counts in the token's figure and in the headline, in both modes. A plain coin at the
+/// staking key's address (a payout, a join that did not finish, anyone's payment) is not
+/// counted here: the wallet itself is built with the staking key, so its balance counts
+/// such a coin, once. A stake returned to the wallet is on-chain again and counted there,
+/// once.
 ///
 /// Read from the chain (`core.listStakes`, `core.findDelegation`), never stored as the
 /// truth: a reorg can move any of it back. [refresh] reads at most every
@@ -30,34 +31,36 @@ class StakeHoldings extends ChangeNotifier {
 
   List<core.StakeEntry> _stakes = const [];
   core.DelegationRecord? _delegation;
-  List<core.WaitingJoinCoin> _waitingCoins = const [];
-  BigInt? _leastJoinCoin;
+
+  /// When the membership counted in the figure was read. While readings fail it is kept, but only
+  /// for [keepReading]: it may have been left or dropped elsewhere meanwhile.
+  DateTime? _delegationAt;
+  static const keepReading = Duration(minutes: 10);
+
+  /// The clock, which a test sets.
+  @visibleForTesting
+  static DateTime Function() clock = DateTime.now;
+
   DateTime? _readAt;
   String? _error;
   Future<void>? _inFlight;
 
   List<core.StakeEntry> get stakes => _stakes;
   core.DelegationRecord? get delegation => _delegation;
+  DateTime? get delegationAt => _delegationAt;
 
-  /// The tSEQ joins paid the staking key that no record has spent: a join whose record
-  /// never went out, or was not mined before the staking key's statement in it expired.
-  /// All of it is counted; which coin, if any, the next join finishes from is [waitingSplit].
-  BigInt get waitingJoin => _waitingCoins.fold(BigInt.zero, (t, c) => t + c.value);
+  /// The membership counted in the figure: the last one read, for at most [keepReading].
+  core.DelegationRecord? get countedDelegation {
+    final at = _delegationAt;
+    if (_delegation == null || at == null || clock().difference(at) > keepReading) return null;
+    return _delegation;
+  }
 
-  /// Each coin earlier joins left waiting at the staking key.
-  List<core.WaitingJoinCoin> get waitingCoins => _waitingCoins;
-
-  /// The least such a coin must hold for a join to use it, at the rate last read; null when the
-  /// rate could not be read.
-  BigInt? get leastJoinCoin => _leastJoinCoin;
-
-  /// What the next join does with the waiting coins, by the core's own rule.
-  WaitingSplit get waitingSplit => splitWaiting(_waitingCoins, _leastJoinCoin);
   DateTime? get readAt => _readAt;
   String? get error => _error;
 
   /// Every atom of the Sequence token at the staking key.
-  BigInt get stakedAtoms => stakedTotal(_stakes.map((s) => s.value), _delegation?.value) + waitingJoin;
+  BigInt get stakedAtoms => stakedTotal(_stakes.map((s) => s.value), countedDelegation?.value);
 
   /// Read the stakes, and the delegation record unless [readDelegation] is false (the
   /// stake screen reads that itself with the pool board's signers as probes, then
@@ -73,17 +76,10 @@ class StakeHoldings extends ChangeNotifier {
       final s = await core.listStakes(
           mnemonic: mnemonic, esploraUrl: Backend.esplora, anchorUrl: Backend.anchorBase);
       _stakes = s;
-      _waitingCoins = await core.waitingJoinCoins(mnemonic: mnemonic, esploraUrl: Backend.esplora);
-      if (_waitingCoins.isNotEmpty) {
-        try {
-          _leastJoinCoin = (await core.poolThresholds(fee: await poolFeeParam())).leastJoinCoin;
-        } catch (_) {
-          _leastJoinCoin = null; // unsized: the lines say only that the coins are the wallet's
-        }
-      }
       if (readDelegation) {
         _delegation = await core.findDelegation(
             mnemonic: mnemonic, esploraUrl: Backend.esplora, probeSigners: await _hints());
+        _delegationAt = clock();
       }
       _readAt = DateTime.now();
       _error = null;
@@ -97,19 +93,15 @@ class StakeHoldings extends ChangeNotifier {
 
   void setDelegation(core.DelegationRecord? d) {
     _delegation = d;
+    _delegationAt = clock();
     notifyListeners();
   }
 
   @visibleForTesting
-  void debugSet(List<core.StakeEntry> stakes,
-      {core.DelegationRecord? delegation, BigInt? waitingJoin, List<core.WaitingJoinCoin>? coins, BigInt? leastJoinCoin}) {
+  void debugSet(List<core.StakeEntry> stakes, {core.DelegationRecord? delegation, DateTime? delegationAt}) {
     _stakes = stakes;
     _delegation = delegation;
-    _waitingCoins = coins ??
-        (waitingJoin == null || waitingJoin == BigInt.zero
-            ? const []
-            : [core.WaitingJoinCoin(txid: 'aa' * 32, vout: 0, value: waitingJoin)]);
-    _leastJoinCoin = leastJoinCoin ?? (coins == null && waitingJoin != null ? BigInt.one : null);
+    _delegationAt = delegationAt ?? clock();
     _readAt = DateTime.now();
     _error = null;
     notifyListeners();
@@ -126,8 +118,7 @@ class StakeHoldings extends ChangeNotifier {
   void clear() {
     _stakes = const [];
     _delegation = null;
-    _waitingCoins = const [];
-    _leastJoinCoin = null;
+    _delegationAt = null;
     _readAt = null;
     _error = null;
     notifyListeners();
@@ -224,41 +215,4 @@ String stakeStatusText(core.StakeEntry s, {int? tip, int blockSeconds = 60, Date
       return 'Unbonded: ready to return to your wallet';
   }
   return s.state;
-}
-
-/// What the next join does with the coins earlier joins left waiting ([splitWaiting]).
-class WaitingSplit {
-  const WaitingSplit({this.uses, required this.tooSmall, required this.notUsed, required this.sized});
-
-  /// The coin the next join finishes from: the largest that makes a membership at today's fees.
-  final core.WaitingJoinCoin? uses;
-
-  /// What the coins too small to make a membership at today's fees hold: the wallet's, counted, unused.
-  final BigInt tooSmall;
-
-  /// What the other coins large enough hold: the next join uses only one.
-  final BigInt notUsed;
-
-  /// False when the least a join needs could not be read: then nothing is said about use.
-  final bool sized;
-}
-
-/// The core's rule (`staking::join_coin_to_use`): the next join uses the largest coin holding at
-/// least [least]; every other coin stays where it is, counted.
-WaitingSplit splitWaiting(List<core.WaitingJoinCoin> coins, BigInt? least) {
-  if (least == null) return WaitingSplit(tooSmall: BigInt.zero, notUsed: BigInt.zero, sized: false);
-  core.WaitingJoinCoin? uses;
-  for (final c in coins) {
-    if (c.value >= least && (uses == null || c.value > uses.value)) uses = c;
-  }
-  var tooSmall = BigInt.zero, notUsed = BigInt.zero;
-  for (final c in coins) {
-    if (identical(c, uses)) continue;
-    if (c.value < least) {
-      tooSmall += c.value;
-    } else {
-      notUsed += c.value;
-    }
-  }
-  return WaitingSplit(uses: uses, tooSmall: tooSmall, notUsed: notUsed, sized: true);
 }

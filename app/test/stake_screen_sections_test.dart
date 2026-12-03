@@ -1,7 +1,7 @@
 // The Stake screen builds every section at once. The question and a due reminder reach the stake
 // list and the pool section through their keys; on a phone the stake list sits far below the
 // screen, and a lazily built list (ListView) left it unbuilt, so Take back from the question and a
-// due reminder silently did nothing (SA4e, on the emulator).
+// due reminder silently did nothing.
 
 import 'package:ambra/src/screens/stake_screen.dart';
 import 'package:flutter/material.dart';

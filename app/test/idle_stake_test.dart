@@ -50,7 +50,9 @@ Map<String, dynamic> board(List<PoolChoice> pools) => {
             'policy_in_force': ?p.policyInForce,
           },
       ],
-      'network_weight': '100000',
+      // All stake: a million tSEQ, the wallet's own stakes (40,000 tSEQ each) among it.
+      'network_weight': '100000000000000',
+      'min_stake': '4000000000000',
       'block_seconds': 60,
     };
 
@@ -58,7 +60,6 @@ Map<String, dynamic> board(List<PoolChoice> pools) => {
 class Harness {
   Harness({
     this.stakes = const [],
-    this.waitingJoin,
     this.boardFails = false,
     this.delegationFails = false,
     this.delegatedUnder,
@@ -69,7 +70,6 @@ class Harness {
     List<PoolChoice>? pools,
   }) : pools = pools ?? [pool('bb', 100, 0.95)];
   final List<core.StakeEntry> stakes;
-  final BigInt? waitingJoin;
   final bool boardFails;
   final bool delegationFails;
 
@@ -92,13 +92,13 @@ class Harness {
             if (boardFails) throw IdleUnread('the pool board');
             return board(pools);
           },
-          holdings: () async => (stakes: stakes, waitingJoin: waitingJoin ?? BigInt.zero),
+          holdings: () async => stakes,
           hints: () async => const <String>[],
-          delegation: (probes) async {
+          poolState: (probes) async {
             probed = probes;
-            if (delegationFails) throw Exception('the explorer answered 503');
+            if (delegationFails) throw IdleUnread('your pool membership');
             final d = delegatedUnder;
-            return d != null && probes.contains(d) ? record(d) : null;
+            return d != null && probes.contains(d);
           },
         ),
         store: store,
@@ -130,12 +130,11 @@ void main() {
     final all = [bonded, ready, leaving, back, waiting];
 
     test('a bonded stake, locked or not, while the wallet is in no pool', () {
-      expect(idleStakes(all, delegated: false, waitingJoin: BigInt.zero, answered: const []), [bonded, ready]);
+      expect(idleStakes(all, delegated: false, answered: const []), [bonded, ready]);
     });
 
-    test('none while the wallet is in a pool, or a join of it waits to finish', () {
-      expect(idleStakes(all, delegated: true, waitingJoin: BigInt.zero, answered: const []), isEmpty);
-      expect(idleStakes(all, delegated: false, waitingJoin: BigInt.from(100500), answered: const []), isEmpty);
+    test('none while the wallet is in a pool, leaving one, or a record of it waits', () {
+      expect(idleStakes(all, delegated: true, answered: const []), isEmpty);
     });
   });
 
@@ -251,9 +250,9 @@ void main() {
     expect(pools[1].declared, isFalse);
   });
 
-  test('a join waiting to finish counts in what is held at the staking key', () {
-    StakeHoldings.instance.debugSet([stake('11', 'bonded')], waitingJoin: BigInt.from(100500));
-    expect(StakeHoldings.instance.stakedAtoms, BigInt.from(4000000000000 + 100500));
+  test('what is staked: the stakes and the membership; a coin at the staking address is the balance\'s', () {
+    StakeHoldings.instance.debugSet([stake('11', 'bonded')], delegation: record('bb' * 33));
+    expect(StakeHoldings.instance.stakedAtoms, BigInt.from(4000000000000 + 100000));
     StakeHoldings.instance.clear();
   });
 
@@ -291,7 +290,7 @@ void main() {
     IdleChoice? answer;
     var done = false;
     final reading = IdleReading(
-        stakes: idle, delegated: false, waitingJoin: BigInt.zero, pools: offered, networkWeight: BigInt.from(1000), tip: tip);
+        stakes: idle, delegated: false, pools: offered, networkWeight: BigInt.from(1000), tip: tip);
     await tester.pumpWidget(MaterialApp(
       home: Builder(
         builder: (context) => Scaffold(

@@ -82,8 +82,7 @@ module that implements it.
   the chain), Lightning (the wallet's own channels in a `CHANNELD_*` state, its share with the
   channel reserve, `balance_units`, or `spendable_units` from an LSP that does not report
   it) and, for the Sequence token, what is staked (each bonded stake under either lock,
-  each unbonding output not yet returned, the delegation record, and the coin of a pool
-  membership that did not finish; a stake returned to
+  each unbonding output not yet returned, and the delegation record; a stake returned to
   the wallet is on-chain again and counted there once), and what the wallet holds that
   cannot move before a date (see "What vests later" below). User mode shows one figure per
   row; a tap on the row shows what is staked, if any. What is still arriving is in the figure
@@ -908,7 +907,10 @@ module that implements it.
   blocks, what it costs and how to get it back, then **1. Stake** and **2. Choose a pool**.
   A phone makes no blocks itself, so a stake makes them through a pool the person picks;
   each declared pool shows whether it is producing (the pool board's verdicts), its share of
-  all stake, its members and what it pays, and none is picked for them. The two steps of
+  all stake, its members and what it pays, and none is picked for them. The list is in the
+  order the question uses (below); a pool that would hold a third or more of all stake with
+  this stake comes last, with a line giving that share, and a join or move to it says the
+  same in its confirmation. The two steps of
   taking a stake back read **Take back** and **Return to wallet**. Tokens held in the Ark
   are moved out to the wallet's address when a stake or a first pool membership needs them
   (`app/lib/src/data/on_chain_need.dart`); for a membership, only after the person has
@@ -921,12 +923,13 @@ module that implements it.
   never taken for "in no pool"). It offers up to three pools, by the rule every Sequentia
   wallet uses: declared, producing blocks (rated above 0 by the pool board), with a payout
   policy in force that pays its members on the chain (split or lottery, never direct) at a
-  commission below 100%, with no change to that policy announced, and holding less than a
-  third of all stake; those producing their share come first, then the smallest. Each
-  shows its share and what it pays, its commission included, and the person picks one. When no
-  pool qualifies it says why: that none can be suggested (the pools making blocks are too
-  large or have not committed to paying their members), or, only when none is making
-  blocks, that there is none to join yet. The pools scroll inside the question; its three
+  commission below 100%, with no change to that policy announced, and staying under a third
+  of all stake once this stake is with it (counted as the node counts weight: a pool and
+  this key each count only at the minimum stake or more); those producing their share come
+  first, then the smallest. Each shows its share and what it pays, its commission included,
+  and the person picks one. When no pool qualifies it says that none can be suggested and
+  that one can still be chosen on the Stake screen, or, only when none is making blocks,
+  that there is none to join yet. The pools scroll inside the question; its three
   choices stay in view under them: **Join**, **Take back** (one stake, named when there
   are several) or, for a stake still locked, **Take back when it unlocks**, and **Not now**.
   **Take back when it unlocks** is a reminder, never a scheduled signature: once the lock
@@ -939,6 +942,20 @@ module that implements it.
   confirmation, is asked again at the next opening. A choice made at start-up that the
   Stake screen cannot carry out (its reading failed, the wallet is in a pool by now, the
   stake can no longer be taken back, or the wallet locked first) is said there in words.
+- Where the wallet stands with pools is read each time from the chain and the mempool, never
+  kept on the phone (`app/lib/src/data/pool_state.dart`): in a pool, leaving one, a join or
+  move of this key waiting for the network, in no pool, or could not read. Join is offered
+  only in no pool, and Move and Leave only in a pool with nothing of this key waiting;
+  taking a stake back and returning it are offered in every state. The phone keeps one
+  note for its staking key: the last record it sent, written before it is sent, with the coin
+  that record spends. A reading that does not show the record mined still counts it as
+  waiting until it is seen mined, or the coin it spends is spent by another transaction in a
+  block, or, where this network's nodes drop records at their statement's expiry, that expiry
+  is reached; at the latest, at the kit's ceiling for an expiry. When it ended unmined, the
+  Stake screen says so once. A step the network refused, or that was never sent, leaves no
+  note. Removing the wallet removes the note. While a reading fails, the membership last read still counts in the
+  balance, for ten minutes at most. A waiting record is shown with a time only where this network's nodes drop
+  a record at its statement's expiry, from that expiry itself; the testnet promises no time.
 - Joining or moving to a pool creates a record that carries the staking key's signed
   statement over it, which the chain requires of every new record. Every threshold is
   priced from the sizes the web wallet uses too (a membership's creation 370 vbytes, a
@@ -948,25 +965,35 @@ module that implements it.
   join puts in the dust floor and eleven moves' fees, or 0.001 tSEQ if that is more, and
   a join or move that would leave less than the dust floor and one move's fee is refused
   before anything is signed. A leave pays the wallet's rate when the membership holds
-  that, and otherwise all it holds above the 1,000 atoms that come back, down to the
-  network's minimum (100 reference atoms per 1,000 vbytes at tSEQ's rate); only a
-  membership that cannot pay even that is refused, and no leave is promised at every fee
-  level. A move or leave is built before its confirmation opens, so a refusal comes then,
-  in full, and the confirmation shows its fee and what stays with the pool or comes back.
-  A join's confirmation shows what is kept with the pool (it comes back on leaving, less
-  the fee of leaving) and the network fees; the stake itself never moves. These
-  transactions, and taking a stake back and returning it, pay their fee in tSEQ, the coins
-  they move, at the wallet's usual rate and the node's rate for tSEQ.
-- A coin at the staking key counts as a join's only when a transaction this wallet sent
-  paid it (a join made with the same phrase in another Sequentia wallet included); a
-  pool's payout, a block's reward or anyone else's coin there is never counted or used.
-  A join whose record was never mined leaves its coin at the staking key, and every such
-  coin is counted in the balance and named on the Stake screen. The next join finishes
-  from the largest that makes a membership at today's fees, putting the whole coin into
-  the membership less its fee, with a fresh statement, and pays nothing more; a coin too
-  small for that is named as too small, stays the wallet's and is not used, and the join
-  then says so before it pays afresh. A join retried just after its payment went out
-  reads the wallet afresh, so it finishes from that payment rather than paying twice.
+  that, and otherwise all it holds above the coin that comes back (1,000 atoms, or the
+  node's dust threshold if that is more), down to the network's minimum (100 reference
+  atoms per 1,000 vbytes at tSEQ's rate); only a membership that cannot pay even that is
+  refused, and no leave is promised at every fee level. A move or leave is built before its
+  confirmation opens, so a refusal comes then, in full, and the confirmation shows its fee
+  and what stays with the pool or comes back. These transactions, and taking a stake back
+  and returning it, pay their fee in tSEQ, the coins they move, at the wallet's usual rate
+  and the node's rate for tSEQ; no staking step's confirmation opens before the wallet has
+  read the network's rates.
+- A join is built and signed once, when its confirmation is accepted, exactly as that
+  confirmation showed it: from the smallest confirmed coin at the staking address holding at
+  least a full join's amount and its fee and at most twice that, the whole coin going into the
+  membership, or else an exact payment to the staking address and the record made from that
+  payment's coin, both signed before either is sent. A join uses only a confirmed coin there,
+  and never a larger one such as a pool's payout. The payment spends
+  only confirmed, transparent tSEQ coins, the fewest that cover it, and pays its fee in tSEQ:
+  no other asset is touched and nothing comes back confidential. When the tSEQ for it has not
+  reached a block yet, the wallet says so and the join waits for it; when it is held in
+  confidential coins, it says how to move it to the usual address first. Rescue never
+  replaces or speeds up a transaction of a step with a pool, nor anything it spends that is not
+  yet in a block; a leave may be sped up. If the rate, the coin or the wallet's state changed in between, nothing is sent and
+  the confirmation is shown again with today's figures. A confirmation shows what is kept
+  with the pool (it comes back on leaving, less the fee of leaving) and the network fees;
+  the stake itself never moves. If a payment goes out and the network refuses its record,
+  the wallet says so at once.
+- Every coin at the staking address is an ordinary coin of the wallet, whatever put it
+  there: a payment whose record the network dropped, a pool's payout, a block's reward once
+  it may be spent, anyone else's payment. Each counts in the balance and any send may spend
+  it; a join also uses a confirmed one there that fits, rather than paying again.
 - Faucet screen requesting BTC, tSEQ, USDX, EURX, GOLD, SILVR, or OILX from the public
   testnet faucet, once per wallet, with what the wallet has already received shown on
   its buttons.

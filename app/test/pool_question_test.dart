@@ -9,11 +9,13 @@ import 'dart:io';
 
 import 'package:ambra/src/data/config.dart';
 import 'package:ambra/src/data/idle_stake.dart';
+import 'package:ambra/src/data/pool_state.dart';
 import 'package:ambra/src/data/stake_words.dart';
 import 'package:ambra/src/data/stakes.dart';
 import 'package:ambra/src/data/wallet_repository.dart';
 import 'package:ambra/src/rust/api.dart' as core;
 import 'package:ambra/src/screens/stake_screen.dart';
+import 'package:ambra/src/theme/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -72,10 +74,8 @@ core.StakeEntry stake(String id, String state, {int? maturesAtTime}) => core.Sta
       maturesAtTime: maturesAtTime == null ? null : BigInt.from(maturesAtTime),
     );
 
-core.WaitingJoinCoin coin(String id, int v) => core.WaitingJoinCoin(txid: id * 32, vout: 0, value: BigInt.from(v));
-
 core.PoolThresholds thresholds() => core.PoolThresholds(
-      createFee: BigInt.from(738),
+      createFee: BigInt.from(740),
       moveFee: BigInt.from(826),
       leaveFee: BigInt.from(470),
       floorLeaveFee: BigInt.from(24),
@@ -86,18 +86,15 @@ core.PoolThresholds thresholds() => core.PoolThresholds(
       leastJoinCoin: BigInt.from(2566),
     );
 
-core.JoinPlan plan(List<core.WaitingJoinCoin> coins) {
+/// A join's plan as the core gives it: from a coin at the staking address, or with a payment.
+core.JoinPlan plan({int? coin}) {
   final t = thresholds();
-  core.WaitingJoinCoin? uses;
-  for (final c in coins) {
-    if (c.value >= t.leastJoinCoin && (uses == null || c.value > uses.value)) uses = c;
-  }
   return core.JoinPlan(
-    coins: coins,
-    uses: uses,
-    record: uses == null ? t.joinRecord : uses.value - t.createFee,
-    createFee: uses == null ? t.joinCreateFee : t.createFee,
-    payment: uses == null ? t.joinPayment : BigInt.zero,
+    coin: coin == null ? null : core.StakeCoin(txid: 'aa' * 32, vout: 0, value: BigInt.from(coin)),
+    payment: coin == null ? t.joinPayment : BigInt.zero,
+    record: coin == null ? t.joinRecord : BigInt.from(coin) - t.createFee,
+    createFee: t.createFee,
+    rate: BigInt.from(100000000),
     thresholds: t,
   );
 }
@@ -108,7 +105,7 @@ void main() {
       expect(poolChoicesFrom(kBoard).first.policyIsInForce, isTrue, reason: 'an object, with its mode');
       expect(offeredOf(kBoard), isEmpty);
       expect(noPoolOffered(poolChoicesFrom(kBoard)), StakeWords.idleNoPoolOffered,
-          reason: 'pools are making blocks: never "no pool is making blocks" (RV156 M1)');
+          reason: 'pools are making blocks: never "no pool is making blocks"');
     });
 
     test('a third or more of all stake is never offered; less is', () {
@@ -192,20 +189,28 @@ void main() {
     final ready = stake('22', 'unbondable');
     final returning = stake('33', 'claimable');
 
+    // Every call to the step that signs, so a test can say none was made.
+    final signed = <core.StakeEntry>[];
+    final joinedAny = <String>[];
     IdleFlow flow(List<core.StakeEntry> stakes, IdleAnswers store, IdleAnswers reminders,
             {IdleChoice? Function()? answer, bool delegated = false, List<ReminderStep>? shown, bool unlocked = true}) =>
         IdleFlow(
           read: () async => IdleReading(
               stakes: stakes,
               delegated: delegated,
-              waitingJoin: BigInt.zero,
               pools: const [],
               networkWeight: BigInt.zero),
           store: store,
           canAsk: () => unlocked,
           ask: (idle, offered, r) async => answer?.call(),
-          join: (_) async => false,
-          takeBack: (_) async => false,
+          join: (p) async {
+            joinedAny.add(p);
+            return false;
+          },
+          takeBack: (s) async {
+            signed.add(s);
+            return false;
+          },
           reminders: reminders,
           remind: (step) async {
             shown?.add(step);
@@ -213,7 +218,11 @@ void main() {
           },
         );
 
-    setUp(IdleFlow.remindedThisRun.clear);
+    setUp(() {
+      IdleFlow.remindedThisRun.clear();
+      signed.clear();
+      joinedAny.clear();
+    });
 
     test('choosing it sets the reminder for that one stake and signs nothing', () async {
       final store = MapIdleAnswers(), reminders = MapIdleAnswers();
@@ -223,6 +232,8 @@ void main() {
       expect(reminders.read(), [stakeId(locked)]);
       expect(store.read(), [stakeId(locked)]);
       expect(shown, isEmpty);
+      expect(signed, isEmpty, reason: 'no take-back step is started');
+      expect(joinedAny, isEmpty);
     });
 
     test('once the lock has passed, its confirmation is shown once per opening', () async {
@@ -270,7 +281,7 @@ void main() {
     });
   });
 
-  group('a choice made at start-up is never dropped silently (RV155 R4)', () {
+  group('a choice made at start-up is never dropped silently', () {
     final ready = stake('22', 'unbondable');
     IdleFlow flow({bool delegated = false, bool fails = false, List<core.StakeEntry>? stakes}) => IdleFlow(
           read: () async {
@@ -278,7 +289,6 @@ void main() {
             return IdleReading(
                 stakes: stakes ?? [ready],
                 delegated: delegated,
-                waitingJoin: BigInt.zero,
                 pools: const [],
                 networkWeight: BigInt.zero);
           },
@@ -304,13 +314,14 @@ void main() {
     });
   });
 
-  group('the live reading fails loudly (RV155 R1)', () {
+  group('the live reading fails loudly', () {
     setUp(() {
       SharedPreferences.setMockInitialValues({});
       StakeHoldings.instance.debugSet([stake('11', 'bonded')]);
     });
     tearDown(StakeHoldings.instance.clear);
 
+    const none = PoolState(PoolPhase.none);
     http.Client answering(int boardStatus) => MockClient((r) async {
           if (r.url.toString() == Backend.pools) return http.Response(jsonEncode(kBoard), boardStatus);
           return http.Response('100', 200);
@@ -318,7 +329,7 @@ void main() {
 
     test('a pool board answering 503 is an error, never an empty board', () async {
       await expectLater(
-          readIdleLive('m', client: answering(503), refreshHoldings: () async {}, delegation: (_) async => null),
+          readIdleLive('m', client: answering(503), refreshHoldings: () async {}, poolState: (_) async => none),
           throwsA(isA<IdleUnread>()));
     });
 
@@ -327,7 +338,7 @@ void main() {
           readIdleLive('m',
               client: answering(200),
               refreshHoldings: () async => StakeHoldings.instance.debugFail('the explorer answered 503'),
-              delegation: (_) async => null),
+              poolState: (_) async => none),
           throwsA(isA<IdleUnread>()));
     });
 
@@ -336,12 +347,20 @@ void main() {
           readIdleLive('m',
               client: answering(200),
               refreshHoldings: () async {},
-              delegation: (_) async => throw Exception('could not read your pool membership (503)')),
-          throwsException);
+              poolState: (_) async => const PoolState(PoolPhase.unknown)),
+          throwsA(isA<IdleUnread>()));
+    });
+
+    test('leaving, or a record waiting, is not "in no pool": no question', () async {
+      for (final phase in [PoolPhase.leaving, PoolPhase.waiting, PoolPhase.inPool]) {
+        final r = await readIdleLive('m',
+            client: answering(200), refreshHoldings: () async {}, poolState: (_) async => PoolState(phase));
+        expect(r.delegated, isTrue, reason: '$phase');
+      }
     });
 
     test('when every part answers, the reading carries the board and the stakes', () async {
-      final r = await readIdleLive('m', client: answering(200), refreshHoldings: () async {}, delegation: (_) async => null);
+      final r = await readIdleLive('m', client: answering(200), refreshHoldings: () async {}, poolState: (_) async => none);
       expect(r.stakes.length, 1);
       expect(r.pools.length, 2);
       expect(r.delegated, isFalse);
@@ -383,58 +402,33 @@ void main() {
     });
   });
 
-  group('waiting coins, truthfully (KR218 F2, RV155 R3)', () {
-    final least = BigInt.from(2566);
-    test('the next join uses the largest coin that makes a membership; the others stay, counted', () {
-      final w = splitWaiting([coin('aa', 2565), coin('bb', 100740), coin('cc', 5000)], least);
-      expect(w.uses?.value, BigInt.from(100740));
-      expect(w.tooSmall, BigInt.from(2565));
-      expect(w.notUsed, BigInt.from(5000));
-      final texts = waitingCoinTexts(w, total: BigInt.from(108305), inPool: false);
-      expect(texts, [
-        StakeWords.unfinishedJoin('0.0010074'),
-        StakeWords.waitingTooSmall('0.00002565'),
-        StakeWords.waitingNotUsed('0.00005'),
-      ]);
+  group('a join\'s review: the same rows whichever coin funds it', () {
+    test('from a payment: what is kept, the fees, that the stake stays', () {
+      final rows = joinReviewRows(plan());
+      expect(rows.map((r) => r.$1), [StakeWords.rowKept, StakeWords.rowFees, StakeWords.rowStake]);
+      expect(rows.first.$2, StakeWords.joinKeeps('0.001'));
     });
 
-    test('a coin too small is never said to be used', () {
-      final w = splitWaiting([coin('aa', 2565)], least);
-      expect(w.uses, isNull);
-      expect(waitingCoinTexts(w, total: BigInt.from(2565), inPool: false), [StakeWords.waitingTooSmall('0.00002565')]);
+    test('from a coin at the staking address: the kept row is still there, and one fee', () {
+      final rows = joinReviewRows(plan(coin: 50000));
+      expect(rows.map((r) => r.$1), [StakeWords.rowKept, StakeWords.rowFee, StakeWords.rowStake]);
+      expect(rows.first.$2, StakeWords.joinKeeps('0.0004926'));
     });
 
-    test('unsized (the rate could not be read): only that it is the wallet\'s', () {
-      final w = splitWaiting([coin('aa', 100740)], null);
-      expect(waitingCoinTexts(w, total: BigInt.from(100740), inPool: false), [StakeWords.waitingUnsized('0.0010074')]);
+    test('a pool that would hold a third or more says its size in the review', () {
+      final large = PoolShare(after: BigInt.from(40), all: BigInt.from(100), min: BigInt.one);
+      final rows = joinReviewRows(plan(), share: large);
+      expect(rows.map((r) => r.$1), contains(StakeWords.rowPoolSize));
+      expect(rows.firstWhere((r) => r.$1 == StakeWords.rowPoolSize).$2, StakeWords.poolLarge('40.0%'));
+      final small = PoolShare(after: BigInt.from(30), all: BigInt.from(100), min: BigInt.one);
+      expect(joinReviewRows(plan(), share: small).map((r) => r.$1), isNot(contains(StakeWords.rowPoolSize)));
     });
 
-    test('a join that cannot use a waiting coin says so, and the move out of the Ark is not skipped', () {
-      final p = plan([coin('aa', 2565)]);
-      expect(joinSkippedSmall(p), BigInt.from(2565));
-      expect(joinMoveOutNeed(plain: true, plan: p, onChain: BigInt.zero), BigInt.from(100740) + BigInt.from(1000000));
-    });
-
-    test('a join that uses a waiting coin moves nothing out of the Ark and pays nothing', () {
-      final p = plan([coin('aa', 2565), coin('bb', 100740)]);
-      expect(joinMoveOutNeed(plain: true, plan: p, onChain: BigInt.zero), isNull);
-      expect(joinSkippedSmall(p), BigInt.zero);
-      expect(p.payment, BigInt.zero);
-    });
-
-    test('a join with enough on the chain moves nothing out', () {
-      final p = plan(const []);
-      expect(joinMoveOutNeed(plain: true, plan: p, onChain: BigInt.from(2000000)), isNull);
-      expect(joinMoveOutNeed(plain: true, plan: p, onChain: BigInt.from(1100739)), isNotNull);
-    });
-
-    test('the question waits only for a coin a join will really use', () {
-      StakeHoldings.instance.debugSet([stake('11', 'bonded')], coins: [coin('aa', 2565)], leastJoinCoin: least);
-      expect(holdingsFrom(StakeHoldings.instance).waitingJoin, BigInt.zero, reason: 'too small: the question is asked');
-      StakeHoldings.instance.debugSet([stake('11', 'bonded')], coins: [coin('aa', 100740)], leastJoinCoin: least);
-      expect(holdingsFrom(StakeHoldings.instance).waitingJoin, BigInt.from(100740));
-      expect(StakeHoldings.instance.stakedAtoms, BigInt.from(4000000000000 + 100740), reason: 'all counted');
-      StakeHoldings.instance.clear();
+    test('a join from a coin moves nothing out of the Ark; a payment does unless the chain holds it', () {
+      expect(joinMoveOutNeed(plain: true, plan: plan(coin: 50000), onChain: BigInt.zero), isNull);
+      expect(joinMoveOutNeed(plain: true, plan: plan(), onChain: BigInt.zero), BigInt.from(100740) + BigInt.from(1000000));
+      expect(joinMoveOutNeed(plain: true, plan: plan(), onChain: BigInt.from(2000000)), isNull);
+      expect(joinMoveOutNeed(plain: true, plan: plan(), onChain: BigInt.from(1100739)), isNotNull);
     });
   });
 
@@ -458,7 +452,6 @@ void main() {
       final reading = IdleReading(
           stakes: [stake('11', 'bonded'), stake('22', 'unbondable')],
           delegated: false,
-          waitingJoin: BigInt.zero,
           pools: offered,
           networkWeight: BigInt.from(1000));
       await tester.pumpWidget(MaterialApp(
@@ -492,6 +485,28 @@ void main() {
         expect(tester.takeException(), isNull, reason: 'nothing overflows');
       });
     }
+
+    testWidgets('the scrollbar thumb shows on the dark panel', (tester) async {
+      await open(tester);
+      final bar = find.byKey(const ValueKey('idleScrollbar'));
+      expect(tester.widget<Scrollbar>(bar).thumbVisibility, isTrue);
+      final theme = ScrollbarTheme.of(tester.element(bar));
+      expect(theme.thumbColor?.resolve(const {}), AmbraColors.dim, reason: 'not the default dark thumb');
+    });
+  });
+
+  group("a stake's line", () {
+    final flagged = [stakeId(stake('22', 'unbondable')), stakeId(stake('11', 'bonded'))];
+    test('due: only that its lock has passed and the person chose to take it back', () {
+      expect(stakeLineText(stake('22', 'unbondable'), flagged, plain: true), StakeWords.reminderDue);
+    });
+    test('still locked: where it stands, then the reminder', () {
+      final line = stakeLineText(stake('11', 'bonded'), flagged, plain: true);
+      expect(line, endsWith(' · ${StakeWords.reminderSet}'));
+    });
+    test('no reminder: where it stands alone', () {
+      expect(stakeLineText(stake('33', 'unbondable'), flagged, plain: true), isNot(contains(StakeWords.reminderDue)));
+    });
   });
 }
 

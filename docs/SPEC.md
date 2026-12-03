@@ -194,8 +194,9 @@ Generated bindings live in `app/lib/src/rust/`; the Rust source of truth is
   `sync_wallet`, `wallet_transactions`, `clear_wallet_cache`.
 - Send: `build_send_tx` (multi-recipient, any-asset fee, optional fee rate),
   `sign_pset`, `finalize_and_broadcast`, `pset_fee`.
-- Rescue: `build_rbf_bump_tx`, `build_rbf_replace_tx`, `build_cpfp_tx`,
-  `cpfp_suggested_feerate`.
+- Rescue: `build_rbf_bump_tx`, `build_rbf_replace_tx` (both refuse a step with a pool:
+  `staking::is_pool_step`, a transaction that creates a record, carries a statement or pays
+  the staking address), `build_cpfp_tx`, `cpfp_suggested_feerate`.
 - Assets/staking: `build_issue_tx`, `build_reissue_tx`, `build_burn_tx`,
   `staker_public_key`, `build_stake_tx` (enforces the 40,000 tSEQ minimum and a
   time-based CSV of ~15 days).
@@ -203,17 +204,29 @@ Generated bindings live in `app/lib/src/rust/`; the Rust source of truth is
   `join_cost` (what a join pays its staking key m/2/0 at the rate in force: a record
   of the dust floor plus eleven move fees, or 0.001 tSEQ if that is more, and the fee
   of creating it), `pool_thresholds` (every threshold at a rate, reading nothing),
-  `join_plan` (what a join would do now: every coin earlier joins of this wallet left at
-  the staking key, the one it finishes from, or else its payment; read from a fresh scan
-  of the wallet), `build_delegate_tx` (that payment) then `broadcast_delegation`
-  (creates the record from that coin and broadcasts both; whatever happens, the next
-  scan reads the wallet afresh), `delegate_with_key_coin` (finishes a join whose record
-  never went out, or was not mined before its statement expired, from the largest coin
-  at the staking key that a transaction this wallet sent paid and that makes a record at
-  today's fees, putting the whole coin into the record less its fee, with no change),
-  `waiting_join_coins` / `waiting_join_atoms` (every such coin, counted in what is
-  staked whether or not a join uses it; never a coinbase, a payout or another wallet's
-  coin), `find_delegation` (an explorer answer it could not read is an error, never "no
+  `join_plan` (what a join would do now, read from a fresh scan of the wallet: the smallest
+  confirmed coin at the staking address holding at least a full join's amount and its
+  creation's fee and at most twice that (`staking::join_coins`, `PoolCosts::least_join_coin`,
+  `most_join_coin`), wholly into the record with no change, or else an exact payment; the
+  node's rate it was priced at), `join_with_coin`
+  (a join from that coin) or `build_delegate_tx` (the payment) then `broadcast_delegation`
+  (the record made from it; both signed before either is sent), each refusing with
+  `staking::STEP_CHANGED` and sending nothing when the plan made again at that moment, or
+  the rate, is not the one the confirmation showed; each returns the record's transaction
+  and the expiry signed into its statement. `staking_state` reads where the key stands
+  with pools (the record in force, a record of the key waiting in the mempool with its
+  expiry and whether it moves, the tip; an error is "could not read"), `tx_status` whether
+  the explorer knows a transaction and whether it is mined (read from `/tx/:txid`, since
+  `/tx/:txid/status` answers "unconfirmed" for any txid), and `stake_tx_expiry` the expiry
+  in a built record transaction. A join's payment (`build_delegate_tx`, from a scan made then)
+  spends only confirmed, explicit tSEQ coins, the fewest that cover it, largest first
+  (`staking::payment_coins`, `pay_from_fewest`), and pays its fee in tSEQ; when the wallet
+  holds enough but not in such coins, the refusal says why (`COINS_ARRIVING`,
+  `COINS_CONFIDENTIAL`). Every coin at the staking address is part of the wallet (the kit's
+  `WolletBuilder::with_staking_key`, m/2/0, checked against the phrase's signer with
+  `check_staking_key` once built): counted in the balance, spent by any send, and read by
+  `join_plan` through the kit's `staking_key_coins`.
+  `find_delegation` (an explorer answer it could not read is an error, never "no
   delegation"), `build_delegation_spend` (move or leave, signed the way the next block's
   height requires; refuses when the chain tip cannot be read, and refuses, before
   signing, a move that would leave the record less than the dust floor and one move's

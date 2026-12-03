@@ -17,23 +17,21 @@
 //! its controller, the staking key, and carries that key's **statement** over
 //! the record: an `OP_RETURN` signed by the staking key over this chain's
 //! genesis, the record's script, the transaction's first input and an expiry
-//! height, after which no block may include it. The wallet's coins belong to its
-//! descriptor keys, not to that key, so a join is two transactions, mined
-//! together:
+//! height, after which no block may include it (and, once the rule is active,
+//! every node drops it). Coins at the staking key's `P2WPKH` are the wallet's like
+//! any other: the kit's wallet is built with the staking key, counts them in the
+//! balance and spends them in ordinary sends. A join ([`plan_join`]) uses the
+//! smallest spendable one that makes a membership, whatever left it there; when
+//! none does, it first pays the staking key the record and its creation's fee
+//! ([`add_delegation_authorization`]).
 //!
-//! 1. an ordinary wallet payment to the staking key's `P2WPKH`
-//!    ([`add_delegation_authorization`]) of the record's value and the fee of
-//!    creating it, both sized at the rate in force ([`PoolCosts`]), reviewed and
-//!    signed like any other payment;
-//! 2. the record and its statement, funded by that coin and nothing else
-//!    ([`join_with_signed`]), signed with the staking key. It spends the coin
-//!    unconfirmed.
-//!
-//! If the payment went out and the record did not, or the record was never
-//! mined before its statement expired, the coin it left at the staking key
-//! finishes the join instead of a new payment ([`join_with_key_coin`]), with a
-//! statement signed afresh. No record transaction is ever kept to be sent later:
-//! each is built from the chain as it stands, just before it is broadcast.
+//! A join is decided once, for its review ([`JoinShape`]), and run exactly as
+//! that at its Confirm, or refused ([`STEP_CHANGED`]) and reviewed again. Its
+//! payment and its record are both built and signed before either is sent, and
+//! sent one after the other in that one action ([`join_with_signed`],
+//! [`join_from_coin`]). Nothing is kept to be signed or sent later: a record the
+//! network never mines is dropped at its expiry, and the coin it spent is in the
+//! balance again.
 //!
 //! # What a membership holds
 //!
@@ -119,10 +117,6 @@ Leave this pool, then join the other one.";
 /// A leave the membership cannot pay for even at the network's minimum.
 pub const LEAVE_UNAFFORDABLE: &str = "At today's network fees, leaving this pool costs more than the membership holds. \
 Your stake is not affected and can still be taken back; the membership can be left once fees are lower.";
-
-/// Coins set aside for a join that no longer cover a membership.
-pub const JOIN_COIN_SHORT: &str = "The coins set aside for joining a pool do not cover a membership at today's network fees. \
-Nothing was sent; try again once fees are lower.";
 
 /// The rate the wallet pays every Sequentia transaction at, in reference atoms
 /// per 1000 vbytes, as [`crate::api`] applies it to a payment it builds.
@@ -323,9 +317,18 @@ impl PoolCosts {
         self.join_record() + self.join_create_fee(fee)
     }
 
-    /// The least a coin at the staking key must hold to make a record from it.
+    /// The least a coin at the staking key must hold for a join to use it: a full join's amount
+    /// and the fee of creating it ([`PoolCosts::join_payment`]), so a membership made from a coin
+    /// already there holds what one made with a payment holds.
     pub fn least_join_coin(&self) -> u64 {
-        self.least_record() + self.create
+        self.join_record() + self.create
+    }
+
+    /// The most a coin at the staking key may hold for a join to use it: twice
+    /// [`PoolCosts::least_join_coin`]. A record holds its whole coin, so a larger one, such as a
+    /// pool's payout, is never locked into a membership.
+    pub fn most_join_coin(&self) -> u64 {
+        2 * self.least_join_coin()
     }
 }
 
@@ -509,56 +512,319 @@ pub struct KeyCoin {
     pub value: u64,
 }
 
-/// Build and sign the transaction creating a record for `signer` from `coin`,
-/// with the staking key's statement over it, valid for the
-/// [`StakeChain::statement_blocks`] blocks after `tip`. Returns `(raw_hex, txid)`.
+/// Whether `tx` is a step with a pool of `controller`'s: it creates a record or carries a record's
+/// statement, or pays the staking address (a join's payment, whose coin a record may be spending).
+/// No other part of the wallet may replace one.
+pub fn is_pool_step(tx: &Transaction, controller: &[u8]) -> bool {
+    let key = p2wpkh_script_pubkey(controller);
+    tx.output.iter().any(|o| {
+        o.script_pubkey == key
+            || parse_delegation_script(&o.script_pubkey).is_some()
+            || lwk_wollet::parse_record_statement(&o.script_pubkey).is_some()
+    })
+}
+
+/// What a join says when the wallet holds enough tSEQ for it, but not yet in coins a block holds.
+pub const COINS_ARRIVING: &str = "Some of the tSEQ this join needs is not in a block yet: try again once it is, in \
+about a minute.";
+
+/// What a join says when the wallet's tSEQ for it is held at a confidential address: a join pays
+/// from transparent coins only.
+pub const COINS_CONFIDENTIAL: &str = "Some of the tSEQ this join needs is held in confidential coins, which a join \
+cannot spend: once all of your tSEQ is in a block, send all of it to your usual address, the one on the Receive tab, \
+and try again once that payment is in a block.";
+
+/// What a join says when the wallet does not hold enough tSEQ for it and its fee: at least
+/// `atoms` short.
+pub fn not_enough_for_join(atoms: u64) -> String {
+    let whole = atoms / 100_000_000;
+    let frac = format!("{:08}", atoms % 100_000_000);
+    let frac = frac.trim_end_matches('0');
+    let amount = if frac.is_empty() { whole.to_string() } else { format!("{whole}.{frac}") };
+    format!("Not enough tSEQ for this join and its fee: at least {amount} tSEQ short.")
+}
+
+/// The fewest vbytes a join's payment can have (one input, the payment and its fee): its fee at
+/// that size is a floor for what the payment costs beyond what it pays.
+pub const LEAST_PAYMENT_VB: u64 = 100;
+
+/// What the wallet holds of the stake's asset, as a join's payment sees it.
+#[derive(Debug, Clone, Default)]
+pub struct PaymentFunds {
+    /// The coins the payment may spend ([`payment_coins`]), largest first.
+    pub candidates: Vec<(lwk_wollet::elements::OutPoint, u64)>,
+    /// Confirmed confidential coins of the asset: the wallet's, not a payment's.
+    pub confidential: u64,
+    /// Every spendable coin of the asset, confirmed or not.
+    pub balance: u64,
+}
+
+impl PaymentFunds {
+    /// Why a payment of `need` cannot be made from [`PaymentFunds::candidates`], in words, when
+    /// the wallet holds it otherwise: confidential ([`COINS_CONFIDENTIAL`]), or not yet in a block
+    /// ([`COINS_ARRIVING`]). `None`: the candidates may cover it, or the wallet does not hold it.
+    pub fn short_because(&self, need: u64) -> Option<&'static str> {
+        let explicit: u64 = self.candidates.iter().map(|(_, v)| *v).sum();
+        if explicit >= need {
+            None
+        } else if explicit + self.confidential >= need {
+            Some(COINS_CONFIDENTIAL)
+        } else if self.balance >= need {
+            Some(COINS_ARRIVING)
+        } else {
+            None
+        }
+    }
+}
+
+/// The coins a join's payment may spend, of `coins` (outpoint, asset, explicit, height, value):
+/// confirmed, explicit coins of `asset` (the stake's), largest first: no other asset (the kit
+/// spends every coin it is handed), no confidential coin, no unconfirmed coin.
+pub fn payment_coins(
+    coins: &[(lwk_wollet::elements::OutPoint, AssetId, bool, Option<u32>, u64)],
+    asset: AssetId,
+) -> Vec<(lwk_wollet::elements::OutPoint, u64)> {
+    let mut out: Vec<_> = coins
+        .iter()
+        .filter(|(_, a, explicit, height, _)| *a == asset && *explicit && height.is_some())
+        .map(|(o, _, _, _, v)| (*o, *v))
+        .collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.txid.cmp(&b.0.txid)).then_with(|| a.0.vout.cmp(&b.0.vout)));
+    out
+}
+
+/// Build a join's payment from the fewest of `candidates` ([`payment_coins`], largest first) that
+/// cover it and its fee: `build` is tried with the first one, then the first two, and so on, and
+/// the first that builds is the payment. No margin is added beforehand. None builds: `short` in
+/// words when given (the wallet holds enough, in coins a payment may not spend:
+/// [`PaymentFunds::short_because`]), else [`not_enough_for_join`] by at least what the coins lack
+/// of `need` and `least_fee` (the payment's fee at [`LEAST_PAYMENT_VB`]).
+pub fn pay_from_fewest<T>(
+    candidates: &[(lwk_wollet::elements::OutPoint, u64)],
+    short: Option<&'static str>,
+    need: u64,
+    least_fee: u64,
+    mut build: impl FnMut(Vec<lwk_wollet::elements::OutPoint>) -> Result<T>,
+) -> Result<T> {
+    let mut last = None;
+    for k in 1..=candidates.len() {
+        match build(candidates[..k].iter().map(|(o, _)| *o).collect()) {
+            Ok(t) => return Ok(t),
+            Err(e) => last = Some(e),
+        }
+    }
+    if let Some(words) = short {
+        return Err(refusal(words));
+    }
+    let held: u64 = candidates.iter().map(|(_, v)| *v).sum();
+    let lacking = (need + least_fee).saturating_sub(held);
+    if lacking > 0 {
+        return Err(refusal(&not_enough_for_join(lacking)));
+    }
+    Err(last.unwrap_or_else(|| refusal(&not_enough_for_join(least_fee))))
+}
+
+/// What `wollet` holds of `asset` for a join's payment ([`PaymentFunds`]).
+pub fn payment_utxos(wollet: &Wollet, asset: AssetId) -> Result<PaymentFunds> {
+    let coins: Vec<_> = wollet
+        .spendable_utxos()
+        .map_err(|e| anyhow!("{e:?}"))?
+        .into_iter()
+        .map(|u| {
+            let explicit = u.unblinded.asset_bf == lwk_wollet::elements::confidential::AssetBlindingFactor::zero()
+                && u.unblinded.value_bf == lwk_wollet::elements::confidential::ValueBlindingFactor::zero();
+            (u.outpoint, u.unblinded.asset, explicit, u.height, u.unblinded.value)
+        })
+        .collect();
+    let balance = coins.iter().filter(|c| c.1 == asset).map(|c| c.4).sum();
+    let confidential = coins.iter().filter(|c| c.1 == asset && !c.2 && c.3.is_some()).map(|c| c.4).sum();
+    Ok(PaymentFunds { candidates: payment_coins(&coins, asset), confidential, balance })
+}
+
+/// The transactions no other part of the wallet may replace or speed up, of those it holds
+/// (`txs`: id, height, transaction): every step with a pool ([`is_pool_step`]), every
+/// transaction spending a record (a move or a leave), and every unconfirmed transaction any of
+/// them spends, back to the chain.
+pub fn pool_step_txids(txs: &[(Txid, Option<u32>, Transaction)], controller: &[u8]) -> std::collections::HashSet<Txid> {
+    let by_id: std::collections::HashMap<Txid, &(Txid, Option<u32>, Transaction)> = txs.iter().map(|t| (t.0, t)).collect();
+    let spends_record = |tx: &Transaction| {
+        tx.input.iter().any(|i| {
+            by_id.get(&i.previous_output.txid).is_some_and(|(_, _, prev)| {
+                prev.output
+                    .get(i.previous_output.vout as usize)
+                    .is_some_and(|o| parse_delegation_script(&o.script_pubkey).is_some())
+            })
+        })
+    };
+    let mut out = std::collections::HashSet::new();
+    let mut todo: Vec<Txid> = txs
+        .iter()
+        .filter(|(_, _, tx)| is_pool_step(tx, controller) || spends_record(tx))
+        .map(|t| t.0)
+        .collect();
+    while let Some(id) = todo.pop() {
+        if !out.insert(id) {
+            continue;
+        }
+        if let Some((_, _, tx)) = by_id.get(&id) {
+            for i in &tx.input {
+                if let Some((pid, None, _)) = by_id.get(&i.previous_output.txid) {
+                    todo.push(*pid);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// [`pool_step_txids`] of the transactions `wollet` holds.
+pub fn pool_steps_in(wollet: &Wollet, controller: &[u8]) -> Result<std::collections::HashSet<Txid>> {
+    let held: Vec<_> =
+        wollet.transactions().map_err(|e| anyhow!("{e:?}"))?.into_iter().map(|t| (t.txid, t.height, t.tx)).collect();
+    Ok(pool_step_txids(&held, controller))
+}
+
+/// Whether a child may speed up `tx` (a child spends one of its outputs): not when `tx` is a step
+/// with a pool ([`is_pool_step`]). A leave, or anything a step stands on, may be sped up.
+pub fn may_speed_up(tx: &Transaction, controller: &[u8]) -> bool {
+    !is_pool_step(tx, controller)
+}
+
+/// What the wallet says when asked to replace or speed up a step with a pool by replacing it.
+pub const POOL_STEP_NOT_REPLACED: &str = "This transaction is part of a step with a pool, so it cannot be replaced or \
+sped up here. The network takes it or drops it by itself, and the Stake screen shows which.";
+
+/// What a step that changed since its review says: the step is not sent, and its review is shown
+/// again with today's figures.
+pub const STEP_CHANGED: &str = "Something changed since this was shown, so nothing was sent.";
+
+/// How a join is funded and what it makes, decided once for its review and carried unchanged to
+/// its Confirm: the step runs exactly as its review showed, or not at all.
 ///
-/// The whole coin goes into the record, less the fee: the transaction has no
-/// change. The fee starts at `first` atoms (the join's own payment leaves
-/// [`PoolCosts::join_create_fee`] for it; a coin left by an earlier join starts
-/// at the shared size's fee, [`PoolCosts::create`]) and covers the built
-/// transaction's own size at `fee` ([`settle_fee`]). A coin that would leave the
-/// record less than [`PoolCosts::least_record`] is refused before anything is
-/// signed with the staking key.
-pub fn build_delegation_create(
+/// A coin at the staking address is the wallet's like any other coin (the kit's wallet counts and
+/// spends it). A record is funded either by the coin this same join's own payment has just made, or
+/// by a confirmed coin already there holding at least a full join's amount and its fee and at most
+/// twice that ([`join_coins`]), the smallest such; the whole coin goes into the record (a record
+/// returns no change). Only a confirmed coin there is used, and never a larger one, such as
+/// a pool's payout: the join then pays an exact coin from the balance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JoinShape {
+    /// The coin at the staking address the record spends; `None`: the join's own payment makes it.
+    pub coin: Option<KeyCoin>,
+    /// What the payment pays the staking address (0 when a coin is used).
+    pub payment: u64,
+    /// What the membership holds once made.
+    pub record: u64,
+    /// The record transaction's fee.
+    pub fee: u64,
+}
+
+/// A join's rate at its Confirm against the one its review was priced at: any move, up or down,
+/// refuses ([`STEP_CHANGED`]), so the review is shown again with today's figures.
+pub fn rate_as_reviewed(reviewed: u64, now: u64) -> Result<()> {
+    if reviewed != now {
+        return Err(refusal(STEP_CHANGED));
+    }
+    Ok(())
+}
+
+/// A join at its Confirm: the plan made again from the coins at the staking address now
+/// ([`plan_join`]) must be the one its review showed, or nothing is sent ([`STEP_CHANGED`]). The
+/// reviewed coin gone (spent by another device) or a coin arriving that spares the payment both
+/// change it; a larger coin beside the reviewed one does not, as the smallest that serves is used.
+pub fn join_as_reviewed(coins: &[KeyCoin], fee: &StakeFee, reviewed: &JoinShape) -> Result<()> {
+    if &plan_join(coins, fee) != reviewed {
+        return Err(refusal(STEP_CHANGED));
+    }
+    Ok(())
+}
+
+/// The coins at the staking address a join may fund its record from, from the kit's list of the
+/// key's coins: explicit Sequence token coins, spendable now and confirmed.
+pub fn join_coins(coins: Vec<lwk_wollet::StakingKeyCoin>, asset: AssetId) -> Vec<KeyCoin> {
+    coins
+        .into_iter()
+        .filter(|c| c.asset == asset && !c.confidential && c.spendable && c.height.is_some())
+        .map(|c| KeyCoin { txid: c.outpoint.txid, vout: c.outpoint.vout, value: c.value })
+        .collect()
+}
+
+/// The join a review shows, from the confirmed coins at the staking address ([`join_coins`]) at
+/// `fee`, by the rule all three Sequentia wallets share:
+/// - the smallest coin of at least [`PoolCosts::least_join_coin`] (a full join's amount and its
+///   fee) and at most [`PoolCosts::most_join_coin`] (twice that): the whole coin, less the
+///   creation's fee, is the membership;
+/// - none: a payment of exactly the record and the creation's fee ([`PoolCosts::join_payment`]),
+///   whose own coin the record then spends.
+pub fn plan_join(coins: &[KeyCoin], fee: &StakeFee) -> JoinShape {
+    let costs = pool_costs(fee);
+    let mut usable: Vec<&KeyCoin> = coins
+        .iter()
+        .filter(|c| c.value >= costs.least_join_coin() && c.value <= costs.most_join_coin())
+        .collect();
+    usable.sort_by(|a, b| {
+        a.value
+            .cmp(&b.value)
+            .then_with(|| a.txid.cmp(&b.txid))
+            .then_with(|| a.vout.cmp(&b.vout))
+    });
+    if let Some(c) = usable.first() {
+        return JoinShape {
+            coin: Some((*c).clone()),
+            payment: 0,
+            record: c.value - costs.create,
+            fee: costs.create,
+        };
+    }
+    JoinShape {
+        coin: None,
+        payment: costs.join_payment(fee),
+        record: costs.join_record(),
+        fee: costs.join_create_fee(fee),
+    }
+}
+
+/// Build and sign the transaction creating a record for `signer` from `coin`, exactly as `shape`
+/// says (the whole coin less the fee is the membership; no change), with the staking key's
+/// statement over it, valid for the [`StakeChain::statement_blocks`] blocks after `tip`. Returns
+/// `(raw_hex, txid)`. Refused ([`STEP_CHANGED`]) before anything is sent when the coin no longer
+/// holds what the shape needs, or when the built transaction is larger than the fee shown pays for
+/// at `fee`: the step then goes back to its review.
+pub fn build_join_record(
     chain: &StakeChain,
     coin: &KeyCoin,
     controller_secret: &SecretKey,
     signer: &[u8],
     tip: u32,
     fee: &StakeFee,
-    first: u64,
+    shape: &JoinShape,
 ) -> Result<(String, Txid)> {
     let controller = public_bytes(controller_secret);
     check_signer(&controller, signer)?;
     let expiry_height = chain.statement_expiry(tip)?;
-    let costs = pool_costs(fee);
-    if coin.value < costs.least_join_coin() {
-        return Err(refusal(JOIN_COIN_SHORT));
+    if coin.value != shape.record + shape.fee || shape.record < pool_costs(fee).least_record() {
+        return Err(refusal(STEP_CHANGED));
     }
-    settle_fee(fee, first, |fee_atoms| {
-        let record_value = coin
-            .value
-            .checked_sub(fee_atoms)
-            .filter(|r| *r >= costs.least_record())
-            .ok_or_else(|| refusal(JOIN_COIN_SHORT))?;
-        build_delegation_create_tx(&DelegationCreatePlan {
-            coin_txid: coin.txid,
-            coin_vout: coin.vout,
-            coin_value: coin.value,
-            asset: chain.asset(),
-            controller_secret: *controller_secret,
-            signer: signer.to_vec(),
-            record_value,
-            change_spk: Script::new(),
-            fee_atoms,
-            dust_floor: DUST_FLOOR,
-            locktime: tip,
-            genesis_hash: chain.genesis(),
-            expiry_height,
-        })
-        .map_err(|e| anyhow!("{e:?}"))
+    let (raw, id) = build_delegation_create_tx(&DelegationCreatePlan {
+        coin_txid: coin.txid,
+        coin_vout: coin.vout,
+        coin_value: coin.value,
+        asset: chain.asset(),
+        controller_secret: *controller_secret,
+        signer: signer.to_vec(),
+        record_value: shape.record,
+        change_spk: Script::new(),
+        fee_atoms: shape.fee,
+        dust_floor: DUST_FLOOR,
+        locktime: tip,
+        genesis_hash: chain.genesis(),
+        expiry_height,
     })
+    .map_err(|e| anyhow!("{e:?}"))?;
+    if shape.fee < fee.atoms(vsize_of(&raw)?) {
+        return Err(refusal(STEP_CHANGED));
+    }
+    Ok((raw, id))
 }
 
 /// The coin `authorization`, this wallet's own payment, paid the staking key:
@@ -581,13 +847,14 @@ pub fn authorization_coin(
         .ok_or_else(|| anyhow!("this payment does not pay the staking key for a record"))
 }
 
-/// Finish a join: build the record from the coin the signed `authorization`
-/// pays the staking key, then broadcast the payment and the record, in that
-/// order. Returns the record transaction's id.
+/// A join funded by its own payment: build the record from the coin the signed `authorization`
+/// pays the staking address, exactly as `shape` says, then send the payment and the record, one
+/// after the other in this one action. Returns the record transaction's id.
 ///
-/// The record is built before anything is broadcast, so a join that cannot be
-/// finished sends nothing. If the payment goes out and the record does not, the
-/// coin waits at the staking key and [`join_with_key_coin`] finishes the join.
+/// Both are built and signed before either is sent, so a join that cannot be finished sends
+/// nothing, and nothing (no other send, no coin selection) can come between them. If the payment
+/// goes out and the record is refused, the error says so at once; the payment's coin is at the
+/// staking address, in the balance like any coin, and the next join may use it.
 pub fn join_with_signed(
     chain: &StakeChain,
     esplora_url: &str,
@@ -595,148 +862,72 @@ pub fn join_with_signed(
     controller_secret: &SecretKey,
     signer: &[u8],
     fee: &StakeFee,
-) -> Result<String> {
+    shape: &JoinShape,
+) -> Result<(String, Option<u32>)> {
     let coin = authorization_coin(chain, authorization, &public_bytes(controller_secret))?;
-    let costs = pool_costs(fee);
-    // The payment left the record's creation its fee: start there, so that the
-    // record holds what the join's confirmation said. A payment made at another
-    // rate starts within the shared size's bounds and settles as usual.
-    let first = coin
-        .value
-        .saturating_sub(costs.join_record())
-        .clamp(costs.create, costs.join_create_fee(fee));
-    let (create_hex, create_id) = build_delegation_create(
+    if shape.coin.is_some() || coin.value != shape.payment {
+        return Err(refusal(STEP_CHANGED));
+    }
+    let (create_hex, create_id) = build_join_record(
         chain,
         &coin,
         controller_secret,
         signer,
         tip_height(esplora_url),
         fee,
-        first,
+        shape,
     )?;
     let auth_hex = lwk_wollet::elements::encode::serialize_hex(authorization);
     broadcast(esplora_url, &auth_hex)?;
-    let sent = broadcast(esplora_url, &create_hex)?;
-    if sent != create_id.to_string() {
-        return Err(anyhow!(
-            "the explorer accepted {sent}, not the record {create_id}"
-        ));
+    match send_step(esplora_url, &create_hex, &create_id) {
+        Sending::Sent(id) => Ok((id, statement_expiry_in(&create_hex))),
+        Sending::Refused(_) => Err(refusal(JOIN_HALF)),
+        // It may be out: reported as sent, so the wallet keeps it waiting until it reads how it ended.
+        Sending::NotKnown(_) => Ok((create_id.to_string(), statement_expiry_in(&create_hex))),
     }
-    Ok(sent)
 }
 
-/// The coin a join finishes from, among `coins` (this wallet's [`join_coins`]):
-/// the largest holding at least [`PoolCosts::least_join_coin`] at the rate in
-/// force, or `None` when none does and the join pays afresh. The app reads the
-/// same rule ([`crate::api::join_plan`]), so what it says a join uses is what
-/// the join uses.
-pub fn join_coin_to_use(coins: &[KeyCoin], costs: &PoolCosts) -> Option<KeyCoin> {
-    coins
+/// The expiry height signed into the statement of a record transaction (`raw_hex`), or `None`
+/// when it carries none.
+pub fn statement_expiry_in(raw_hex: &str) -> Option<u32> {
+    let tx: Transaction =
+        lwk_wollet::elements::encode::deserialize(&Vec::<u8>::from_hex(raw_hex).ok()?).ok()?;
+    tx.output
         .iter()
-        .filter(|c| c.value >= costs.least_join_coin())
-        .max_by_key(|c| c.value)
-        .cloned()
+        .find_map(|o| lwk_wollet::parse_record_statement(&o.script_pubkey).map(|(_, exp, _)| exp))
 }
 
-/// Finish a join whose record never went out, or was never mined before its
-/// statement expired: create the record from the coin [`join_coin_to_use`]
-/// picks among the coins that join paid the staking key ([`join_coins`]), the
-/// whole coin less the fee, with a statement signed now. Returns the record
-/// transaction's id, or `None` when there is no such coin and the join starts
-/// with a payment.
-///
-/// `sent` names the transactions this wallet sent. Other coins at that key (a
-/// split pool's payouts, a block's reward, anyone's payment) are left alone:
-/// they are not what the user asked to spend, and a reward can still be
-/// waiting out its maturity. A coin of this wallet's too small at today's fees
-/// is left where it is, still the wallet's and still counted.
-pub fn join_with_key_coin(
+/// What a join says when its payment went out and its record was refused.
+pub const JOIN_HALF: &str = "The payment for this join went out, but the network refused the membership itself, so this \
+join did not happen. Nothing more was paid for it; your balance shows what you hold. You can try again.";
+
+/// A join funded by a coin already at the staking address (`shape.coin`): build its record
+/// exactly as `shape` says and send it. Returns the record transaction's id.
+pub fn join_from_coin(
     chain: &StakeChain,
     esplora_url: &str,
     controller_secret: &SecretKey,
     signer: &[u8],
     fee: &StakeFee,
-    sent: &std::collections::HashSet<Txid>,
-) -> Result<Option<String>> {
-    let controller = public_bytes(controller_secret);
-    check_signer(&controller, signer)?;
-    let tip = tip_height(esplora_url);
-    let costs = pool_costs(fee);
-    let Some(coin) = join_coin_to_use(&join_coins(chain, esplora_url, &controller, sent)?, &costs)
-    else {
-        return Ok(None);
-    };
-    let (hex, _) = build_delegation_create(
+    shape: &JoinShape,
+) -> Result<(String, Option<u32>)> {
+    let coin = shape.coin.clone().ok_or_else(|| refusal(STEP_CHANGED))?;
+    let (hex, _) = build_join_record(
         chain,
         &coin,
         controller_secret,
         signer,
-        tip,
+        tip_height(esplora_url),
         fee,
-        costs.create,
+        shape,
     )?;
-    Ok(Some(broadcast(esplora_url, &hex)?))
-}
-
-/// The coins a join paid the staking key and no record has spent yet: the
-/// explicit Sequence token coins at its `P2WPKH` that a transaction this wallet
-/// sent paid (`sent`, the wallet's own transactions that spend a coin of its
-/// own, never a block's reward). That is what makes a coin a join's, whatever
-/// its amount and whichever wallet of this phrase made the join. The wallet's
-/// own descriptor never sees that key, so these are what the wallet counts and
-/// finishes; a coin a record spends in the mempool is not among them.
-pub fn join_coins(
-    chain: &StakeChain,
-    esplora_url: &str,
-    controller: &[u8],
-    sent: &std::collections::HashSet<Txid>,
-) -> Result<Vec<KeyCoin>> {
-    let mut coins = key_coins(chain, esplora_url, controller)?;
-    coins.retain(|c| sent.contains(&c.txid));
-    Ok(coins)
-}
-
-/// The transactions this wallet sent: those spending at least one of its own
-/// coins. A block's reward spends none, so it is never among them.
-pub fn sent_by_wallet(wollet: &Wollet) -> Result<std::collections::HashSet<Txid>> {
-    Ok(wollet
-        .transactions()
-        .map_err(|e| anyhow!("{e:?}"))?
-        .into_iter()
-        .filter(|t| !t.tx.is_coinbase() && t.inputs.iter().any(|i| i.is_some()))
-        .map(|t| t.txid)
-        .collect())
-}
-
-/// The unspent coins of the staking key at its `P2WPKH`, per the explorer.
-pub fn key_coins(chain: &StakeChain, esplora_url: &str, controller: &[u8]) -> Result<Vec<KeyCoin>> {
-    let script = p2wpkh_script_pubkey(controller);
-    let list = get_json(
-        esplora_url,
-        &format!("scripthash/{}/utxo", scripthash(&script)),
-    )?;
-    let asset = chain.asset().to_string();
-    let mut out = Vec::new();
-    for u in list.as_array().cloned().unwrap_or_default() {
-        // A blinded coin has no readable value or asset; the record could not
-        // be built from it anyway.
-        if u.get("asset").and_then(|a| a.as_str()) != Some(asset.as_str()) {
-            continue;
-        }
-        let (Some(txid), Some(vout), Some(value)) = (
-            u.get("txid").and_then(|v| v.as_str()),
-            u.get("vout").and_then(|v| v.as_u64()),
-            u.get("value").and_then(|v| v.as_u64()),
-        ) else {
-            continue;
-        };
-        out.push(KeyCoin {
-            txid: delegation_txid_from_hex(txid).map_err(|e| anyhow!("{e:?}"))?,
-            vout: vout as u32,
-            value,
-        });
+    let bytes = Vec::<u8>::from_hex(&hex).map_err(|e| anyhow!("{e:?}"))?;
+    let id = lwk_wollet::elements::encode::deserialize::<Transaction>(&bytes).map_err(|e| anyhow!("{e:?}"))?.txid();
+    match send_step(esplora_url, &hex, &id) {
+        Sending::Sent(id) => Ok((id, statement_expiry_in(&hex))),
+        Sending::Refused(why) => Err(anyhow!("the network refused the membership: {}", why.trim())),
+        Sending::NotKnown(_) => Ok((id.to_string(), statement_expiry_in(&hex))),
     }
-    Ok(out)
 }
 
 /// The records of `controller` among the wallet's own transactions: those it
@@ -882,6 +1073,9 @@ pub fn find_delegation_from(
         (String, u32),
         (Option<u32>, DelegationRecord, bool),
     > = Default::default();
+    // The wallet's own history first, then the explorer's: a record both name is taken as the
+    // explorer gives it (a copy the wallet still holds as unconfirmed never makes a mined record
+    // read as waiting); the wallet's adds only records the explorer did not name.
     for (h, rec) in history
         .into_iter()
         .chain(records_in_key_history(esplora_url, controller)?)
@@ -942,6 +1136,97 @@ pub fn find_delegation_from(
         }
     }
     Ok(None)
+}
+
+/// A record of this key waiting for the network: its transaction, its pool, the expiry signed
+/// into its statement (`None`: it carries none, as a record made by an earlier wallet version),
+/// and whether it moves an existing membership (it spends a record) or joins (it spends a coin of
+/// the staking address).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitingRecord {
+    pub txid: String,
+    pub signer: String,
+    pub expiry: Option<u32>,
+    pub moves: bool,
+    /// What the record holds: the Sequence token counted at the staking key while it waits.
+    pub vout: u32,
+    pub value: u64,
+}
+
+/// Where this key stands with pools, read from the chain and the mempool, never from storage:
+/// `live`, the mined record in force (in a pool); `waiting`, a record of this key the network has
+/// not mined yet (the join or the move in flight, or another device's); the explorer's tip. A
+/// lookup that does not answer is an error, never "in no pool". A key has at most one record on
+/// the chain, so there is never an older one to show.
+#[derive(Debug, Clone)]
+pub struct StakingRead {
+    pub live: Option<DelegationRecord>,
+    pub waiting: Option<WaitingRecord>,
+    pub tip: u32,
+}
+
+/// [`StakingRead`] for `controller`: [`find_delegation_from`] for the record in force, and the
+/// staking address's history for a join still waiting beside it.
+pub fn read_staking(
+    esplora_url: &str,
+    controller: &[u8],
+    history: Vec<(Option<u32>, DelegationRecord)>,
+    probe_signers: Vec<String>,
+) -> Result<StakingRead> {
+    let tip = tip_height(esplora_url);
+    if tip == 0 {
+        return Err(anyhow!("could not read the chain's tip"));
+    }
+    let found = find_delegation_from(esplora_url, controller, history, probe_signers)?;
+    let (live, mut pending) = match found {
+        Some(r) if r.confirmed => (Some(r), None),
+        Some(r) => (None, Some(r)),
+        None => (None, None),
+    };
+    if pending.is_none() {
+        pending = records_in_key_history(esplora_url, controller)?
+            .into_iter()
+            .map(|(_, r)| r)
+            .find(|r| !r.confirmed && live.as_ref().is_none_or(|l| l.txid != r.txid));
+    }
+    let waiting = match pending {
+        Some(r) => Some(waiting_of(esplora_url, &r)?),
+        None => None,
+    };
+    Ok(StakingRead { live, waiting, tip })
+}
+
+/// A waiting record as the wallet shows it, read from its own transaction.
+fn waiting_of(esplora_url: &str, r: &DelegationRecord) -> Result<WaitingRecord> {
+    let tx = get_json(esplora_url, &format!("tx/{}", r.txid))?;
+    let script_at = |o: &serde_json::Value| {
+        o.get("scriptpubkey")
+            .and_then(|v| v.as_str())
+            .and_then(|h| Vec::<u8>::from_hex(h).ok())
+            .map(Script::from)
+    };
+    let expiry = tx
+        .get("vout")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(script_at)
+        .find_map(|spk| lwk_wollet::parse_record_statement(&spk).map(|(_, exp, _)| exp));
+    let moves = tx
+        .get("vin")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|i| i.get("prevout").and_then(script_at))
+        .any(|spk| parse_delegation_script(&spk).is_some());
+    Ok(WaitingRecord {
+        txid: r.txid.clone(),
+        signer: r.signer.clone(),
+        expiry,
+        moves,
+        vout: r.vout,
+        value: r.value,
+    })
 }
 
 /// Spend the delegation record `rec`: move to `rotate_to`, or leave (`None`),
@@ -1474,9 +1759,78 @@ pub fn build_claim(
 }
 
 /// Broadcast a raw transaction through the explorer. Returns its txid.
+/// How a step's transaction fared when sent: taken (its id), refused by the network in its own
+/// words (nothing of it is out), or not known (the answer was lost: it may be out).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sending {
+    Sent(String),
+    Refused(String),
+    NotKnown(String),
+}
+
+/// Send a step's transaction through the explorer, telling a refusal (the explorer answered, not
+/// 2xx, with the node's reason, a 4xx) from an answer that never came or a 5xx, after which the
+/// transaction may be out. A transaction the explorer then holds is taken.
+pub fn send_step(esplora_url: &str, tx_hex: &str, txid: &Txid) -> Sending {
+    let url = format!("{}/tx", esplora_url.trim_end_matches('/'));
+    let answer = client(30).and_then(|c| {
+        let mut req = c.post(&url).body(tx_hex.to_string());
+        if let Some(auth) = crate::auth_header() {
+            req = req.header("Authorization", auth);
+        }
+        req.send().map_err(|e| anyhow!("{e:?}"))
+    });
+    let held = || matches!(tx_status(esplora_url, &txid.to_string()), Ok((true, _)));
+    match answer {
+        Ok(r) if r.status().is_success() => {
+            let id = r.text().unwrap_or_default().trim().to_string();
+            if id == txid.to_string() || held() {
+                Sending::Sent(txid.to_string())
+            } else {
+                Sending::NotKnown(format!("the explorer answered {id}"))
+            }
+        }
+        Ok(r) if r.status().is_client_error() => {
+            let why = r.text().unwrap_or_default();
+            if held() {
+                Sending::Sent(txid.to_string())
+            } else {
+                Sending::Refused(why)
+            }
+        }
+        Ok(r) => {
+            if held() { Sending::Sent(txid.to_string()) } else { Sending::NotKnown(format!("the explorer answered {}", r.status())) }
+        }
+        Err(e) => {
+            if held() { Sending::Sent(txid.to_string()) } else { Sending::NotKnown(e.to_string()) }
+        }
+    }
+}
+
 pub fn broadcast(esplora_url: &str, tx_hex: &str) -> Result<String> {
     lwk_wollet::btc::xchain::blocking::seq_broadcast(esplora_url, tx_hex)
         .map_err(|e| anyhow!("{e:?}"))
+}
+
+/// Whether the explorer knows transaction `txid` (in a block or its mempool), and if so whether it
+/// is mined: (known, mined). Read from `/tx/:txid`, which answers 404 for a transaction it does
+/// not hold; `/tx/:txid/status` cannot tell, as it answers "unconfirmed" for any txid at all. Any
+/// answer but 200 or 404 is an error.
+pub fn tx_status(esplora_url: &str, txid: &str) -> Result<(bool, bool)> {
+    let resp = get(esplora_url, &format!("tx/{txid}"), 30)?;
+    if resp.status().as_u16() == 404 {
+        return Ok((false, false));
+    }
+    if !resp.status().is_success() {
+        return Err(anyhow!("esplora /tx/{txid} returned {}", resp.status()));
+    }
+    let v: serde_json::Value = resp.json().map_err(|e| anyhow!("{e:?}"))?;
+    let confirmed = v
+        .get("status")
+        .and_then(|s| s.get("confirmed"))
+        .and_then(|c| c.as_bool())
+        .ok_or_else(|| anyhow!("esplora /tx/{txid} gave no status"))?;
+    Ok((true, confirmed))
 }
 
 /// The Electrum-style scripthash this explorer indexes by: the FORWARD sha256 of
@@ -1556,6 +1910,33 @@ fn scripthash_utxos(esplora_url: &str, scripthash: &str) -> Result<Vec<Utxo>> {
 }
 
 /// Whether an outpoint has been spent, per the explorer.
+/// Who spends the coin `txid:vout`, as the explorer has it (in a block or its mempool): `None`
+/// while it is unspent, else the spending transaction's id. An answer it cannot read is an error.
+pub fn coin_spender(esplora_url: &str, txid: &str, vout: u32) -> Result<Option<String>> {
+    let v = get_json(esplora_url, &format!("tx/{txid}/outspend/{vout}"))?;
+    match v.get("spent").and_then(|s| s.as_bool()) {
+        Some(false) => Ok(None),
+        Some(true) => v
+            .get("txid")
+            .and_then(|t| t.as_str())
+            .map(|t| Some(t.to_string()))
+            .ok_or_else(|| anyhow!("esplora outspend gave no spender")),
+        None => Err(anyhow!("esplora outspend gave no answer")),
+    }
+}
+
+/// A transaction as the explorer holds it, in hex, or `None` when it does not hold it.
+pub fn tx_hex(esplora_url: &str, txid: &str) -> Result<Option<String>> {
+    let resp = get(esplora_url, &format!("tx/{txid}/hex"), 30)?;
+    if resp.status().as_u16() == 404 {
+        return Ok(None);
+    }
+    if !resp.status().is_success() {
+        return Err(anyhow!("esplora /tx/{txid}/hex returned {}", resp.status()));
+    }
+    Ok(Some(resp.text().map_err(|e| anyhow!("{e:?}"))?.trim().to_string()))
+}
+
 fn outpoint_is_spent(esplora_url: &str, txid: &str, vout: u32) -> Result<bool> {
     let v = get_json(esplora_url, &format!("tx/{txid}/outspend/{vout}"))?;
     Ok(v.get("spent").and_then(|s| s.as_bool()).unwrap_or(false))
@@ -1714,7 +2095,7 @@ mod tests {
                     vout: 1,
                     value: costs.join_payment(&fee),
                 };
-                let join = build_delegation_create(&chain, &coin, &sk, &pool, tip, &fee, costs.join_create_fee(&fee));
+                let join = build_join_record(&chain, &coin, &sk, &pool, tip, &fee, &plan_join(&[], &fee));
                 let mv = build_delegation_spend(
                     &chain,
                     &record(costs.join_record(), &pool),
@@ -1766,7 +2147,7 @@ mod tests {
                 vout: 1,
                 value: costs.join_payment(&fee),
             };
-            let (raw, _) = build_delegation_create(&chain, &coin, &sk, &pool, 9, &fee, costs.join_create_fee(&fee))
+            let (raw, _) = build_join_record(&chain, &coin, &sk, &pool, 9, &fee, &plan_join(&[], &fee))
                 .unwrap();
             let tx: Transaction = lwk_wollet::elements::encode::deserialize(
                 &Vec::<u8>::from_hex(&raw).unwrap(),
@@ -1779,52 +2160,117 @@ mod tests {
         }
     }
 
-    /// A coin an earlier join left at the staking key, whatever it holds above
-    /// the least a join needs, goes wholly into the record: never a change
-    /// output, so never change below what the network relays (RV155 R2). Every
-    /// excess in the band that used to leave sub-dust change is built.
+    /// A coin at the staking address funds a join, wholly: the record takes the coin less the
+    /// creation's fee and nothing returns as change. The record and the fee are what the plan
+    /// said, and the fee covers the built size, from the least coin a join takes to the most.
     #[test]
-    fn a_waiting_coin_goes_wholly_into_the_record() {
+    fn a_coin_at_the_staking_address_funds_a_join_as_planned() {
         let chain = StakeChain::testnet();
         let sk = SecretKey::from_slice(&[7u8; 32]).unwrap();
         let pool = public_bytes(&SecretKey::from_slice(&[8u8; 32]).unwrap());
-        for rate in [13_000_000, 10_000_000, 17_469_477] {
+        for rate in [13_000_000, 10_000_000, 17_469_477, 100_000_000] {
             let fee = StakeFee::at_node_rate(rate).unwrap();
             let costs = pool_costs(&fee);
-            let base = costs.join_record() + costs.create;
-            for extra in [0, 1, 999, 2_000, 2_500, 3_000, 50_000] {
-                let coin = KeyCoin {
-                    txid: Txid::from_slice(&[3u8; 32]).unwrap(),
-                    vout: 1,
-                    value: base + extra,
-                };
-                let (raw, _) = build_delegation_create(&chain, &coin, &sk, &pool, 9, &fee, costs.create)
-                    .unwrap_or_else(|e| panic!("rate {rate}, {extra} over: {e}"));
-                let tx: Transaction = lwk_wollet::elements::encode::deserialize(
-                    &Vec::<u8>::from_hex(&raw).unwrap(),
-                )
-                .unwrap();
-                assert_eq!(tx.output.len(), 3, "rate {rate}, {extra} over: no change");
-                assert_eq!(value_out(&raw) + fee_of(&raw), coin.value);
-                assert!(fee_of(&raw) >= fee.atoms(vsize_of(&raw).unwrap()));
+            let (least, most) = (costs.least_join_coin(), costs.most_join_coin());
+            for value in [least, least + 1, least + 999, costs.join_payment(&fee), most - 1, most] {
+                let coin = KeyCoin { txid: Txid::from_slice(&[3u8; 32]).unwrap(), vout: 1, value };
+                let shape = plan_join(&[coin.clone()], &fee);
+                assert_eq!(shape.coin.as_ref(), Some(&coin), "rate {rate}, coin {value}: the coin is used");
+                assert_eq!(shape.payment, 0);
+                let (raw, _) = build_join_record(&chain, &coin, &sk, &pool, 9, &fee, &shape)
+                    .unwrap_or_else(|e| panic!("rate {rate}, coin {value}: {e}"));
+                let tx: Transaction = lwk_wollet::elements::encode::deserialize(&Vec::<u8>::from_hex(&raw).unwrap()).unwrap();
+                assert_eq!(tx.output.len(), 3, "rate {rate}, coin {value}: record, statement, fee; no change");
+                assert_eq!(value_out(&raw), shape.record);
+                assert_eq!(shape.record + shape.fee, coin.value, "the whole coin");
+                assert_eq!(fee_of(&raw), shape.fee);
+                assert!(fee_of(&raw) >= fee.atoms(vsize_of(&raw).unwrap()), "the fee shown covers the built size");
             }
         }
     }
 
-    /// The coin a join finishes from: the largest that makes a membership at
-    /// today's fees; a coin too small is never used, so the join pays afresh.
+    /// The join a review shows, by the rule the three wallets share: the smallest coin at the
+    /// staking address that makes a membership and is at most twice what a join puts in (plus the
+    /// creation's fee), whatever left it there; a payment of exactly a join's amount when none fits,
+    /// so a large coin such as a pool's payout is never locked into a record.
     #[test]
-    fn a_join_uses_the_largest_coin_that_makes_a_membership() {
-        let costs = pool_costs(&StakeFee::new(2_000, 100_000_000).unwrap());
+    fn a_join_uses_the_smallest_coin_that_makes_a_membership() {
+        let fee = StakeFee::new(2_000, 100_000_000).unwrap();
+        let costs = pool_costs(&fee);
         let c = |n: u8, value: u64| KeyCoin { txid: Txid::from_slice(&[n; 32]).unwrap(), vout: 0, value };
         let least = costs.least_join_coin();
-        assert_eq!(join_coin_to_use(&[c(1, least - 1)], &costs), None);
-        assert_eq!(join_coin_to_use(&[c(1, least)], &costs), Some(c(1, least)));
+        let most = costs.most_join_coin();
+        assert_eq!((least, most), (100_740, 201_480), "at par: a full join and its fee, and twice that");
+        assert_eq!(plan_join(&[c(1, least - 1)], &fee).coin, None, "too small: a payment");
+        assert_eq!(plan_join(&[c(1, least - 1)], &fee).payment, costs.join_payment(&fee));
+        assert_eq!(plan_join(&[c(1, least)], &fee).coin, Some(c(1, least)));
+        assert_eq!(plan_join(&[c(1, most)], &fee).coin, Some(c(1, most)), "at the cap");
+        let payout = plan_join(&[c(1, most + 1)], &fee);
+        assert_eq!((payout.coin, payout.payment), (None, costs.join_payment(&fee)), "above the cap: never locked in");
+        assert_eq!(plan_join(&[c(1, least - 1), c(2, 500_000), c(3, 100_740)], &fee).coin, Some(c(3, 100_740)));
+        assert_eq!(plan_join(&[c(2, 5_000_000), c(3, 150_000), c(4, 120_000)], &fee).coin, Some(c(4, 120_000)));
+        assert_eq!(plan_join(&[], &fee).coin, None);
+    }
+
+    /// A step runs exactly as its review showed or not at all: a coin that no longer holds what
+    /// the plan says, or a rate that rose so the fee shown no longer covers the built size, is
+    /// refused with nothing built to send.
+    #[test]
+    fn a_join_runs_as_planned_or_not_at_all() {
+        let chain = StakeChain::testnet();
+        let sk = SecretKey::from_slice(&[7u8; 32]).unwrap();
+        let pool = public_bytes(&SecretKey::from_slice(&[8u8; 32]).unwrap());
+        let fee = StakeFee::at_node_rate(17_469_477).unwrap();
+        let shape = plan_join(&[], &fee);
+        let coin = |value: u64| KeyCoin { txid: Txid::from_slice(&[3u8; 32]).unwrap(), vout: 1, value };
+        let changed = format!("{REFUSAL_MARK}{STEP_CHANGED}");
+        let e = build_join_record(&chain, &coin(shape.payment - 1), &sk, &pool, 9, &fee, &shape).unwrap_err();
+        assert_eq!(e.to_string(), changed, "a coin smaller than the plan");
+        let dearer = StakeFee::at_node_rate(17_469_477 / 2).unwrap();
+        let e = build_join_record(&chain, &coin(shape.payment), &sk, &pool, 9, &dearer, &shape).unwrap_err();
+        assert_eq!(e.to_string(), changed, "the rate rose: the fee shown no longer covers the size");
+        build_join_record(&chain, &coin(shape.payment), &sk, &pool, 9, &fee, &shape).unwrap();
+    }
+
+    /// A join is sent as its review showed or not at all: the rate moved
+    /// either way, the reviewed coin spent by another device, and a coin arriving that spares the
+    /// reviewed payment each refuse; a larger coin added beside the reviewed one does not change
+    /// the plan, which still uses the smallest coin that serves.
+    #[test]
+    fn a_join_is_bound_to_its_review() {
+        let changed = format!("{REFUSAL_MARK}{STEP_CHANGED}");
+        let rate = 17_469_477u64;
+        assert_eq!(rate_as_reviewed(rate, rate * 2).unwrap_err().to_string(), changed, "the rate rose");
+        assert_eq!(rate_as_reviewed(rate, rate / 2).unwrap_err().to_string(), changed, "the rate fell");
+        rate_as_reviewed(rate, rate).unwrap();
+
+        let fee = StakeFee::at_node_rate(rate).unwrap();
+        let coin = |n: u8, value: u64| KeyCoin { txid: Txid::from_slice(&[n; 32]).unwrap(), vout: 0, value };
+        let reviewed_coin = coin(1, 120_000);
+        let reviewed = plan_join(&[reviewed_coin.clone()], &fee);
+        assert_eq!(reviewed.coin.as_ref(), Some(&reviewed_coin));
+        join_as_reviewed(&[reviewed_coin.clone()], &fee, &reviewed).unwrap();
+
+        // Spent meanwhile by another device: refused.
+        assert_eq!(join_as_reviewed(&[], &fee, &reviewed).unwrap_err().to_string(), changed, "coin spent");
+        // A larger coin added by another device: the reviewed coin is still the one used.
+        join_as_reviewed(&[coin(2, 150_000), reviewed_coin.clone()], &fee, &reviewed).unwrap();
+        // So is a payout too large to be locked into a record.
+        join_as_reviewed(&[coin(5, 5_000_000), reviewed_coin.clone()], &fee, &reviewed).unwrap();
+        // The same plan priced at another rate is not the reviewed one.
+        let dearer = StakeFee::at_node_rate(rate / 2).unwrap();
         assert_eq!(
-            join_coin_to_use(&[c(1, least - 1), c(2, 5_000), c(3, 100_740)], &costs),
-            Some(c(3, 100_740))
+            join_as_reviewed(&[reviewed_coin.clone()], &dearer, &reviewed).unwrap_err().to_string(),
+            changed,
+            "the rate moved: the plan's fee and record differ"
         );
-        assert_eq!(join_coin_to_use(&[], &costs), None);
+
+        // A payment reviewed, and a coin that makes a membership arrives: refused, so it is not
+        // paid twice; a coin too small to make one changes nothing.
+        let pay = plan_join(&[], &fee);
+        assert!(pay.coin.is_none() && pay.payment > 0);
+        assert_eq!(join_as_reviewed(&[coin(3, 200_000)], &fee, &pay).unwrap_err().to_string(), changed);
+        join_as_reviewed(&[coin(4, 100)], &fee, &pay).unwrap();
     }
 
     /// The thresholds, priced from the sizes the web wallet carries (create 370,
@@ -1837,7 +2283,7 @@ mod tests {
         assert_eq!(par.move_, 826, "a move");
         assert_eq!(par.least_record(), 1_826, "the least a membership keeps");
         assert_eq!(par.join_record(), 100_000, "what a join puts in");
-        assert_eq!(par.least_join_coin(), 2_566, "the least coin a join finishes from");
+        assert_eq!(par.least_join_coin(), 100_740, "the least coin a join takes: a full join and its fee");
         assert_eq!(par.floor_leave, 24, "a leave at the network's minimum");
         let fee = StakeFee::at_node_rate(17_469_477).unwrap();
         let today = pool_costs(&fee);
@@ -1847,7 +2293,7 @@ mod tests {
         );
         assert_eq!(
             (today.least_record(), today.join_record(), today.least_join_coin(), today.join_payment(&fee)),
-            (5_729, 100_000, 9_965, 104_236)
+            (5_729, 100_000, 104_236, 104_236)
         );
     }
 
@@ -1897,7 +2343,7 @@ mod tests {
                 vout: 1,
                 value: costs.join_payment(&fee),
             };
-            let (raw, _) = build_delegation_create(&chain, &coin, &sk, &pools[0], tip, &fee, costs.join_create_fee(&fee))
+            let (raw, _) = build_join_record(&chain, &coin, &sk, &pools[0], tip, &fee, &plan_join(&[], &fee))
                 .unwrap();
             let mut value = value_out(&raw);
             assert!(value >= costs.least_record(), "rate {rate}: joined with {value}");
@@ -1940,7 +2386,7 @@ mod tests {
     /// A leave pays the wallet's rate when the membership holds it; otherwise
     /// all it holds above the dust floor that comes back, down to the network's
     /// minimum on its own size; only below that is it refused, in plain words,
-    /// before anything is sent (KR218 F1, RV155 R6). A move from such a record
+    /// before anything is sent. A move from such a record
     /// is refused.
     #[test]
     fn a_leave_pays_down_to_the_network_minimum() {
@@ -1971,7 +2417,7 @@ mod tests {
             let e = leave(DUST_FLOOR + costs.floor_leave - 1, &fee).unwrap_err().to_string();
             assert_eq!(e, format!("{REFUSAL_MARK}{LEAVE_UNAFFORDABLE}"), "rate {rate}");
             assert_eq!(least_back(rate), DUST_FLOOR, "rate {rate}: 1,000 atoms are not dust");
-            // A rate rise of KR218's size (halving the token's rate) on a
+            // A rate rise of that size (halving the token's rate) on a
             // record that could no longer pay the wallet's rate: still left.
             let low = StakeFee::at_node_rate(rate / 2).unwrap();
             let value = DUST_FLOOR + pool_costs(&low).leave - 1;
@@ -2005,33 +2451,183 @@ mod tests {
         assert_eq!(e, format!("{REFUSAL_MARK}{LEAVE_UNAFFORDABLE}"), "23,000 above the dust: under the 24,000 minimum");
     }
 
-    /// A coin too small to leave a record able to pay for a move is refused
-    /// with the plain refusal, before anything is signed.
+    /// A coin too small to make a membership is never planned for: the join pays afresh, and the
+    /// coin stays in the balance.
     #[test]
-    fn a_join_coin_short_of_the_reserve_is_refused() {
-        let chain = StakeChain::testnet();
-        let sk = SecretKey::from_slice(&[7u8; 32]).unwrap();
-        let pool = public_bytes(&SecretKey::from_slice(&[8u8; 32]).unwrap());
+    fn a_coin_short_of_a_membership_is_not_used() {
         for rate in D1_RATES {
             let fee = StakeFee::at_node_rate(rate).unwrap();
             let costs = pool_costs(&fee);
-            let coin = KeyCoin {
-                txid: Txid::from_slice(&[3u8; 32]).unwrap(),
-                vout: 1,
-                value: costs.least_join_coin() - 1,
-            };
-            let e = build_delegation_create(&chain, &coin, &sk, &pool, 200_000, &fee, costs.create)
-                .unwrap_err()
-                .to_string();
-            assert_eq!(e, format!("{REFUSAL_MARK}{JOIN_COIN_SHORT}"));
+            let coin = KeyCoin { txid: Txid::from_slice(&[3u8; 32]).unwrap(), vout: 1, value: costs.least_join_coin() - 1 };
+            let shape = plan_join(&[coin], &fee);
+            assert_eq!(shape.coin, None, "rate {rate}");
+            assert_eq!(shape.payment, costs.join_payment(&fee));
         }
+    }
+
+    /// A join takes a coin at the staking address only when it is confirmed. Only the
+    /// Sequence token, explicit, spendable now.
+    #[test]
+    fn a_join_uses_only_a_confirmed_coin() {
+        let asset = StakeChain::testnet().asset();
+        let other = AssetId::from_slice(&[9u8; 32]).unwrap();
+        let k = |n: u8, height: Option<u32>, asset: AssetId, confidential: bool, spendable: bool| lwk_wollet::StakingKeyCoin {
+            outpoint: lwk_wollet::elements::OutPoint::new(Txid::from_slice(&[n; 32]).unwrap(), 0),
+            asset,
+            value: 120_000,
+            height,
+            confidential,
+            coinbase: false,
+            blocks_to_spend: if spendable { 0 } else { 5 },
+            spendable,
+        };
+        let coins = join_coins(
+            vec![
+                k(1, None, asset, false, true),          // a stranger's payment, unconfirmed
+                k(2, Some(9), other, false, true),       // another asset
+                k(3, Some(9), asset, true, true),        // confidential
+                k(4, Some(9), asset, false, false),      // a reward not yet spendable
+                k(5, Some(9), asset, false, true),       // the one a join may use
+            ],
+            asset,
+        );
+        assert_eq!(coins.iter().map(|c| c.txid).collect::<Vec<_>>(), vec![Txid::from_slice(&[5u8; 32]).unwrap()]);
+        let fee = StakeFee::new(2_000, 100_000_000).unwrap();
+        assert_eq!(plan_join(&join_coins(vec![k(1, None, asset, false, true)], asset), &fee).coin, None, "unconfirmed: a payment");
+    }
+
+    /// A step with a pool is never replaced by another part of the wallet: a record, its
+    /// statement and a payment to the staking address mark one; an ordinary send does not.
+    #[test]
+    fn a_pool_step_is_known_by_its_outputs() {
+        let me = public_bytes(&SecretKey::from_slice(&[7u8; 32]).unwrap());
+        let pool = public_bytes(&SecretKey::from_slice(&[8u8; 32]).unwrap());
+        let asset = StakeChain::testnet().asset();
+        let out = |spk: Script| lwk_wollet::elements::TxOut {
+            asset: lwk_wollet::elements::confidential::Asset::Explicit(asset),
+            value: Value::Explicit(1_000),
+            nonce: lwk_wollet::elements::confidential::Nonce::Null,
+            script_pubkey: spk,
+            witness: Default::default(),
+        };
+        let tx = |outs: Vec<lwk_wollet::elements::TxOut>| Transaction {
+            version: 2,
+            lock_time: lwk_wollet::elements::LockTime::ZERO,
+            input: vec![],
+            output: outs,
+        };
+        assert!(is_pool_step(&tx(vec![out(sequentia_delegation_script(&me, &pool))]), &me), "a record");
+        assert!(is_pool_step(&tx(vec![out(p2wpkh_script_pubkey(&me))]), &me), "a payment to the staking address");
+        assert!(!is_pool_step(&tx(vec![out(p2wpkh_script_pubkey(&pool))]), &me), "an ordinary send");
+    }
+
+    /// A join's payment spends only confirmed, explicit coins of the stake's asset, largest first:
+    /// no other asset, no confidential coin, no unconfirmed coin, whoever made it.
+    #[test]
+    fn a_payment_spends_only_confirmed_explicit_coins_of_the_stake() {
+        use lwk_wollet::elements::OutPoint;
+        let stake = StakeChain::testnet().asset();
+        let other = AssetId::from_slice(&[9u8; 32]).unwrap();
+        let o = |n: u8| OutPoint::new(Txid::from_slice(&[n; 32]).unwrap(), 0);
+        let coins = vec![
+            (o(1), stake, true, Some(10), 50_000),
+            (o(2), stake, true, Some(11), 900_000),
+            (o(3), stake, true, None, 5_000_000),   // unconfirmed, even the wallet's own
+            (o(4), stake, false, Some(12), 7_000_000), // confidential
+            (o(5), other, true, Some(12), 8_000_000),  // another asset
+            (o(6), stake, true, Some(13), 200_000),
+        ];
+        assert_eq!(payment_coins(&coins, stake), vec![(o(2), 900_000), (o(6), 200_000), (o(1), 50_000)]);
+    }
+
+    /// The payment takes the fewest coins that cover it: the first one, then the first two, and so
+    /// on; when none do but the balance would, the words say the coins are still arriving.
+    #[test]
+    fn a_payment_takes_the_fewest_coins_that_cover_it() {
+        use lwk_wollet::elements::OutPoint;
+        let o = |n: u8| OutPoint::new(Txid::from_slice(&[n; 32]).unwrap(), 0);
+        let candidates = vec![(o(1), 60_000), (o(2), 50_000), (o(3), 40_000)];
+        let need = 105_000;
+        let build = |picked: Vec<OutPoint>| {
+            let sum: u64 = candidates.iter().filter(|(p, _)| picked.contains(p)).map(|(_, v)| *v).sum();
+            if sum >= need { Ok(picked) } else { Err(anyhow!("insufficient funds")) }
+        };
+        assert_eq!(pay_from_fewest(&candidates, None, need, 200, build).unwrap(), vec![o(1), o(2)]);
+        let none = |_: Vec<OutPoint>| -> Result<()> { Err(anyhow!("insufficient funds")) };
+        assert_eq!(
+            pay_from_fewest(&candidates, Some(COINS_ARRIVING), need, 200, none).unwrap_err().to_string(),
+            format!("{REFUSAL_MARK}{COINS_ARRIVING}")
+        );
+        // 150,000 held, 160,000 needed and at least 200 of fee: at least 10,200 atoms short.
+        assert_eq!(
+            pay_from_fewest(&candidates, None, 160_000, 200, none).unwrap_err().to_string(),
+            format!("{REFUSAL_MARK}Not enough tSEQ for this join and its fee: at least 0.000102 tSEQ short.")
+        );
+        assert_eq!(not_enough_for_join(100_000_000), "Not enough tSEQ for this join and its fee: at least 1 tSEQ short.");
+        // Why the coins a payment may spend fall short, when the wallet holds enough otherwise.
+        let f = |explicit: u64, confidential: u64, balance: u64| PaymentFunds {
+            candidates: vec![(o(1), explicit)],
+            confidential,
+            balance,
+        };
+        assert_eq!(f(200_000, 0, 200_000).short_because(150_000), None, "covered");
+        assert_eq!(f(10_000, 500_000, 510_000).short_because(150_000), Some(COINS_CONFIDENTIAL));
+        assert_eq!(f(10_000, 0, 510_000).short_because(150_000), Some(COINS_ARRIVING), "unconfirmed");
+        assert_eq!(f(10_000, 0, 20_000).short_because(150_000), None, "not held: the builder says so");
+    }
+
+    /// Rescue and the automatic speed-up leave alone every step with a pool, a move or leave
+    /// spending a record, and every unconfirmed transaction any of them spends; not an ordinary
+    /// send, nor a confirmed ancestor.
+    #[test]
+    fn pool_steps_and_what_they_stand_on_are_never_replaced() {
+        use lwk_wollet::elements::{confidential, OutPoint, TxIn, TxOut};
+        let me = public_bytes(&SecretKey::from_slice(&[7u8; 32]).unwrap());
+        let pool = public_bytes(&SecretKey::from_slice(&[8u8; 32]).unwrap());
+        let asset = StakeChain::testnet().asset();
+        let out = |spk: Script| TxOut {
+            asset: confidential::Asset::Explicit(asset),
+            value: Value::Explicit(1_000),
+            nonce: confidential::Nonce::Null,
+            script_pubkey: spk,
+            witness: Default::default(),
+        };
+        let input = |t: Txid| TxIn { previous_output: OutPoint::new(t, 0), ..Default::default() };
+        let tx = |ins: Vec<TxIn>, outs: Vec<TxOut>| Transaction {
+            version: 2,
+            lock_time: lwk_wollet::elements::LockTime::ZERO,
+            input: ins,
+            output: outs,
+        };
+        let other = p2wpkh_script_pubkey(&pool);
+        let base = tx(vec![], vec![out(other.clone())]); // confirmed
+        let parent = tx(vec![input(base.txid())], vec![out(other.clone())]); // unconfirmed, under the payment
+        let payment = tx(vec![input(parent.txid())], vec![out(p2wpkh_script_pubkey(&me))]);
+        let record = tx(vec![input(payment.txid())], vec![out(sequentia_delegation_script(&me, &pool))]);
+        let leave = tx(vec![input(record.txid())], vec![out(other.clone())]);
+        let elsewhere = p2wpkh_script_pubkey(&public_bytes(&SecretKey::from_slice(&[9u8; 32]).unwrap()));
+        let send = tx(vec![input(base.txid())], vec![out(elsewhere)]);
+        let held = vec![
+            (base.txid(), Some(5), base.clone()),
+            (parent.txid(), None, parent.clone()),
+            (payment.txid(), None, payment.clone()),
+            (record.txid(), Some(9), record.clone()),
+            (leave.txid(), None, leave.clone()),
+            (send.txid(), None, send.clone()),
+        ];
+        let steps = pool_step_txids(&held, &me);
+        for (t, what) in [(&payment, "the payment"), (&record, "the record"), (&leave, "the leave"), (&parent, "what the payment stands on")] {
+            assert!(steps.contains(&t.txid()), "{what}");
+        }
+        assert!(!steps.contains(&send.txid()), "an ordinary send");
+        assert!(!steps.contains(&base.txid()), "a confirmed ancestor");
     }
 
     /// Plain words: no refusal the wallet writes names atoms, a record or the
     /// staking key's coin.
     #[test]
     fn refusals_are_in_plain_words() {
-        for t in [MOVE_UNAFFORDABLE, LEAVE_UNAFFORDABLE, JOIN_COIN_SHORT] {
+        for t in [MOVE_UNAFFORDABLE, LEAVE_UNAFFORDABLE, STEP_CHANGED, JOIN_HALF, POOL_STEP_NOT_REPLACED, COINS_ARRIVING, COINS_CONFIDENTIAL] {
             for w in ["atom", "record", "staking key"] {
                 assert!(!t.to_lowercase().contains(w), "{t:?} says {w}");
             }
@@ -2073,7 +2669,7 @@ mod tests {
             value: 1_000_000,
         };
         let fee = StakeFee::at_node_rate(100_000_000).unwrap();
-        let e = build_delegation_create(&StakeChain::testnet(), &coin, &sk, &me, 5, &fee, 738)
+        let e = build_join_record(&StakeChain::testnet(), &coin, &sk, &me, 5, &fee, &plan_join(&[coin.clone()], &fee))
             .unwrap_err()
             .to_string();
         assert!(e.contains("this wallet's own key"), "{e}");
@@ -2088,13 +2684,11 @@ mod tests {
             vout: 0,
             value: 1_200,
         };
-        // 2,000 reference atoms per 1000 vbytes at 1:1: about 740 atoms for a
-        // join, leaving less than the dust floor for the record.
+        // A stale plan for a payment, against a coin of 1,200: refused, nothing built.
         let fee = StakeFee::at_node_rate(100_000_000).unwrap();
-        let e =
-            build_delegation_create(&StakeChain::testnet(), &coin, &sk, &pool, 5, &fee, 738)
-                .unwrap_err()
-                .to_string();
-        assert_eq!(e, format!("{REFUSAL_MARK}{JOIN_COIN_SHORT}"));
+        let e = build_join_record(&StakeChain::testnet(), &coin, &sk, &pool, 5, &fee, &plan_join(&[], &fee))
+            .unwrap_err()
+            .to_string();
+        assert_eq!(e, format!("{REFUSAL_MARK}{STEP_CHANGED}"));
     }
 }

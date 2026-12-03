@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:local_auth/local_auth.dart';
 
+import 'pool_state.dart';
+
 /// Owns the non-custodial secret and the app-lock state.
 ///
 /// The mnemonic lives only in platform secure storage (Android Keystore-backed
@@ -55,6 +57,8 @@ class WalletRepository extends ChangeNotifier {
 
   Future<void> removeWallet() async {
     await _storage.delete(key: _kMnemonic);
+    // Nothing of the removed wallet's pool steps stays for the next one.
+    await clearNotes(await PrefsNoteStore.open());
     await _storage.delete(key: _kLockEnabled);
     hasWallet = false;
     lockEnabled = false;
