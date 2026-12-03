@@ -13,6 +13,8 @@ import 'trade_receipts.dart';
 import 'store_log.dart';
 import 'trade_slots.dart';
 import 'wallet_repository.dart';
+import 'secure_store.dart';
+import 'stored_registry.dart';
 
 /// A conservative fee (sats) for the legacy-P2SH BTC HTLC claim spend (~200 vB at ~2 sat/vB),
 /// matching the reverse cross-chain claim. The claim pays `amount - fee` to a fresh wallet address.
@@ -140,7 +142,7 @@ class SubSellRecord {
 class SubSellStore {
   SubSellStore._();
   static final TradeListStore _list =
-      TradeListStore(listKey: 'ambra.subasset.sells', legacyKey: 'ambra.subasset.sell.active');
+      TradeListStore(listKey: kSubSellsKey, legacyKey: kSubSellOldKey);
 
   /// Every persisted sell record. Undecodable entries are skipped here but PRESERVED on disk.
   static Future<List<SubSellRecord>> loadAll() async {
@@ -342,6 +344,7 @@ class SubassetSellService {
           expectedBtc: offer?.btcSats ?? BigInt.zero,
           quoteAsset: qh,
           swapNonce: swapNonce,
+          btcClaimPub: btcClaimPub,
         );
         await SubSellStore.save(rec);
         await claim(rec); // verify + claim; mutates + persists rec
@@ -441,6 +444,7 @@ class SubassetSellService {
   /// but STILL claim — recovering the dust beats letting the maker refund it. Idempotent-ish: a
   /// duplicate claim of an already-spent HTLC just errors, which the caller surfaces.
   static Future<SubSellRecord> claim(SubSellRecord rec) async {
+    await requireThisWallets(kSubSellsKey, rec.id);
     // ECONOMIC gate (best-effort; only when an offer's quote was attached). verifyClaimable only
     // checks the HTLC's on-chain value equals what the LSP reported, NOT that it meets the quote, so a
     // shortchanging counterparty could hand back a dust HTLC after we already paid the asset over LN.
@@ -520,17 +524,25 @@ class SubassetSellService {
   /// preimage known) or the nonce-recovery (asset possibly paid, response lost). The fund-recovery
   /// path. Records are driven INDEPENDENTLY (concurrently) so one stuck counterparty never blocks
   /// another's claim (the web resumeSell over activeSells).
-  static Future<void> resume() async {
+  static Future<void> resume({bool byPerson = false, String? onlyId}) async {
+    // A session that cannot read its secure store drives nothing (SecureSession).
+    if (!SecureSession.mayResume(byPerson: byPerson)) {
+      storeLog('subasset_sell: resume skipped - secure store not readable this session');
+      return;
+    }
     List<SubSellRecord> recs;
     try {
-      recs = await SubSellStore.activeAll();
+      recs = await onlyThisWallets(kSubSellsKey, await SubSellStore.activeAll(), (r) => r.id);
     } catch (e) {
       storeLog('sub-asset SELL resume: store UNREADABLE ($e) - nothing driven, records stay persisted');
       return; // unreadable store: records stay persisted for the next resume
     }
     storeLog('sub-asset SELL resume: ${recs.length} active record(s)'
         '${recs.isEmpty ? '' : ' [${recs.map((r) => '${r.id}:${r.step.name}').join(', ')}]'}');
-    await Future.wait([for (final r in recs) _resumeOne(r).catchError((Object _) {})]);
+    await Future.wait([
+      for (final r in recs)
+        if (onlyId == null || r.id == onlyId) _resumeOne(r).catchError((Object _) {}),
+    ]);
   }
 
   /// Resume ONE persisted sell (the old single-record resume body, per record).
@@ -596,6 +608,7 @@ class SubassetSellService {
           expectedBtc: rec.expectedBtc,
           quoteAsset: rec.quoteAsset,
           swapNonce: rec.swapNonce,
+          btcClaimPub: btcClaimPub,
         );
         await SubSellStore.save(claiming);
         await claim(claiming);

@@ -1,38 +1,39 @@
 import 'dart:convert';
 
-import 'package:shared_preferences/shared_preferences.dart';
+import 'prefs.dart';
 
 import '../rust/api.dart' as core;
+import 'stored_registry.dart';
 
 /// Caches the last-known balances and history on disk so the UI shows them
 /// instantly on launch (outdated, but not a blank loading screen) and then
 /// refreshes in the background. Single-wallet, so the keys are not per-mnemonic.
 class WalletCache {
   WalletCache._();
-  static const _kBalances = 'ambra.cache.balances';
-  static const _kTxs = 'ambra.cache.txs';
-  static const _kBtc = 'ambra.cache.btcsats';
+  static const _kBalances = kCacheBalancesKey;
+  static const _kTxs = kCacheTxsKey;
+  static const _kBtc = kCacheBtcKey;
 
   /// Persist the last-known Bitcoin (testnet4) balance in sats, so a later
   /// testnet4-scan failure shows the last value (marked offline) instead of
   /// silently hiding the BTC row.
   static Future<void> saveBtc(String sats) async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     await p.setString(_kBtc, sats);
   }
 
   static Future<String?> loadBtc() async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     return p.getString(_kBtc);
   }
 
   static Future<void> saveBalances(List<core.AssetBalance> b) async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     await p.setString(_kBalances, jsonEncode(b.map((e) => {'a': e.assetId, 'v': e.atoms}).toList()));
   }
 
   static Future<List<core.AssetBalance>?> loadBalances() async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     final s = p.getString(_kBalances);
     if (s == null) return null;
     try {
@@ -45,7 +46,7 @@ class WalletCache {
   }
 
   static Future<void> saveTxs(List<core.TxRow> txs) async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     await p.setString(
       _kTxs,
       jsonEncode(txs.map((t) => {
@@ -61,7 +62,7 @@ class WalletCache {
   }
 
   static Future<List<core.TxRow>?> loadTxs() async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     final s = p.getString(_kTxs);
     if (s == null) return null;
     try {
@@ -88,10 +89,10 @@ class WalletCache {
   // openampd exposes no per-holder history endpoint, so the wallet tracks its
   // OWN sent transfers locally (mirrors the web wallet's OAMP_XFERS localStorage
   // key) and re-derives confirmation + Bitcoin anchor depth from the explorer.
-  static const _kOampXfers = 'ambra.oamp.transfers';
+  static const _kOampXfers = kOampTransfersKey;
 
   static Future<List<OampTransfer>> loadOampTransfers() async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     final s = p.getString(_kOampXfers);
     if (s == null) return const [];
     try {
@@ -102,7 +103,7 @@ class WalletCache {
   }
 
   static Future<void> saveOampTransfers(List<OampTransfer> xfers) async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     await p.setString(_kOampXfers, jsonEncode(xfers.map((x) => x.toJson()).toList()));
   }
 
@@ -115,10 +116,10 @@ class WalletCache {
   // -- Lightning history (written by the LN pay/receive cards) -----------------
   // The LN send/receive cards persist their own records here; History only READS
   // this key, defensively, so the two never share code. Absent/empty => no rows.
-  static const _kLnHistory = 'ambra.ln.history';
+  static const _kLnHistory = kLnHistoryKey;
 
   static Future<List<Map<String, dynamic>>> loadLnHistory() async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     final s = p.getString(_kLnHistory);
     if (s == null) return const [];
     try {
@@ -131,7 +132,7 @@ class WalletCache {
   }
 
   static Future<void> saveLnHistory(List<Map<String, dynamic>> entries) async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     await p.setString(_kLnHistory, jsonEncode(entries));
   }
 
@@ -247,7 +248,7 @@ class WalletCache {
   }
 
   static Future<void> clear() async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     await p.remove(_kBalances);
     await p.remove(_kTxs);
     await p.remove(_kBtc);
@@ -256,18 +257,18 @@ class WalletCache {
     await p.remove(_kReceiveCode);
   }
 
-  static const _kReceiveCode = 'ambra.cache.receivecode';
+  static const _kReceiveCode = kCacheReceiveCodeKey;
 
   /// The receive code last drawn, by its parts (address, ark address, receive request and
   /// the request's lapse), so Receive shows it at once on the next open, syncing or not,
   /// until it is paid or lapses.
   static Future<void> saveReceiveCode(Map<String, Object?> parts) async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     await p.setString(_kReceiveCode, jsonEncode(parts));
   }
 
   static Future<Map<String, dynamic>?> loadReceiveCode() async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     final s = p.getString(_kReceiveCode);
     if (s == null) return null;
     try {

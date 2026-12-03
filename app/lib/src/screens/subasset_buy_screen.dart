@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../data/trade_slots.dart' show onlyThisWallets;
 import '../data/btc_state.dart';
 import '../data/config.dart';
 import '../data/format.dart';
@@ -12,6 +13,7 @@ import '../data/subasset_buy_service.dart';
 import '../theme/theme.dart';
 import '../widgets/widgets.dart';
 import '../data/pretty_error.dart';
+import '../data/stored_registry.dart';
 
 /// A small BTC miner-fee headroom (sats) reserved on top of the locked amount in the affordability
 /// pre-check: funding the BTC HTLC also pays an on-chain fee, so a near-max buy that ignored it would
@@ -79,9 +81,11 @@ class _SubassetBuyScreenState extends State<SubassetBuyScreen> {
       // asset (multi-record store: other assets' buys are their own cards, not this screen's).
       SubBuyRecord? rec;
       if (widget.recordId != null && widget.recordId!.isNotEmpty) {
-        rec = await SubBuyStore.load(id: widget.recordId);
+        // Shown as its own only when it is the open wallet's (ownerOf); any other is on the found-again list.
+        final one = await SubBuyStore.load(id: widget.recordId);
+        rec = (await onlyThisWallets(kSubBuysKey, [?one], (r) => r.id)).firstOrNull;
       } else {
-        final all = await SubBuyStore.activeAll();
+        final all = await onlyThisWallets(kSubBuysKey, await SubBuyStore.activeAll(), (r) => r.id);
         for (final r in all) {
           if (r.asset == widget.asset) {
             rec = r;
@@ -235,7 +239,15 @@ class _SubassetBuyScreenState extends State<SubassetBuyScreen> {
   Future<void> _reset() async {
     final r = _rec;
     // drop only THIS record; others keep their handles
-    if (r != null) await SubBuyStore.remove(r.id, reason: 'user cleared the finished/abandoned buy card');
+    if (r != null) {
+      try {
+        await SubBuyStore.remove(r.id, reason: 'user cleared the finished/abandoned buy card');
+      } catch (e) {
+        // Refused (not this wallet's, or Ambra cannot tell whose it is): say why, change nothing.
+        if (mounted) setState(() => _error = prettyErr(e));
+        return;
+      }
+    }
     _poll?.cancel();
     if (mounted) {
       setState(() {

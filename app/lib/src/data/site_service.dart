@@ -8,8 +8,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'prefs.dart';
 
 import '../rust/api.dart' as core;
 import '../rust/api/nostr.dart' as pairing;
@@ -24,6 +23,8 @@ import 'site_link.dart';
 import 'site_orders.dart';
 import 'wallet_cache.dart';
 import 'wallet_repository.dart';
+import 'secure_store.dart';
+import 'stored_registry.dart';
 
 class FfiSiteCrypto implements SiteCrypto {
   const FfiSiteCrypto();
@@ -46,12 +47,12 @@ class FfiSiteCrypto implements SiteCrypto {
 
 /// The pairings of the open wallet, in secure storage (each holds its pairing's secret key).
 class SecureSiteStore implements SiteStore {
-  static const _storage = FlutterSecureStorage(aOptions: AndroidOptions(encryptedSharedPreferences: true));
-  String get _key => 'ambra.sites.${DevMode.instance.tag ?? 'default'}';
+  SecureKey get _key => kSitesKeys.of(DevMode.instance.tag ?? 'default');
+  /// The pairings. Throws [SecureStoreUnavailable] when the secure store reads empty but held some.
   @override
   Future<List<SitePairing>> load() async {
+    final s = await guardedSecureRead(_key);
     try {
-      final s = await _storage.read(key: _key);
       if (s == null || s.isEmpty) return [];
       return [for (final j in jsonDecode(s) as List) SitePairing.fromJson(j as Map)];
     } catch (_) {
@@ -59,8 +60,13 @@ class SecureSiteStore implements SiteStore {
     }
   }
 
+  /// Written only over a list that can be read: a pairing made while the store cannot be opened
+  /// throws [SecureStoreUnavailable] rather than replace the others.
   @override
-  Future<void> save(List<SitePairing> all) => _storage.write(key: _key, value: jsonEncode([for (final p in all) p.toJson()]));
+  Future<void> save(List<SitePairing> all) async {
+    await guardedSecureRead(_key);
+    await guardedSecureWrite(_key, jsonEncode([for (final p in all) p.toJson()]), holdsSomething: all.isNotEmpty);
+  }
 }
 
 class AmbraSites {
@@ -109,7 +115,7 @@ class AmbraSites {
     final tag = DevMode.instance.tag ?? 'default';
     if (_orders != null && _ordersTag == tag) return _orders!;
     final engine = appTradeEngine(walletTag: tag);
-    final key = 'ambra.siteorders.$tag';
+    final key = kSiteOrdersKeys.of(tag);
     const reads = {'schedule', 'orders'};
     _ordersTag = tag;
     return _orders = SiteOrders(SiteOrderDeps(
@@ -123,8 +129,8 @@ class AmbraSites {
         final l = SeqAssets.labelFor(h);
         return (ticker: l.ticker, precision: l.precision);
       },
-      read: () async => (await SharedPreferences.getInstance()).getString(key),
-      write: (v) async => (await SharedPreferences.getInstance()).setString(key, v),
+      read: () async => (await Prefs.getInstance()).getString(key),
+      write: (v) async => (await Prefs.getInstance()).setString(key, v),
       list: _listOrder,
       notVested: (asset, atoms) async {
         var chain = BigInt.zero;

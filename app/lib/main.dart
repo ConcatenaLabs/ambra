@@ -13,7 +13,9 @@ import 'src/data/node_config.dart';
 import 'src/data/problem_report.dart' show ErrorLog;
 import 'src/data/price_service.dart';
 import 'src/data/registry_service.dart';
+import 'src/data/secure_store.dart' show SecureSession;
 import 'src/data/site_service.dart';
+import 'src/data/trade_slots.dart' show oneModeUpgrade, stampOwners, UnreadableLists;
 import 'src/data/wallet_repository.dart';
 import 'src/rust/api.dart' as core;
 import 'src/rust/frb_generated.dart';
@@ -22,6 +24,7 @@ import 'src/screens/onboarding.dart';
 import 'src/screens/shell.dart';
 import 'src/screens/sign_screen.dart';
 import 'src/screens/sites_screen.dart';
+import 'src/screens/storage_unavailable_screen.dart';
 import 'src/theme/theme.dart';
 import 'src/widgets/restricted_asset_detail.dart';
 
@@ -46,11 +49,36 @@ Future<void> main() async {
     final dir = await getApplicationSupportDirectory();
     core.setDataDir(path: dir.path);
   } catch (_) {}
-  await NodeConfig.instance.load(); // apply a saved custom node before any fetch
+  // Nothing in the start path may stop the app drawing: each step is caught, and a refused read of
+  // the secure store leaves the session degraded (SecureSession: no automatic resume, no writes to
+  // the stores below).
+  // 1. Whether a wallet is here, and whether this session can read the secure store.
   await WalletRepository.instance.load();
-  await PriceService.instance.load();
-  await RegistryService.instance.load(); // asset labels (cached instantly, refreshed in bg)
-  await DevMode.instance.load();
+  // 2. Once, at the first start of a version with one secure-storage mode: set aside what an earlier
+  //    version had finished, and drop a node choice it may have reset (trade_slots.dart).
+  try {
+    // Which trade lists cannot be read this session, before anything drives one.
+    await UnreadableLists.checkAtStart();
+    await oneModeUpgrade();
+    // Records written before owners were recorded become the open wallet's.
+    await stampOwners();
+  } catch (e) {
+    SecureSession.upgradeFailed = true;
+    ErrorLog.instance.note(e);
+  }
+  // 3. The node choice before any fetch, then the rest.
+  for (final load in <Future<void> Function()>[
+    NodeConfig.instance.load,
+    PriceService.instance.load,
+    RegistryService.instance.load, // asset labels (cached instantly, refreshed in bg)
+    DevMode.instance.load,
+  ]) {
+    try {
+      await load();
+    } catch (e) {
+      ErrorLog.instance.note(e);
+    }
+  }
   runApp(const AmbraApp());
 }
 
@@ -63,6 +91,8 @@ Future<void> main() async {
 @pragma('vm:entry-point')
 Future<void> leafSyncJob() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // This engine never decides whether the secure store opened: it may read it, never write to it.
+  SecureSession.backgroundReadOnly = true;
   const host = MethodChannel('ambra/leaf_job');
   Map<String, dynamic> out;
   try {
@@ -292,6 +322,12 @@ class _RootGateState extends State<RootGate> {
       builder: (context, _) {
         final repo = WalletRepository.instance;
         if (repo.loading) return const _Boot();
+        // A wallet this phone holds, whose phrase the secure store cannot read now: never the
+        // welcome screen, which would create a wallet over it.
+        if (repo.storageUnavailable) {
+          _shellShown = false;
+          return const StorageUnavailableScreen();
+        }
         if (!repo.hasWallet) {
           _shellShown = false;
           return const WelcomeScreen();

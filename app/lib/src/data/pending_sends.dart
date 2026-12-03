@@ -15,36 +15,35 @@
 import 'dart:convert';
 
 import 'default_words.dart';
+import 'stored_registry.dart';
 
 /// Where the records are kept: SharedPreferences in the app, a map in the tests.
 abstract class PendingStore {
-  String? getString(String key);
-  void setString(String key, String value);
-  void remove(String key);
+  String? getString(PrefKey key);
+  void setString(PrefKey key, String value);
+  void remove(PrefKey key);
 }
 
 /// A [PendingStore] over a map.
 class MapPendingStore implements PendingStore {
   final Map<String, String> m = {};
   @override
-  String? getString(String key) => m[key];
+  String? getString(PrefKey key) => m[key.name];
   @override
-  void setString(String key, String value) => m[key] = value;
+  void setString(PrefKey key, String value) => m[key.name] = value;
   @override
-  void remove(String key) => m.remove(key);
+  void remove(PrefKey key) => m.remove(key.name);
 }
 
-const kPendingSendsKey = 'ambra.leaves.pendingSends';
-const kPendingEndsKey = 'ambra.leaves.pendingEnds';
 
 /// The longest a payment waits to be made after its review: the longest a payment waits for a
 /// round (kReleaseWait).
 const kPendingMost = Duration(hours: 3);
 
-String _keyOf(String tag) => '$kPendingSendsKey.$tag';
-String _endsKey(String tag) => '$kPendingEndsKey.$tag';
+PrefKey _keyOf(String tag) => kPendingSendsKeys.of(tag);
+PrefKey _endsKey(String tag) => kPendingEndsKeys.of(tag);
 
-List<Map<String, dynamic>> _list(PendingStore s, String key) {
+List<Map<String, dynamic>> _list(PendingStore s, PrefKey key) {
   try {
     final v = jsonDecode(s.getString(key) ?? '[]');
     return v is List ? [for (final r in v) if (r is Map) Map<String, dynamic>.from(r)] : [];
@@ -53,7 +52,7 @@ List<Map<String, dynamic>> _list(PendingStore s, String key) {
   }
 }
 
-void _save(PendingStore s, String key, List<Map<String, dynamic>> list) {
+void _save(PendingStore s, PrefKey key, List<Map<String, dynamic>> list) {
   if (list.isEmpty) {
     s.remove(key);
   } else {

@@ -27,6 +27,7 @@ import 'package:ambra/src/data/config.dart';
 import 'package:ambra/src/data/ln_take_service.dart';
 import 'package:ambra/src/data/lsp_client.dart';
 import 'package:ambra/src/data/trade_receipts.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 const MethodChannel _channel = MethodChannel('plugins.it_nomads.com/flutter_secure_storage');
 
@@ -89,6 +90,8 @@ LnOffer _offer({required int assetAtoms, required int btcSats}) => LnOffer(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  // The stores keep their markers in SharedPreferences (secure_store.dart).
+  setUp(() => SharedPreferences.setMockInitialValues({}));
 
   group('review sizing (offer-vs-typed)', () {
     // Offer leg: 200000 atoms at precision 4 = "20" display units.

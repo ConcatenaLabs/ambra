@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../data/trade_slots.dart' show onlyThisWallets;
 import '../data/config.dart';
 import '../data/format.dart';
 import '../data/lightning_service.dart';
@@ -11,6 +12,7 @@ import '../data/subasset_sell_service.dart';
 import '../theme/theme.dart';
 import '../widgets/widgets.dart';
 import '../data/pretty_error.dart';
+import '../data/stored_registry.dart';
 
 /// Sub-asset SELL wizard: pay a Sequentia asset over Lightning, receive Bitcoin (testnet4) via an
 /// on-chain HTLC the wallet CLAIMS with the maker-revealed preimage.
@@ -75,9 +77,11 @@ class _SubassetSellScreenState extends State<SubassetSellScreen> {
       // asset (multi-record store: other assets' sells are their own cards, not this screen's).
       SubSellRecord? rec;
       if (widget.recordId != null && widget.recordId!.isNotEmpty) {
-        rec = await SubSellStore.load(id: widget.recordId);
+        // Shown as its own only when it is the open wallet's (ownerOf); any other is on the found-again list.
+        final one = await SubSellStore.load(id: widget.recordId);
+        rec = (await onlyThisWallets(kSubSellsKey, [?one], (r) => r.id)).firstOrNull;
       } else {
-        final all = await SubSellStore.activeAll();
+        final all = await onlyThisWallets(kSubSellsKey, await SubSellStore.activeAll(), (r) => r.id);
         for (final r in all) {
           if (r.asset == widget.asset) {
             rec = r;
@@ -191,7 +195,15 @@ class _SubassetSellScreenState extends State<SubassetSellScreen> {
   Future<void> _reset() async {
     final r = _rec;
     // drop only THIS record; others keep their handles
-    if (r != null) await SubSellStore.remove(r.id, reason: 'user cleared the finished/abandoned sell card');
+    if (r != null) {
+      try {
+        await SubSellStore.remove(r.id, reason: 'user cleared the finished/abandoned sell card');
+      } catch (e) {
+        // Refused (not this wallet's, or Ambra cannot tell whose it is): say why, change nothing.
+        if (mounted) setState(() => _error = prettyErr(e));
+        return;
+      }
+    }
     _poll?.cancel();
     if (mounted) {
       setState(() {

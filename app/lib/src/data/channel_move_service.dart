@@ -28,7 +28,8 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+import 'package:http/http.dart' as http;
 
 import 'config.dart';
 import 'lightning_service.dart';
@@ -36,6 +37,8 @@ import 'lsp_client.dart';
 import 'seqln_keys.dart' as keys;
 import 'store_log.dart';
 import 'wallet_repository.dart';
+import 'trade_slots.dart' show Owner, kChannelMovesKey, kNoWalletOpen, onlyThisWallets, ownerOf, refusalFor, requireThisWallets, sameNodeKey;
+import 'secure_store.dart';
 
 /// What to SAY for each phase of a move. ONE map, covering every phase the LSP's channel-open
 /// worker reports and every phase the client adds — including the ones between the deposit and the
@@ -70,9 +73,10 @@ String? movePhaseCopy(String? phase) {
   return _phaseCopy[p] ?? 'Working on your Lightning channel ($p)…';
 }
 
-/// A Move to Lightning whose deposit is already on the hosted node, and whose channel is therefore
-/// still owed. Holds no secret: the deposit was signed and broadcast before this is written, and
-/// the channel funding is signed by the device, not from anything in here.
+/// A Move to Lightning, written before its deposit is sent ([sent] false), and marked sent once the
+/// deposit is broadcast: from then its channel is owed. Holds no secret: the channel funding is signed
+/// by the device, not from anything in here. A record whose deposit was never sent clears itself
+/// ([ChannelMoveService.resume]).
 class ChannelMove {
   ChannelMove({
     required this.id,
@@ -83,7 +87,47 @@ class ChannelMove {
     required this.nodeKey,
     required this.pollPath,
     required this.startedMs,
+    this.sent = true,
+    this.depositTxid = '',
+    this.wfp,
   });
+
+  /// The wallet it belongs to (its fingerprint), written in from the moment it is saved.
+  final String? wfp;
+
+  /// The deposit was broadcast. Records written by earlier versions were always written after it.
+  final bool sent;
+
+  /// The deposit's transaction id: known once signed for Bitcoin, at the broadcast for a Sequentia
+  /// asset. The record clears only once this transaction is known gone.
+  final String depositTxid;
+
+  ChannelMove withDeposit(String txid) => ChannelMove(
+        id: id,
+        chain: chain,
+        asset: asset,
+        ticker: ticker,
+        amountAtoms: amountAtoms,
+        nodeKey: nodeKey,
+        pollPath: pollPath,
+        startedMs: startedMs,
+        sent: sent,
+        depositTxid: txid,
+        wfp: wfp,
+      );
+
+  ChannelMove markSent() => ChannelMove(
+        id: id,
+        chain: chain,
+        asset: asset,
+        ticker: ticker,
+        amountAtoms: amountAtoms,
+        nodeKey: nodeKey,
+        pollPath: pollPath,
+        startedMs: startedMs,
+        depositTxid: depositTxid,
+        wfp: wfp,
+      );
 
   /// Stable identity: one move in flight per hosted node, so re-driving upserts rather than piling up.
   final String id;
@@ -104,6 +148,9 @@ class ChannelMove {
         nodeKey: nodeKey,
         pollPath: poll,
         startedMs: startedMs,
+        sent: sent,
+        depositTxid: depositTxid,
+        wfp: wfp,
       );
 
   Map<String, dynamic> toJson() => {
@@ -115,6 +162,9 @@ class ChannelMove {
         'nodeKey': nodeKey,
         'pollPath': pollPath,
         'startedMs': startedMs,
+        if (!sent) 'sent': false,
+        if (depositTxid.isNotEmpty) 'depositTxid': depositTxid,
+        if (wfp != null) 'wfp': wfp,
       };
 
   static ChannelMove fromJson(Map<String, dynamic> j) => ChannelMove(
@@ -126,17 +176,20 @@ class ChannelMove {
         nodeKey: '${j['nodeKey'] ?? ''}',
         pollPath: j['pollPath']?.toString(),
         startedMs: (j['startedMs'] as num?)?.toInt() ?? 0,
+        sent: j['sent'] != false,
+        depositTxid: '${j['depositTxid'] ?? ''}',
+        wfp: j['wfp'] as String?,
       );
 }
 
 /// Persistent store of moves whose channel is still owed. Mirrors `PlacedOrders`: one JSON list
 /// under one key, newest first, upserted by id.
 class ChannelMoveStore {
-  static const _key = 'ambra.ln.channelMoves';
-  static const _storage = FlutterSecureStorage();
+  static const _key = kChannelMovesKey;
 
+  /// The owed moves. Throws [SecureStoreUnavailable] when the secure store reads empty but held moves.
   static Future<List<ChannelMove>> list() async {
-    final s = await _storage.read(key: _key);
+    final s = await guardedSecureRead(_key);
     if (s == null || s.isEmpty) return [];
     try {
       final arr = jsonDecode(s) as List<dynamic>;
@@ -149,12 +202,28 @@ class ChannelMoveStore {
     }
   }
 
-  static Future<void> _save(List<ChannelMove> items) =>
-      _storage.write(key: _key, value: jsonEncode(items.map((e) => e.toJson()).toList()));
+  /// A stored move is changed or removed only when it is the open wallet's ([ownerOf]).
+  static Future<void> _refuseOther(List<ChannelMove> items, String id) async {
+    for (final e in items.where((e) => e.id == id)) {
+      final o = await ownerOf(kChannelMovesKey, e.toJson());
+      if (o == Owner.mine) continue;
+      storeLog('channel move: $id is not the open wallet\'s (${o.name}) - not changed');
+      throw StateError(refusalFor(o));
+    }
+  }
 
-  /// Add or replace a record by its id (newest first).
-  static Future<void> put(ChannelMove rec) async {
+  static Future<void> _save(List<ChannelMove> items) => guardedSecureWrite(
+      _key, jsonEncode(items.map((e) => e.toJson()).toList()),
+      holdsSomething: items.isNotEmpty);
+
+  /// Add or replace a record by its id (newest first). A stored move is replaced only by the wallet it
+  /// belongs to; [sorting] is the owner stamping's own write ([stampOwners]).
+  static Future<void> put(ChannelMove rec, {bool sorting = false}) async {
+    // Whose move it is, from the moment it is saved; with no wallet open, none is saved, stamped or not.
+    if (SecureSession.walletFp == null) throw StateError(kNoWalletOpen);
+    if (rec.wfp == null) rec = ChannelMove.fromJson({...rec.toJson(), 'wfp': SecureSession.walletFp});
     final items = await list();
+    if (!sorting) await _refuseOther(items, rec.id);
     items.removeWhere((e) => e.id == rec.id);
     items.insert(0, rec);
     await _save(items);
@@ -163,8 +232,9 @@ class ChannelMoveStore {
 
   /// Remove ONE record — only ever because its channel is active. [reason] is logged: a record
   /// that stands for funds must never vanish quietly.
-  static Future<void> remove(String id, {String reason = 'unspecified'}) async {
+  static Future<void> remove(String id, {String reason = 'unspecified', bool sorting = false}) async {
     final items = await list();
+    if (!sorting) await _refuseOther(items, id);
     items.removeWhere((e) => e.id == id);
     await _save(items);
     storeLog('channel move: removed $id ($reason)');
@@ -198,6 +268,21 @@ class ChannelMoveService {
   /// The id for a move on [nodeKey]: one in flight per hosted node.
   static String idFor(String nodeKey) => 'move:$nodeKey';
 
+  /// The move already recorded for the node [nodeKey] names: found by the key ([sameNodeKey]), or by
+  /// its id, which is made of the key; so one record per node, whichever spelling it was recorded under.
+  static Future<ChannelMove?> recordedFor(String nodeKey, {required String chain, String? asset}) async =>
+      (await ChannelMoveStore.list())
+          .where((r) =>
+              sameNodeKey(r.nodeKey, nodeKey, prefix: chain == 'btc' ? 'btc:' : 'seq:$asset:') == true ||
+              r.id == idFor(nodeKey))
+          .firstOrNull;
+
+  /// Attaches this device to one of its hosted nodes, and whether Lightning is deployed for this build
+  /// (tests: a fake node).
+  static Future<String> Function(String mnemonic, String chain, String? asset) connect =
+      (m, chain, asset) => LightningService.instance.connectNode(m, chain: chain, asset: asset);
+  static bool Function() lightningConfigured = () => LightningService.instance.configured;
+
   /// Drive [rec] to an active channel, reporting each phase through [onStep].
   ///
   /// Issues `/channel/open` when the record has no job yet, and re-issues it if the job id turns
@@ -206,6 +291,7 @@ class ChannelMoveService {
   /// opening a second one. Removes the record once the channel is active; leaves it in place on
   /// every failure, so the move stays resumable.
   static Future<ChannelJob> drive(ChannelMove rec, {void Function(String)? onStep}) async {
+    await requireThisWallets(kChannelMovesKey, rec.id);
     void say(String s) {
       try {
         onStep?.call(s);
@@ -299,21 +385,32 @@ class ChannelMoveService {
   /// `tests/sequentia/test_keyless_open_interrupted.py`). Attaching the device brings it up and its
   /// channels back into view. A node that then reports a deposit that never became a channel gets
   /// that channel, as the move it was asked for; nothing is deposited again.
-  static Future<void> recoverFromNodes({void Function(String)? onStep}) async {
-    if (!LightningService.instance.configured) return;
+  static Future<void> recoverFromNodes({void Function(String)? onStep, bool byPerson = false}) async {
+    // A session that cannot read its secure store drives nothing (SecureSession).
+    if (!SecureSession.mayResume(byPerson: byPerson)) {
+      storeLog('channel_move: resume skipped - secure store not readable this session');
+      return;
+    }
+    if (!lightningConfigured()) return;
     final m = await WalletRepository.instance.readMnemonic();
     if (m == null) return;
-    final recorded = {for (final r in await ChannelMoveStore.list()) r.nodeKey};
+    final recorded = [for (final r in await ChannelMoveStore.list()) r.nodeKey];
     final targets = <(String, String?)>[
       ('btc', null),
       for (final id in SeqAssets.resolvedIds) ('seq', id),
     ];
     for (final (chain, asset) in targets) {
-      final key = chain == 'btc' ? keys.ownNodeKeyForBtc(m) : keys.ownNodeKeyForAsset(m, asset!);
+      final own = chain == 'btc' ? keys.ownNodeKeyForBtc(m) : keys.ownNodeKeyForAsset(m, asset!);
+      // A move recorded for this node, found by the key it names ([sameNodeKey]); the LSP is asked with
+      // the string the record keeps, and with the wallet's own key only for a node no move records.
+      final stored = recorded
+          .where((r) => sameNodeKey(r, own, prefix: chain == 'btc' ? 'btc:' : 'seq:$asset:') == true)
+          .firstOrNull;
+      final key = stored ?? own;
       try {
         if (await LspClient.nodeOnchain(key) == null) continue; // never provisioned
-        await LightningService.instance.connectNode(m, chain: chain, asset: asset);
-        if (recorded.contains(key)) continue; // [resume] drives it
+        await connect(m, chain, asset);
+        if (stored != null) continue; // [resume] drives it
         final info = await LspClient.nodeOnchain(key);
         if (info == null || !info.owesChannel) continue;
         storeLog('channel move recover: $key holds ${info.onchainAtoms} on chain and never had a channel - opening it');
@@ -351,15 +448,71 @@ class ChannelMoveService {
     }
   }
 
+  /// How long a deposit's transaction stays unknown to the network before it counts as gone: a
+  /// transaction that was broadcast is in a mempool or a block well within this.
+  static const goneAfter = Duration(hours: 24);
+
+  /// A move whose record was written before its deposit, and not marked sent. With the deposit's
+  /// transaction id: known to the network, it was sent (the record is marked and driven); unknown for
+  /// [goneAfter], it is gone and the record clears; otherwise it waits. Without one (a kill between a
+  /// Sequentia broadcast and its record): the node holding the amount marks it sent; nothing clears it.
+  /// Returns the record to drive, or null.
+  static Future<ChannelMove?> settleUnsent(
+    ChannelMove rec, {
+    int? nowMs,
+    Future<NodeOnchain?> Function(String node)? onchain,
+    Future<bool?> Function(ChannelMove rec)? txKnown,
+  }) async {
+    if (rec.depositTxid.isNotEmpty) {
+      final known = await (txKnown ?? _depositKnown)(rec);
+      if (known == true) {
+        final sent = rec.markSent();
+        await ChannelMoveStore.put(sent);
+        return sent;
+      }
+      final age = (nowMs ?? DateTime.now().millisecondsSinceEpoch) - rec.startedMs;
+      if (known == false && age > goneAfter.inMilliseconds) {
+        await ChannelMoveStore.remove(rec.id, reason: 'deposit ${rec.depositTxid} never reached the network');
+      }
+      return null;
+    }
+    final info = await (onchain ?? LspClient.nodeOnchain)(rec.nodeKey);
+    final amount = BigInt.tryParse(rec.amountAtoms) ?? BigInt.zero;
+    if (info != null && info.nodeUp && amount > BigInt.zero && info.onchainAtoms >= amount) {
+      final sent = rec.markSent();
+      await ChannelMoveStore.put(sent);
+      return sent;
+    }
+    return null;
+  }
+
+  /// Whether the network knows the deposit's transaction: true, false (not found), or null (no answer).
+  static Future<bool?> _depositKnown(ChannelMove rec) async {
+    try {
+      final base = rec.chain == 'btc' ? Backend.testnet4 : Backend.esplora;
+      final r = await http
+          .get(Uri.parse('$base/tx/${rec.depositTxid}/status'), headers: {...Backend.authHeaders})
+          .timeout(const Duration(seconds: 20));
+      if (r.statusCode == 200) return true;
+      if (r.statusCode == 404) return false;
+    } catch (_) {}
+    return null;
+  }
+
   /// Re-drive every persisted move. Called on cold start, so a deposit that landed before the app
   /// was killed still gets its channel without the user having to know a channel was owed.
   ///
   /// Each record is driven INDEPENDENTLY: one node that will not come up must not hold up another
   /// node's channel. The device signer is attached first — the hosted node is keyless, so a move
   /// driven without it cannot be co-signed.
-  static Future<void> resume({void Function(String)? onStep}) async {
-    if (!LightningService.instance.configured) return;
-    final recs = await ChannelMoveStore.list();
+  static Future<void> resume({void Function(String)? onStep, bool byPerson = false, String? onlyId}) async {
+    // A session that cannot read its secure store drives nothing (SecureSession).
+    if (!SecureSession.mayResume(byPerson: byPerson)) {
+      storeLog('channel_move: resume skipped - secure store not readable this session');
+      return;
+    }
+    if (!lightningConfigured()) return;
+    final recs = await onlyThisWallets(kChannelMovesKey, await ChannelMoveStore.list(), (r) => r.id);
     if (recs.isEmpty) return;
     final m = await WalletRepository.instance.readMnemonic();
     if (m == null) {
@@ -367,9 +520,15 @@ class ChannelMoveService {
       return;
     }
     storeLog('channel move resume: ${recs.length} record(s)');
-    for (final rec in recs) {
+    for (var rec in recs.where((r) => onlyId == null || r.id == onlyId)) {
       try {
-        await LightningService.instance.connectNode(m, chain: rec.chain, asset: rec.asset);
+        await connect(m, rec.chain, rec.asset);
+        if (!rec.sent) {
+          // Written before its deposit, which may never have been sent: the node says.
+          final unsent = await settleUnsent(rec);
+          if (unsent == null) continue;
+          rec = unsent;
+        }
         await drive(rec, onStep: onStep);
       } catch (e) {
         // The record stays: the funds are on the node and the next resume tries again.

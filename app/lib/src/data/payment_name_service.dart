@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'prefs.dart';
 
 import '../rust/api.dart' as core;
 import 'ark_btc_service.dart';
@@ -15,6 +15,7 @@ import 'lnaddr.dart';
 import 'name_key.dart';
 import 'price_service.dart';
 import 'wallet_repository.dart';
+import 'stored_registry.dart';
 
 /// The open wallet's payment name ([LnAddress]), on the default node only: the name lives at that
 /// node's domain and its invoices come from the Bitcoin ark, which only the default node has.
@@ -96,7 +97,7 @@ class PaymentNameService extends ChangeNotifier {
       debugPrint('[lnaddr] no name key: $e');
       return;
     }
-    final prefKey = 'ambra.lnaddr.name.$tag', stockKey = 'ambra.lnaddr.stock.$tag', removedKey = 'ambra.lnaddr.removed.$tag';
+    final prefKey = kPayNameKeys.of(tag), stockKey = kPayNameStockKeys.of(tag), removedKey = kPayNameRemovedKeys.of(tag);
     _a = LnAddress(
       base: Backend.lsp,
       domain: domain,
@@ -109,20 +110,20 @@ class PaymentNameService extends ChangeNotifier {
       stockCode: _stockCode,
       nextUnused: () => nextUnused(),
       shownIndex: () => receiveIndex(),
-      loadStock: () async => (await SharedPreferences.getInstance()).getString(stockKey),
+      loadStock: () async => (await Prefs.getInstance()).getString(stockKey),
       saveStock: (j) async {
-        final p = await SharedPreferences.getInstance();
+        final p = await Prefs.getInstance();
         j == null ? await p.remove(stockKey) : await p.setString(stockKey, j);
       },
       limits: _limits,
-      load: () async => (await SharedPreferences.getInstance()).getString(prefKey),
+      load: () async => (await Prefs.getInstance()).getString(prefKey),
       save: (n) async {
-        final p = await SharedPreferences.getInstance();
+        final p = await Prefs.getInstance();
         n == null ? await p.remove(prefKey) : await p.setString(prefKey, n);
       },
-      loadRemoved: () async => (await SharedPreferences.getInstance()).getBool(removedKey) ?? false,
+      loadRemoved: () async => (await Prefs.getInstance()).getBool(removedKey) ?? false,
       saveRemoved: (v) async {
-        final p = await SharedPreferences.getInstance();
+        final p = await Prefs.getInstance();
         v ? await p.setBool(removedKey, true) : await p.remove(removedKey);
       },
       log: (s) => debugPrint(s),
@@ -174,10 +175,10 @@ class PaymentNameService extends ChangeNotifier {
   /// The key each payment name was first paid at, for the wallet now open: Send refuses a code
   /// under another key (lnaddr.dart [resolveLnAddress]).
   NamePins get pins {
-    final k = 'ambra.lnaddr.pins.${DevMode.instance.tag ?? 'default'}';
+    final k = kPayNamePinsKeys.of(DevMode.instance.tag ?? 'default');
     Future<Map<String, dynamic>> all() async {
       try {
-        final j = jsonDecode((await SharedPreferences.getInstance()).getString(k) ?? '{}');
+        final j = jsonDecode((await Prefs.getInstance()).getString(k) ?? '{}');
         return j is Map ? Map<String, dynamic>.from(j) : {};
       } catch (_) {
         return {};
@@ -189,7 +190,7 @@ class PaymentNameService extends ChangeNotifier {
       set: (a, pub) async {
         final m = await all();
         m[a] = pub;
-        await (await SharedPreferences.getInstance()).setString(k, jsonEncode(m));
+        await (await Prefs.getInstance()).setString(k, jsonEncode(m));
       },
     );
   }

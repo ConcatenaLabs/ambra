@@ -1,6 +1,7 @@
 import 'dart:convert';
 
-import 'package:shared_preferences/shared_preferences.dart';
+import 'prefs.dart';
+import 'stored_registry.dart';
 
 /// The scripts of this wallet's own addresses that a hosted node's device signer may let a
 /// cooperative close pay this side's balance to (`SeqlnSigner.approveCloseDestination`).
@@ -14,7 +15,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// Persisted in SharedPreferences: a script is public (it is on chain once the close confirms),
 /// never key material.
 class CloseDestinations {
-  static const _key = 'ambra.ln.closeTo.v1';
+  static const _key = kCloseToKey;
 
   /// The most scripts kept per node: the newest win.
   static const keep = 20;
@@ -22,7 +23,7 @@ class CloseDestinations {
   static final _hex = RegExp(r'^([0-9a-f]{2})+$');
 
   static Future<Map<String, List<String>>> _all() async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     try {
       final raw = p.getString(_key);
       if (raw == null) return {};
@@ -51,7 +52,7 @@ class CloseDestinations {
     if (list.contains(hex)) return;
     final next = [...list, hex];
     all[k] = next.length > keep ? next.sublist(next.length - keep) : next;
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     await p.setString(_key, jsonEncode(all));
   }
 }

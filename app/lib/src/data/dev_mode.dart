@@ -1,7 +1,8 @@
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'prefs.dart';
 
 import 'hidden_assets.dart' show HiddenAssets;
+import 'stored_registry.dart';
 
 /// The mode's words, the same in every Sequentia wallet (Ambra, the web wallet and
 /// the browser extension): change them in all three together.
@@ -28,8 +29,8 @@ class DevMode extends ChangeNotifier {
   DevMode._();
   static final DevMode instance = DevMode._();
 
-  static const _prefix = 'ambra.mode.';
-  static const _legacyKey = 'ambra.developer_mode';
+  static const _prefix = kModeKeys;
+  static const _legacyKey = kDeveloperModeOldKey;
   String? _tag;
 
   /// The open wallet's tag (its fingerprint), or null before a wallet is open.
@@ -48,11 +49,11 @@ class DevMode extends ChangeNotifier {
   Future<void> loadFor(String mnemonic) async {
     final tag = HiddenAssets.fingerprintOf(mnemonic);
     try {
-      final p = await SharedPreferences.getInstance();
-      var v = p.getString(_prefix + tag);
+      final p = await Prefs.getInstance();
+      var v = p.getString(_prefix.of(tag));
       if (v == null && (p.getBool(_legacyKey) ?? false)) {
         v = 'developer';
-        await p.setString(_prefix + tag, v);
+        await p.setString(_prefix.of(tag), v);
         await p.remove(_legacyKey);
       }
       _on = v == 'developer';
@@ -69,8 +70,8 @@ class DevMode extends ChangeNotifier {
     if (tag == null) return;
     _on = on;
     notifyListeners();
-    final p = await SharedPreferences.getInstance();
-    await p.setString(_prefix + tag, on ? 'developer' : 'user');
+    final p = await Prefs.getInstance();
+    await p.setString(_prefix.of(tag), on ? 'developer' : 'user');
     await p.remove(_legacyKey);
   }
 }

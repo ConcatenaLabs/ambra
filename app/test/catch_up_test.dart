@@ -13,6 +13,7 @@ import 'dart:convert';
 import 'package:ambra/src/data/catch_up.dart';
 import 'package:ambra/src/data/dev_mode.dart';
 import 'package:ambra/src/data/leaf_service.dart';
+import 'package:ambra/src/data/stored_registry.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_test/flutter_test.dart';
@@ -362,7 +363,7 @@ void main() {
       await l.catchUpWrittenForTest();
       // The job took the coin in meanwhile and ended the wait: an entry of its own.
       final p = await SharedPreferences.getInstance();
-      await p.setString('$kJobEntryPrefix${DateTime.now().millisecondsSinceEpoch.toString().padLeft(15, '0')}.00000001',
+      await p.setString('${kJobEntryKeys.start}${DateTime.now().millisecondsSinceEpoch.toString().padLeft(15, '0')}.00000001',
           jsonEncode(JobEntry(baseWait: l.catchUp, wait: null, openAt: lib.now + kCatchUpEveryS).toJson()));
       await l.openingSync(by: 'resume');
       expect(l.catchUp, isNull);
@@ -577,7 +578,7 @@ void main() {
       test('no app upkeep running (${stampedAgoMs == null ? 'never stamped' : 'stamp gone stale'}): the job carries the wait', () async {
         await appWaitedFor('x');
         if (stampedAgoMs != null) {
-          await (await SharedPreferences.getInstance()).setInt(kAppAliveKey, DateTime.now().millisecondsSinceEpoch - stampedAgoMs);
+          await (await SharedPreferences.getInstance()).setInt(kAppAliveKey.name, DateTime.now().millisecondsSinceEpoch - stampedAgoMs);
         }
         final r = await jobOutcome(heldPass(caughtUp: {'restored': [live]}, coins: [live]), host: host);
         expect(notified, ['x'], reason: 'the coin is announced by the job');

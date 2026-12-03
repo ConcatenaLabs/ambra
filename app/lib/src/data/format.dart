@@ -1,4 +1,5 @@
 import 'pretty_error.dart';
+import 'secure_store.dart' show SecureStoreUnavailable, kSecureStoreUnavailableMessage;
 
 /// Format an atom amount (integer string) to a human decimal string at the
 /// given asset precision, with thousands separators and trimmed trailing zeros.
@@ -33,6 +34,7 @@ BigInt? parseAtoms(String input, int precision) {
 /// connectivity failures (the common case on a flaky link) become a calm
 /// "retry" message rather than a wall of Reqwest/hyper internals.
 String friendlyError(Object e, {bool pullToRefresh = true}) {
+  if (e is SecureStoreUnavailable) return kSecureStoreUnavailableMessage;
   final low = e.toString().toLowerCase();
   const net = ['reqwest', 'connectionaborted', 'connection abort', 'connectionreset',
     'connect', 'timed out', 'timeout', 'dns', 'network', 'unreachable', 'broken pipe', 'os { code'];

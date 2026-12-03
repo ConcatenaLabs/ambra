@@ -8,11 +8,10 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'dart:ui' show AppLifecycleState;
 import 'package:flutter/services.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'prefs.dart';
 
 import '../rust/api/leaves.dart' as leaves;
 import 'address_payments.dart';
@@ -30,6 +29,8 @@ import 'price_service.dart';
 import 'vesting.dart';
 import 'wallet_cache.dart';
 import 'wallet_repository.dart';
+import 'secure_store.dart';
+import 'stored_registry.dart';
 
 /// A refusal by the leaf wallet, in the library's own words.
 class LeafRefusal implements Exception {
@@ -118,12 +119,9 @@ class LeafService extends ChangeNotifier {
   static final LeafService instance = LeafService._();
 
   static const _channel = MethodChannel('ambra/leaves');
-  static const _storage = FlutterSecureStorage(
-    aOptions: AndroidOptions(encryptedSharedPreferences: true),
-    iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock_this_device),
-  );
-  static const _kOperator = 'ambra.leaves.operator';
-  static const _kNodePassword = 'ambra.leaves.node_password';
+  static const _storage = kSecureStorage;
+  static const _kOperator = kLeavesOperatorKey;
+  static const _kNodePassword = kLeavesNodePasswordKey;
   static const tick = Duration(seconds: 60);
 
   bool joined = false;
@@ -165,7 +163,7 @@ class LeafService extends ChangeNotifier {
   DateTime? claimsAt;
   LeafRefusal? claimsError;
   bool _readingClaims = false;
-  static const _kClaims = 'ambra.leaves.claims';
+  static const _kClaims = kClaimsKey;
 
   /// What the wallet holds that cannot move before a date, one line for each asset and day.
   List<VestingLot> vesting() => vestingLots(claims);
@@ -333,8 +331,12 @@ class LeafService extends ChangeNotifier {
   static const historyBusy = Duration(seconds: 2);
   static const historyIdle = Duration(minutes: 1);
 
-  static const _kRestored = 'ambra.leaves.restored';
-  String get _restoredKey => '$_kRestored.${DevMode.instance.tag ?? 'default'}';
+  /// When the open wallet's tree wallet was restored, and how many receive keys it was handed: each
+  /// kept per wallet, under the wallet's tag.
+  @visibleForTesting
+  PrefKey get restoredKey => kRestoredKeys.of(DevMode.instance.tag ?? 'default');
+  @visibleForTesting
+  PrefKey get windowKey => kWindowKeys.of(DevMode.instance.tag ?? 'default');
 
   /// The sentence default mode shows under the total while the wallet finds what it holds, or
   /// null once it has.
@@ -384,8 +386,8 @@ class LeafService extends ChangeNotifier {
 
   Future<void> _setRestored() async {
     try {
-      final p = await SharedPreferences.getInstance();
-      await p.setInt(_restoredKey, DateTime.now().millisecondsSinceEpoch);
+      final p = await Prefs.getInstance();
+      await p.setInt(restoredKey, DateTime.now().millisecondsSinceEpoch);
     } catch (_) {}
   }
 
@@ -398,8 +400,8 @@ class LeafService extends ChangeNotifier {
   /// ([_historySoon]).
   Future<void> restoreOnce() async {
     try {
-      final p = await SharedPreferences.getInstance();
-      if (p.getInt(_restoredKey) != null) return;
+      final p = await Prefs.getInstance();
+      if (p.getInt(restoredKey) != null) return;
     } catch (_) {}
     final t0 = _restoreStarts();
     try {
@@ -796,8 +798,8 @@ class LeafService extends ChangeNotifier {
   /// Hands the leaf wallet the keys the main wallet handed out, so its on-chain window covers
   /// them ([coverReceiveKeys]); how many keys were handed now.
   Future<int> _coverReceiveKeys() async {
-    final key = '$_kWindow.${DevMode.instance.tag ?? 'default'}';
-    final p = await SharedPreferences.getInstance();
+    final key = windowKey;
+    final p = await Prefs.getInstance();
     return coverReceiveKeys(
       want: await scanNext(),
       had: p.getInt(key) ?? 0,
@@ -808,7 +810,6 @@ class LeafService extends ChangeNotifier {
     );
   }
 
-  static const _kWindow = 'ambra.leaves.window';
   Timer? _boardSoon;
 
   /// A trade from coins an open plan keeps (the trade engine's `release`): they are given up in
@@ -887,7 +888,7 @@ class LeafService extends ChangeNotifier {
     return v > BigInt.zero ? v : BigInt.zero;
   }
 
-  static const _kBoardTxids = 'ambra.leaves.boardTxids';
+  static const _kBoardTxids = kBoardTxidsKey;
 
   /// The transactions of the wallet's own boards: a move within the wallet, which History's
   /// default mode does not list as a payment.
@@ -902,7 +903,7 @@ class LeafService extends ChangeNotifier {
   }
 
   Future<void> _keepBoards(Set<String> txids) async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     final had = (p.getStringList(_kBoardTxids) ?? const []).toSet();
     boardTxids = {...had, ...boardTxids, ...txids};
     if (boardTxids.length != had.length) await p.setStringList(_kBoardTxids, boardTxids.toList());
@@ -1169,7 +1170,7 @@ class LeafService extends ChangeNotifier {
   // A payment to a code another wallet of the phrase handed out (catch_up.dart)
   // -------------------------------------------------------------------------
 
-  static const _kCatchUp = 'ambra.leaves.catchUp';
+  static const _kCatchUp = kCatchUpKey;
 
   /// The coins of the phrase a mailbox read refused, waited for until the wallet holds them, and
   /// when the library's catch-up is open next (its median time): kept, so an app opened again goes
@@ -1223,11 +1224,11 @@ class LeafService extends ChangeNotifier {
         await _catchUpMerge();
         try {
           await debugBeforeCatchUpWrite?.call();
-          final p = await SharedPreferences.getInstance();
+          final p = await Prefs.getInstance();
           final done = {..._catchUpConsumed};
           await p.setString(_kCatchUp, jsonEncode({'wait': catchUp?.toJson(), 'openAt': _catchUpOpenAt}));
           for (final k in done) {
-            await p.remove(k);
+            await p.remove(jobEntryKey(k));
           }
           _catchUpConsumed.removeAll(done);
         } catch (_) {}
@@ -1244,7 +1245,7 @@ class LeafService extends ChangeNotifier {
     if (last != null && now.difference(last) < kAliveStampEvery) return;
     _aliveStampedAt = now;
     try {
-      await (await SharedPreferences.getInstance()).setInt(kAppAliveKey, now.millisecondsSinceEpoch);
+      await (await Prefs.getInstance()).setInt(kAppAliveKey, now.millisecondsSinceEpoch);
     } catch (_) {}
   }
 
@@ -1252,7 +1253,7 @@ class LeafService extends ChangeNotifier {
   Future<void> _stampStopped() async {
     _aliveStampedAt = null;
     try {
-      await (await SharedPreferences.getInstance()).remove(kAppAliveKey);
+      await (await Prefs.getInstance()).remove(kAppAliveKey);
     } catch (_) {}
   }
 
@@ -1680,9 +1681,11 @@ class LeafService extends ChangeNotifier {
   // A payment that waits, written down: made once, even across a closed app (pending_sends.dart)
   // -------------------------------------------------------------------------
 
+  /// The pending payments' key: the open wallet's tag (its fingerprint, [DevMode.tag]), so a payment
+  /// one wallet wrote down is asked again only when that wallet is open.
   String get _sendTag => DevMode.instance.tag ?? 'default';
 
-  Future<PendingStore> _pendingStore() async => _PrefsPendingStore(await SharedPreferences.getInstance());
+  Future<PendingStore> _pendingStore() async => _PrefsPendingStore(await Prefs.getInstance());
 
   /// A person's payment in the tree ([command] `send` to a receive code, `offboard` to an
   /// address), written down while it waits for a round, so that an app closed meanwhile makes it
@@ -1847,12 +1850,12 @@ class LeafService extends ChangeNotifier {
     return r.list;
   }
 
-  static const _kHome = 'ambra.leaves.home';
+  static const _kHome = kHomeKey;
   Map<String, Map> _homeKeptNow = {};
 
   Future<Map<String, Map>> _homeKept() async {
     try {
-      final p = await SharedPreferences.getInstance();
+      final p = await Prefs.getInstance();
       final j = jsonDecode(p.getString(_kHome) ?? '{}');
       _homeKeptNow = {for (final e in (j as Map).entries) '${e.key}': e.value as Map};
     } catch (_) {}
@@ -1862,7 +1865,7 @@ class LeafService extends ChangeNotifier {
   Future<void> _keepHome(Map<String, Map> m) async {
     _homeKeptNow = m;
     try {
-      final p = await SharedPreferences.getInstance();
+      final p = await Prefs.getInstance();
       await p.setString(_kHome, jsonEncode(m));
     } catch (_) {}
   }
@@ -1987,7 +1990,7 @@ class LeafService extends ChangeNotifier {
 
   Future<void> _keepClaims() async {
     try {
-      final p = await SharedPreferences.getInstance();
+      final p = await Prefs.getInstance();
       await p.setString(_kClaims, jsonEncode({'at': claimsAt?.millisecondsSinceEpoch, 'claims': claims}));
     } catch (_) {}
   }
@@ -1995,7 +1998,7 @@ class LeafService extends ChangeNotifier {
   Future<void> _loadClaims() async {
     if (claims != null) return;
     try {
-      final p = await SharedPreferences.getInstance();
+      final p = await Prefs.getInstance();
       final s = p.getString(_kClaims);
       if (s == null) return;
       final j = jsonDecode(s);
@@ -2041,13 +2044,13 @@ class LeafService extends ChangeNotifier {
   }
 
   static const careEvery = Duration(minutes: 10);
-  static const _kCareAt = 'ambra.leaves.care_at';
-  static const _kScanNext = 'ambra.leaves.scan_next';
+  static const _kCareAt = kCareAtKey;
+  static const _kScanNext = kScanNextKey;
 
   /// When care last ran, in this process or the scheduled job.
   static Future<DateTime?> careClock() async {
     try {
-      final p = await SharedPreferences.getInstance();
+      final p = await Prefs.getInstance();
       final t = p.getInt(_kCareAt);
       return t == null ? null : DateTime.fromMillisecondsSinceEpoch(t * 1000);
     } catch (_) {
@@ -2057,7 +2060,7 @@ class LeafService extends ChangeNotifier {
 
   static Future<void> setCareClock(DateTime at) async {
     try {
-      final p = await SharedPreferences.getInstance();
+      final p = await Prefs.getInstance();
       await p.setInt(_kCareAt, at.millisecondsSinceEpoch ~/ 1000);
     } catch (_) {}
   }
@@ -2067,7 +2070,7 @@ class LeafService extends ChangeNotifier {
   static Future<int> scanNext() async {
     var n = BtcState.instance.unifiedNext;
     try {
-      final p = await SharedPreferences.getInstance();
+      final p = await Prefs.getInstance();
       final kept = p.getInt(_kScanNext) ?? 0;
       if (n > kept) {
         await p.setInt(_kScanNext, n);
@@ -2081,14 +2084,14 @@ class LeafService extends ChangeNotifier {
   /// A different wallet opened on this phone: its own clock and index.
   static Future<void> forgetCare() async {
     try {
-      final p = await SharedPreferences.getInstance();
+      final p = await Prefs.getInstance();
       await p.remove(_kCareAt);
       await p.remove(_kScanNext);
       await p.remove(_kClaims);
       await p.remove(_kCatchUp);
       await p.remove(kAppAliveKey);
-      for (final k in p.getKeys().where((k) => k.startsWith(kJobEntryPrefix)).toList()) {
-        await p.remove(k);
+      for (final k in p.getKeys().where((k) => k.startsWith(kJobEntryKeys.start)).toList()) {
+        await p.remove(jobEntryKey(k));
       }
     } catch (_) {}
     instance
@@ -2756,32 +2759,32 @@ Future<Map<String, dynamic>> leafBackgroundPass(MethodChannel host) async {
 /// The key the app's upkeep stamps at every pass (ms since the epoch), and how long a stamp says
 /// the upkeep still runs: twice its longest pass (the wait's slow cadence), so a live app is never
 /// taken for gone, and one whose engine ended without a word is within that (ambra#287).
-const kAppAliveKey = 'ambra.leaves.catchUp.appAlive';
 const kAppAliveMs = 2 * kCatchUpSlowMs;
 const kAliveStampEvery = Duration(seconds: 30);
 
 /// The keys of the job's entries ([JobEntry]): the prefix, then the time written (ms, padded so
 /// they sort) and a random part. An entry older than [kJobEntryKeepMs] belongs to a wait that has
 /// ended, and is let go of unread.
-const kJobEntryPrefix = 'ambra.leaves.catchUp.job.';
+/// [kJobEntryKeys]; [jobEntryKey] gives the key of an entry found in the preferences by its name.
+PrefKey jobEntryKey(String name) => kJobEntryKeys.of(name.substring(kJobEntryKeys.start.length));
 const kJobEntryKeepMs = 2 * kCatchUpLastMs;
 
-int? _entryTime(String key) => int.tryParse(key.substring(kJobEntryPrefix.length).split('.').first);
+int? _entryTime(String key) => int.tryParse(key.substring(kJobEntryKeys.start.length).split('.').first);
 
 /// The job's entries kept now, in the order written, but [skip] (those already merged), each with
 /// its key; null when the preferences do not read.
 Future<List<({String key, JobEntry entry})>?> readJobEntries({Set<String> skip = const {}, bool reload = true, int? nowMs}) async {
   try {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     if (reload) await p.reload();
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
-    final keys = p.getKeys().where((k) => k.startsWith(kJobEntryPrefix) && !skip.contains(k)).toList()..sort();
+    final keys = p.getKeys().where((k) => k.startsWith(kJobEntryKeys.start) && !skip.contains(k)).toList()..sort();
     final out = <({String key, JobEntry entry})>[];
     for (final k in keys) {
       final t = _entryTime(k);
-      final e = JobEntry.fromJson(jsonDecode(p.getString(k) ?? 'null'));
+      final e = JobEntry.fromJson(jsonDecode(p.getString(jobEntryKey(k)) ?? 'null'));
       if (e == null || t == null || now - t > kJobEntryKeepMs) {
-        if (!skip.contains(k)) await p.remove(k);
+        if (!skip.contains(k)) await p.remove(jobEntryKey(k));
         continue;
       }
       out.add((key: k, entry: e));
@@ -2796,7 +2799,7 @@ Future<List<({String key, JobEntry entry})>?> readJobEntries({Set<String> skip =
 /// folded in ([foldJobEntries]), and the keys of those entries.
 Future<({CatchUpWait? wait, num? openAt, List<String> entries})?> readCatchUpKept({bool reload = true, int? nowMs}) async {
   try {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     if (reload) await p.reload();
     final j = jsonDecode(p.getString(LeafService._kCatchUp) ?? 'null');
     final es = await readJobEntries(reload: false, nowMs: nowMs) ?? const [];
@@ -2812,8 +2815,8 @@ Future<({CatchUpWait? wait, num? openAt, List<String> entries})?> readCatchUpKep
 Future<void> _jobEntry(({CatchUpWait? wait, num? openAt}) base, CatchUpWait? wait, num? openAt, int now) async {
   if (jsonEncode(base.wait?.toJson()) == jsonEncode(wait?.toJson()) && base.openAt == openAt) return;
   try {
-    final p = await SharedPreferences.getInstance();
-    final key = '$kJobEntryPrefix${now.toString().padLeft(15, '0')}.${Random().nextInt(1 << 32).toRadixString(16).padLeft(8, '0')}';
+    final p = await Prefs.getInstance();
+    final key = kJobEntryKeys.of('${now.toString().padLeft(15, '0')}.${Random().nextInt(1 << 32).toRadixString(16).padLeft(8, '0')}');
     await p.setString(key, jsonEncode(JobEntry(baseWait: base.wait, baseOpenAt: base.openAt, wait: wait, openAt: openAt).toJson()));
   } catch (_) {}
 }
@@ -2843,7 +2846,7 @@ Future<Map<String, dynamic>> jobOutcome(Map<String, dynamic> out, {required Meth
   final openAt = catchUpGate(base.openAt, sync, libNow);
   int? aliveAt;
   try {
-    aliveAt = (await SharedPreferences.getInstance()).getInt(kAppAliveKey);
+    aliveAt = (await Prefs.getInstance()).getInt(kAppAliveKey);
   } catch (_) {}
   final appRuns = out['opened_for_the_job'] == false && aliveAt != null && now - aliveAt < kAppAliveMs;
   if (appRuns) {
@@ -3383,11 +3386,11 @@ Set<String> boardTxidsOf(Object? boards) => {
 /// The pending payments' store over SharedPreferences.
 class _PrefsPendingStore implements PendingStore {
   _PrefsPendingStore(this.p);
-  final SharedPreferences p;
+  final Prefs p;
   @override
-  String? getString(String key) => p.getString(key);
+  String? getString(PrefKey key) => p.getString(key);
   @override
-  void setString(String key, String value) => unawaited(p.setString(key, value));
+  void setString(PrefKey key, String value) => unawaited(p.setString(key, value));
   @override
-  void remove(String key) => unawaited(p.remove(key));
+  void remove(PrefKey key) => unawaited(p.remove(key));
 }

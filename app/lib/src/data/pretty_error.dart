@@ -8,6 +8,7 @@
 // as in the web wallet: a shortfall or a node's refusal in words, anything else as it was.
 
 import 'config.dart';
+import 'secure_store.dart' show SecureStoreUnavailable, kSecureStoreUnavailableMessage;
 
 /// The words for an asset in a shortfall: its ticker and precision.
 typedef AssetMeta = ({String ticker, int precision});
@@ -124,6 +125,7 @@ String plainErr(Object? e, {AssetMeta Function(String hex)? meta}) {
 /// The sentence for an error of a trade, a swap or anything whose raw error can carry machinery:
 /// the web wallet's prettyErr.
 String prettyErr(Object? e, {AssetMeta Function(String hex)? meta}) {
+  if (e is SecureStoreUnavailable) return kSecureStoreUnavailableMessage;
   final m = errText(e);
   final short = shortfallText(m, meta: meta);
   if (short != null) return short;

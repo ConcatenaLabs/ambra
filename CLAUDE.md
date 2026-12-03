@@ -114,6 +114,64 @@ the faucet's leaf request, the developer-mode leaf panel and the user-mode Swap 
 without this path a payment out of such a planned coin is refused. Reads (`coins`, quotes shown before signing,
 `refusals`) may use `run`. Keep that one path.
 
+## Every secure store is `kSecureStorage`
+
+Every secure store is `kSecureStorage` (`app/lib/src/data/secure_store.dart`), and nothing else in
+the app, Dart or native, names the plugin, its channel or its options, not even in a per-call
+override. On Android the plugin keeps both of its modes in one file and moves the other mode's entries
+away whenever the encrypted mode is used, so a store in another mode loses what it saves (#295).
+`app/test/secure_store_test.dart` fails on any of it.
+
+`kSecureStorage` writes nothing in a session where no value proved its encrypted store open (a value
+read back under a key with no entry in the plugin's plain store) unless nothing at all is kept, nor
+from the background job's engine (`SecureSession`, decided once at start by `WalletRepository.load`), and never
+writes or deletes a value whose read was refused in the session (`SecureSession.unreadable`). A resume
+takes `byPerson` and `onlyId`: an automatic one stays off in a degraded session, the person's own runs
+wherever the store can be written and drives only the record opened.
+
+Everything Ambra keeps in its secure store and in its preferences is declared once in
+`app/lib/src/data/stored_registry.dart`: what it is, its states, how its owner is proved, whether it has
+a file copy, whether coins depend on it. The start's check of whether the store opened, the stamping of
+owners, the found-again lists and the lists set aside at "Set up again" all read it. One file touches
+each plugin, `secure_store.dart` for the secure store and `prefs.dart` for the preferences, and each
+takes a key only the registry can make (`SecureKey`, `PrefKey`): an exact key is a constant there, and a
+family (`SecureKeys`, `PrefKeys`) gives a key through `of(suffix)`, so a key the registry does not name,
+or a suffix on an exact key, does not compile. A store of records has a `RecordsKey`, the only kind with
+a found-again list beside it (`foundAgainOf`). A key found in a store rather than named in code is read
+or removed through `readBack`, which never writes. `app/test/stored_registry_guard_test.dart` checks
+that no other file imports either plugin or names its class, and that every key of the registry is used
+by code; `app/test/keys_written_test.dart` holds the set of keys the start and the services write. A
+new key starts with its constant and entry in the registry. A new kind of record starts with its entry there, and its rows
+in `app/test/owners_by_state_test.dart`. The record stores themselves refuse to change or remove another
+wallet's record.
+
+Every preference the secure layer keeps outside the store starts with a prefix in
+`kSecureLayerPrefixes`, and `clearSecureLayerPrefs` clears them all when the wallet is set up again;
+`app/test/secure_layer_prefs_guard_test.dart` reads every preference write of the layer's modules from
+the source, resolves each key through the registry, and fails on a key outside them. Whose a kept trade record is, is written in the record
+(`wfp`); no other state may decide it, every resume skips another wallet's records
+(`onlyThisWallets`), every action on a stored record checks it first (`requireThisWallets`), and
+`test/owners_by_state_test.dart` holds, for every record type in every state, the field that proves whose
+it is, and a test writes its records as an open wallet's (`test/flutter_test_config.dart`
+opens the test wallet before every test; a test that means "no wallet" says so). The way out counts
+restarts by Android's boot count and the install time (`FailureLedger`, the `ambra/boot` channel in
+`MainActivity.kt`). The proof and the verdict read the plugin's own file
+(`StoreFile`): `app/test/store_file_test.dart` fails when a plugin upgrade changes the file name or the
+key prefix, so recheck `StoreFile` against the new plugin source before upgrading it.
+
+Every start state and what the app does in it is walked by `app/test/start_states_test.dart`. A change
+to the start path, the upgrade or a store changes a cell there first. In particular:
+- A store that reads a list and writes it back, and has no file copy, goes through
+  `guardedSecureRead` / `guardedSecureWrite`, or `TradeListStore` with `marked: true`.
+- A store whose records the app acts on without a tap goes through found-again at the upgrade, and its
+  resume checks `SecureSession.degraded` first. A new trade list gets a line in `kTradeLists`
+  (`trade_slots.dart`).
+- A flow that moves coins writes its record first and reads it back (`PlacedOrders.putBeforeFunding`,
+  the Move to Lightning in `shell.dart`).
+- Nothing of the app's data is backed up or transferred to another phone
+  (`android/app/src/main/res/xml/data_extraction_rules.xml`, `backup_rules.xml`); `no_backup_test.dart`
+  fails otherwise.
+
 ## Three things that get forgotten
 
 1. **Touching `ambra_core` means rebuilding the Android `.so`.**

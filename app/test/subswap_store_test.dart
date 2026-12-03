@@ -16,13 +16,14 @@
 //
 //   cd app && flutter test test/subswap_store_test.dart
 //
-// The store reads/writes flutter_secure_storage's `const FlutterSecureStorage()`. We back it with an in-memory
+// The store reads/writes the app's secure store (`kSecureStorage`). We back it with an in-memory
 // fake over the plugin's own MethodChannel (no native plugin, full control incl. a throwing READ) so the
 // transient-vs-durable split is exercised for real.
 
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
+import 'package:ambra/src/data/secure_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:ambra/src/data/subswap_service.dart';
@@ -165,6 +166,7 @@ void main() {
   late _FakeSecureStorage fake;
 
   setUp(() async {
+    SecureSession.reset(); // a refused read marks its key for the session: each test is a new session
     fake = _FakeSecureStorage()..install();
     await SubswapStore.clear(); // reset the synchronous guard flags + empty the store to a known baseline
     fake.reads = 0;
@@ -382,7 +384,7 @@ void main() {
     test('a TRANSIENT read error fails SAFE (in-flight) + marks primeErrored, NOT corrupt', () async {
       fake.data[_storeKey] = jsonEncode(_rec(state: SubState.funding).toJson());
       fake.failReads = true;
-      await expectLater(SubswapStore.load(), throwsA(isA<PlatformException>()));
+      await expectLater(SubswapStore.load(), throwsA(isA<SecureStoreUnavailable>()));
       expect(SubswapStore.hasInFlight, isTrue, reason: 'block rather than clobber a possibly-live record');
       expect(SubswapStore.primed, isTrue);
       expect(SubswapStore.primeErrored, isTrue, reason: 'healable at the next choke point');
@@ -453,7 +455,7 @@ void main() {
   test('primeErrored HEALS on the next successful load (idle wallet becomes startable again)', () async {
     // A transient read error at cold start leaves the guard closed + errored (would block an idle wallet).
     fake.failReads = true;
-    await expectLater(SubswapStore.load(), throwsA(isA<PlatformException>()));
+    await expectLater(SubswapStore.load(), throwsA(isA<SecureStoreUnavailable>()));
     expect(SubswapStore.primeErrored, isTrue);
     expect(SubswapStore.hasInFlight, isTrue);
     // The keystore recovers and the store is genuinely empty: a now-succeeding load HEALS the guard.

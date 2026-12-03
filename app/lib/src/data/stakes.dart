@@ -1,9 +1,10 @@
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'prefs.dart';
 
 import '../rust/api.dart' as core;
 import 'config.dart';
 import 'pretty_error.dart';
+import 'stored_registry.dart';
 
 /// The Sequence token this wallet holds at its staking key (m/2/0): each bonded stake
 /// under either lock a Sequentia wallet bonds with (the height lock of the web wallet
@@ -24,7 +25,7 @@ class StakeHoldings extends ChangeNotifier {
 
   /// Signers this device has delegated to (the stake screen keeps them): the hints a
   /// moved delegation record is found by.
-  static const hintKey = 'seq.staking.signerHints';
+  static const hintKey = kSignerHintsKey;
 
   List<core.StakeEntry> _stakes = const [];
   core.DelegationRecord? _delegation;
@@ -92,7 +93,7 @@ class StakeHoldings extends ChangeNotifier {
 
   static Future<List<String>> _hints() async {
     try {
-      final p = await SharedPreferences.getInstance();
+      final p = await Prefs.getInstance();
       return p.getStringList(hintKey) ?? const [];
     } catch (_) {
       return const [];

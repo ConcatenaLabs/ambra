@@ -3,7 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
-import 'package:shared_preferences/shared_preferences.dart';
+import 'prefs.dart';
 
 import '../rust/api.dart' as core;
 import 'api_client.dart';
@@ -20,6 +20,7 @@ import 'ln_payment_limit.dart';
 import 'lightning_service.dart';
 import 'ln_rail.dart';
 import 'wallet_repository.dart';
+import 'stored_registry.dart';
 
 /// User mode keeps BTC on the Bitcoin ark and every other asset in the operator's tree, where
 /// each is sent in seconds and needs no channel. A wallet made before that holds balances in its
@@ -100,7 +101,7 @@ class LightningToArk extends ChangeNotifier {
   final Map<String, DateTime> _assetRefused = {};
 
   /// The hashes of the receives this wallet paid from its own channels, kept across restarts.
-  static const _kPaid = 'ambra.lnToArk.paid';
+  static const _kPaid = kLnToArkPaidKey;
 
   /// What of [spendable] sats in the channel is moved: all of it less the routing fee the
   /// channel must also pay (1% and 10 sats, the hosted nodes' fee bound), or null when that is
@@ -260,7 +261,7 @@ class LightningToArk extends ChangeNotifier {
   /// How long the hosted node waits for the routing peer before closing unilaterally.
   static const closeUnilateralSeconds = 600;
 
-  static const _kClosed = 'ambra.lnToArk.closed';
+  static const _kClosed = kLnToArkClosedKey;
 
   /// Why each emptied channel stays open (by short channel id), for developer mode; null once
   /// it is closed.
@@ -274,7 +275,7 @@ class LightningToArk extends ChangeNotifier {
 
   Future<void> _loadClosed() async {
     if (_closedLoaded) return;
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     try {
       final j = jsonDecode(p.getString(_kClosed) ?? '{}');
       if (j is Map) _closed = {for (final e in j.entries) if (e.value is Map) '${e.key}': Map<String, dynamic>.from(e.value as Map)};
@@ -287,7 +288,7 @@ class LightningToArk extends ChangeNotifier {
     // Records past the hold are no longer needed for the figure; a day of them keeps a channel
     // from being closed twice.
     _closed.removeWhere((_, v) => now - ((v['at'] as num?)?.toInt() ?? 0) > const Duration(days: 1).inMilliseconds);
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     await p.setString(_kClosed, jsonEncode(_closed));
   }
 
@@ -466,44 +467,44 @@ class LightningToArk extends ChangeNotifier {
     }
   }
 
-  static const _kOwnInvoices = 'ambra.lnToArk.invoices';
+  static const _kOwnInvoices = kLnToArkInvoicesKey;
 
   /// The ark invoices this wallet paid from its own channel: a move within the wallet, which
   /// History does not list as money received.
   Future<Set<String>> ownInvoices() async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     return (p.getStringList(_kOwnInvoices) ?? const []).toSet();
   }
 
   Future<void> _markOwnInvoice(String invoice) async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     final l = p.getStringList(_kOwnInvoices) ?? <String>[];
     await p.setStringList(_kOwnInvoices, [...l.length > 50 ? l.sublist(l.length - 50) : l, invoice]);
   }
 
   Future<Set<String>> _paid() async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     return (p.getStringList(_kPaid) ?? const []).toSet();
   }
 
   Future<void> _markPaid(String hash) async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     final l = p.getStringList(_kPaid) ?? <String>[];
     if (!l.contains(hash)) await p.setStringList(_kPaid, [...l.length > 50 ? l.sublist(l.length - 50) : l, hash]);
   }
 
   /// A receive whose payment was refused: neither moving nor under way.
   Future<void> _unmarkPaid(String hash) async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     await p.setStringList(_kPaid, [...(p.getStringList(_kPaid) ?? const <String>[]).where((h) => h != hash)]);
     final g = p.getStringList(_kGivenUp) ?? <String>[];
     await p.setStringList(_kGivenUp, [...g.length > 50 ? g.sublist(g.length - 50) : g, hash]);
   }
 
-  static const _kGivenUp = 'ambra.lnToArk.givenUp';
+  static const _kGivenUp = kLnToArkGivenUpKey;
 
   Future<Set<String>> _givenUp() async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     return (p.getStringList(_kGivenUp) ?? const []).toSet();
   }
 

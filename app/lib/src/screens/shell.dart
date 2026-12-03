@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import '../data/prefs.dart';
 import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
@@ -44,6 +44,8 @@ import '../data/price_service.dart';
 import '../data/registry_service.dart';
 import '../data/seqln_keys.dart' as lnkeys;
 import '../data/site_link.dart' show SiteLinkWords;
+import '../data/placed_orders.dart' show PlacedOrders;
+import '../data/secure_store.dart' show SecureSession, SecureStoreUnavailable, kAutoResumePausedMessage;
 import '../data/site_service.dart';
 import '../data/stakes.dart';
 import '../data/subasset_buy_service.dart';
@@ -68,6 +70,7 @@ import 'mix_screen.dart';
 import 'sites_screen.dart';
 import 'stake_screen.dart';
 import 'swap_screen.dart';
+import '../data/stored_registry.dart';
 
 
 /// How often Balance, while in front, reads the chain again: about one block of the network.
@@ -99,21 +102,38 @@ class _ShellState extends State<Shell> {
     DevMode.instance.addListener(_onMode);
     _loadMode();
     _loadTab();
+    // Said once a session: the automatic resumes are off, the person's own still work.
+    if (SecureSession.degraded && SecureSession.canWrite && !_pausedSaid) {
+      _pausedSaid = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(ambraSnack(kAutoResumePausedMessage));
+      });
+    }
   }
+
+  static bool _pausedSaid = false;
 
   // The tab shown is kept, so an app the system closed in the background opens where the person
   // left it (a trade being entered is on the Swap tab, kept by the composer itself).
-  static const _kTab = 'ambra.shell.tab';
+  static const _kTab = kShellTabKey;
   Future<void> _loadTab() async {
     try {
-      final t = (await SharedPreferences.getInstance()).getInt(_kTab);
+      final t = (await Prefs.getInstance()).getInt(_kTab);
       if (t != null && t >= 0 && t <= 5 && mounted && _tab == 0) setState(() => _tab = t);
     } catch (_) {}
+    _shown(_tab);
   }
 
   void _setTab(int i) {
     setState(() => _tab = i);
-    unawaited(SharedPreferences.getInstance().then((p) => p.setInt(_kTab, i)).catchError((_) => false));
+    _shown(i);
+    unawaited(Prefs.getInstance().then((p) => p.setInt(_kTab, i)).catchError((_) => false));
+  }
+
+  /// Tab [i] is in front of the person. The node row's notice that the update reset the node choice
+  /// counts as said only once the More tab has been in front of them (it stays for this session).
+  void _shown(int i) {
+    if (i == 5 && NodeConfig.instance.resetByUpdate) unawaited(NodeConfig.instance.resetNoticeShown());
   }
 
   Future<void> _loadMode() async {
@@ -149,6 +169,8 @@ class _ShellState extends State<Shell> {
     // fresh _start / _dispatchSubmarine can never fail open and clobber a live record. Fails safe (assumes
     // in-flight) on any read error, so priming never leaves the guard open.
     await SubswapStore.primeInFlight();
+    // A placed order written before its funding whose funding was never learned: find it, or clear it.
+    unawaited(PlacedOrders.resolveUnfunded().catchError((Object _) {}));
     if (!LightningService.instance.configured) return; // LN not deployed here (guard already primed)
     final m = await WalletRepository.instance.readMnemonic();
     if (m == null) return;
@@ -160,8 +182,12 @@ class _ShellState extends State<Shell> {
     // away answers nothing until its device is attached, and its channels look gone), and finish a
     // deposit no record remembers: a reinstall loses the records, never the nodes.
     unawaited(() async {
-      await ChannelMoveService.resume();
-      await ChannelMoveService.recoverFromNodes();
+      try {
+        await ChannelMoveService.resume();
+        await ChannelMoveService.recoverFromNodes();
+      } on SecureStoreUnavailable {
+        // The moves could not be read: nothing is driven or written this session.
+      }
     }());
     // Fund-recovery on cold start: resume any in-flight sub-asset swap so a locked BTC HTLC settles or
     // refunds (BUY) and an unclaimed BTC gets re-claimed (SELL) even if the user never re-opens Swap.
@@ -1630,12 +1656,15 @@ void _showCloseDialog(BuildContext context, _Leg leg, List<Map> channels, VoidCa
 /// asset pays the funding fee by the wallet rule ([walletFeeFor]): in the asset moved when the node
 /// accepts it, else in the accepted asset whose largest coin covers the most fees, never tSEQ by
 /// default.
-Future<void> _sendChannelDeposit(String mnemonic, _Leg leg, BigInt atoms, String address) async {
+///
+/// Builds and signs the deposit, and returns its transaction id where signing gives it (Bitcoin) and
+/// the call that broadcasts it (returning the id), so the move's record is written between the two.
+Future<({String txid, Future<String> Function() broadcast})> _prepareChannelDeposit(
+    String mnemonic, _Leg leg, BigInt atoms, String address) async {
   if (leg.chain == 'btc') {
     final tx = await core.btcPrepare(
         mnemonic: mnemonic, t4Api: Backend.testnet4, address: address, amountSats: atoms, feeRate: 0);
-    await core.btcBroadcast(t4Api: Backend.testnet4, txHex: tx.hex);
-    return;
+    return (txid: tx.txid, broadcast: () => core.btcBroadcast(t4Api: Backend.testnet4, txHex: tx.hex));
   }
   final asset = leg.asset!;
   final feeAsset = await walletFeeParam(mnemonic, moved: asset, movedAtoms: atoms);
@@ -1646,11 +1675,17 @@ Future<void> _sendChannelDeposit(String mnemonic, _Leg leg, BigInt atoms, String
     feeAsset: feeAsset,
   );
   final signed = await core.signPset(mnemonic: mnemonic, pset: pset);
-  await core.finalizeAndBroadcast(mnemonic: mnemonic, esploraUrl: Backend.esplora, pset: signed);
+  // A Sequentia transaction's id is known only once finalized, which the core does at the broadcast.
+  return (txid: '', broadcast: () => core.finalizeAndBroadcast(mnemonic: mnemonic, esploraUrl: Backend.esplora, pset: signed));
 }
 
 /// Modal: choose an amount, then run the non-custodial Move-to-Lightning flow (provision the user's
 /// OWN node, bring the device signer online, deposit on-chain, open a device-co-signed channel).
+/// Why a Move to Lightning is refused in a degraded session.
+const kMoveRefusedDegraded =
+    'Ambra could not read part of what it saved on this phone in this session, so it moves nothing to '
+    'Lightning now. Close Ambra and open it again, then try once more.';
+
 class _MoveSheet extends StatefulWidget {
   const _MoveSheet({required this.leg, this.onChanged});
   final _Leg leg;
@@ -1694,6 +1729,11 @@ class _MoveSheetState extends State<_MoveSheet> {
       setState(() => _error = 'Minimum channel is 546 sats (the dust limit).');
       return;
     }
+    if (SecureSession.degraded) {
+      // Its record could not be counted on in this session: nothing is sent.
+      setState(() => _error = kMoveRefusedDegraded);
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;
@@ -1707,14 +1747,12 @@ class _MoveSheetState extends State<_MoveSheet> {
       final nodeKey = await LightningService.instance.connectNode(m, chain: leg.chain, asset: leg.asset);
       _say('Getting your hosted node deposit address…');
       final addr = await LspClient.channelDeposit(chain: leg.chain, asset: leg.asset, node: nodeKey);
-      _say('Signing and sending the on-chain deposit…');
-      await _sendChannelDeposit(m, leg, atoms, addr);
-      // The deposit is now on the hosted node, so a channel is OWED. Write that down BEFORE asking
-      // for it: from here on the move is finishable by ChannelMoveService.resume() even if this
-      // sheet is closed or the app is killed, and re-asking never re-deposits (the LSP funds from
-      // the balance already on the node and adopts an opening channel rather than opening a second).
+      // Write first, then move coins: the move is recorded, and read back, before its deposit is sent,
+      // so the channel it is owed can never be forgotten. A deposit that is never sent clears the record.
+      // The move already recorded for this node, put back if the deposit is not built.
+      final prior = await ChannelMoveService.recordedFor(nodeKey, chain: leg.chain, asset: leg.asset);
       final rec = ChannelMove(
-        id: ChannelMoveService.idFor(nodeKey),
+        id: prior?.id ?? ChannelMoveService.idFor(nodeKey),
         chain: leg.chain,
         asset: leg.asset,
         ticker: leg.ticker,
@@ -1722,14 +1760,40 @@ class _MoveSheetState extends State<_MoveSheet> {
         nodeKey: nodeKey,
         pollPath: null,
         startedMs: DateTime.now().millisecondsSinceEpoch,
+        sent: false,
       );
       await ChannelMoveStore.put(rec);
+      if (!(await ChannelMoveStore.list()).any((r) => r.id == rec.id && !r.sent)) {
+        throw Exception('the move could not be saved on this phone, so nothing was sent');
+      }
+      _say('Signing and sending the on-chain deposit…');
+      final ({String txid, Future<String> Function() broadcast}) deposit;
+      try {
+        deposit = await _prepareChannelDeposit(m, leg, atoms, addr);
+      } catch (_) {
+        // Nothing was sent: put back what was there.
+        if (prior != null) {
+          await ChannelMoveStore.put(prior);
+        } else {
+          await ChannelMoveStore.remove(rec.id, reason: 'deposit not built, nothing sent');
+        }
+        rethrow;
+      }
+      var withTx = rec;
+      if (deposit.txid.isNotEmpty) {
+        // Signed: its id is kept before it is sent, so the record can tell later whether it went out.
+        withTx = rec.withDeposit(deposit.txid);
+        await ChannelMoveStore.put(withTx);
+      }
+      final sentTxid = await deposit.broadcast();
+      final sentRec = (withTx.depositTxid.isEmpty ? withTx.withDeposit(sentTxid) : withTx).markSent();
+      await ChannelMoveStore.put(sentRec);
       if (mounted) setState(() => _leaveable = true);
       // The poll now lives in the service, on the server's own timescale. It used to run here for
       // 120 * 2s and then report "the channel is still opening; check back shortly" — a four-minute
       // verdict on an hour-long watch, for a deposit that confirms in the next block.
       // It returns only once the channel is active, and throws on every other outcome.
-      await ChannelMoveService.drive(rec, onStep: _say);
+      await ChannelMoveService.drive(sentRec, onStep: _say);
       if (mounted) {
         setState(() {
           _done = true;
@@ -3266,6 +3330,11 @@ class MoreTab extends StatelessWidget {
               const _Kv('Network', 'sequentia-testnet'),
               _Kv('Node', NodeConfig.instance.origin),
               _Kv('Source', NodeConfig.instance.isDefault ? 'Default (public testnet)' : 'Custom'),
+              if (NodeConfig.instance.resetByUpdate) ...[
+                const SizedBox(height: 8),
+                // Shown this session; counted as said once the More tab is in front (_shown).
+                const WarnCallout(kNodeResetByUpdateNotice, key: ValueKey('nodeResetNotice')),
+              ],
               const SizedBox(height: 12),
               SecondaryButton(
                 label: 'Change node',
