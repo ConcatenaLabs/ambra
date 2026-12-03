@@ -916,14 +916,17 @@ Future<Owner> ownerOf(SecureKey listKey, Map record, {String? phrase}) async {
   final usable = phrase != null && fp != null && HiddenAssets.fingerprintOf(phrase) == fp;
   final proof = usable ? await keyProof(listKey, r, phrase) : null;
   final stamp = record['wfp'];
-  if (stamp is String && stamp.isNotEmpty) {
-    final stampMine = stamp == fp;
+  // Only a well-formed fingerprint is a stamp; anything else in its place tells nothing.
+  if (stamp is String && _fingerprintShape.hasMatch(stamp)) {
+    final stampMine = stamp.toLowerCase() == fp;
     if (proof == null || proof == stampMine) return stampMine ? Owner.mine : Owner.other;
     return Owner.unknown; // the stamp and the key disagree
   }
   if (proof == null) return Owner.unknown;
   return proof ? Owner.mine : Owner.other;
 }
+
+final _fingerprintShape = RegExp(r'^[0-9a-f]{16}$', caseSensitive: false);
 
 /// The sentence for a record that is not the open wallet's.
 String refusalFor(Owner o) => o == Owner.other ? kNotThisWalletsRecord : kOwnerUnknownRecord;
@@ -1019,45 +1022,65 @@ Future<bool?> _keyDerives(SecureKey listKey, Map<String, dynamic> record, String
   Future<bool?> ownBtcNode(Object? key) async => low(key).isEmpty
       ? null
       : sameNodeKey('$key', await _derived(phrase, 'btcNode', () => ownNodeKeyForBtc(phrase)), prefix: 'btc:');
-  Future<bool?> ownAssetNode(Object? key, Object? asset) async => low(key).isEmpty || asset == null
+  Future<bool?> ownAssetNode(Object? key, Object? asset) async =>
+      low(key).isEmpty || asset is! String || !RegExp(r'^[0-9a-f]{64}$', caseSensitive: false).hasMatch(asset)
       ? null
-      : sameNodeKey('$key', await _derived(phrase, 'assetNode:$asset', () => ownNodeKeyForAsset(phrase, '$asset')),
+      : sameNodeKey('$key', await _derived(phrase, 'assetNode:$asset', () => ownNodeKeyForAsset(phrase, asset)),
           prefix: 'seq:$asset:');
+  // A field that may name either node (a buy's or a move's `nodeKey`): the record's chain, or else the
+  // key's prefix, says which; a key with neither is another wallet's only when it is neither of the
+  // wallet's nodes it could be.
+  Future<bool?> ownNode(Object? key, Object? asset, {Object? chain}) async {
+    final s = low(key);
+    if (chain == 'btc' || s.startsWith('btc:')) return ownBtcNode(key);
+    if (chain == 'seq' || s.startsWith('seq:')) return ownAssetNode(key, asset);
+    final btc = await ownBtcNode(key), seq = await ownAssetNode(key, asset);
+    if (btc == true || seq == true) return true;
+    return btc == false && seq == false ? false : null;
+  }
   // True when any piece of the record proves it this wallet's; otherwise false when one proves it is not;
   // otherwise (only a node key that is not a key) Ambra cannot tell.
   bool? anyProof(List<bool?> proofs) => proofs.contains(true) ? true : proofs.contains(false) ? false : null;
+  // Each field is read by its kind ([keyField], [scriptField], [addressField], [sameNodeKey]): the
+  // wallet's own key proves the record this wallet's, a well-formed key that differs proves it another
+  // wallet's, and an absent, empty or malformed field proves nothing.
   switch (listKey) {
     case kSubswapsKey:
-      return anyProof([low(record['legRedeem']).contains(await seq()), await ownBtcNode(record['btcNodeKey'])]);
+      return anyProof([scriptField(record['legRedeem'], {await seq()}), await ownBtcNode(record['btcNodeKey'])]);
     case kSubBuysKey:
       // The Sequentia shape refunds to the SEQ claim key, the Bitcoin shape to the BTC refund key.
       return anyProof([
-        {await seq(), await btcRefund()}.contains(low(record['refundPub'])),
-        await ownBtcNode(record['nodeKey']),
-        await ownAssetNode(record['nodeKey'], record['asset']),
+        keyField(record['refundPub'], {await seq(), await btcRefund()}),
+        await ownNode(record['nodeKey'], record['asset']),
       ]);
     case kSubSellsKey:
       // The claim key: written at `paying`; from `claiming` on it is also in the Bitcoin lock.
       final keys = {await seq(), await btcClaim()};
       final leg = record['btcLeg'];
-      final legKey = leg is Map ? low(leg['taker_claim_pubkey'] ?? leg['takerClaimPubkey']) : '';
-      final legScript = leg is Map ? low(leg['redeem_script'] ?? leg['redeemScript']) : '';
-      return keys.contains(low(record['btcClaimPub'])) || keys.contains(legKey) || keys.any((k) => legScript.contains(k));
+      return anyProof([
+        keyField(record['btcClaimPub'], keys),
+        if (leg is Map) keyField(leg['taker_claim_pubkey'] ?? leg['takerClaimPubkey'], keys),
+        if (leg is Map) scriptField(leg['redeem_script'] ?? leg['redeemScript'], keys),
+      ]);
     case kXrSwapsKey:
-      return low(record['takerBtcClaimPub']) == await btcClaim() || low(record['takerSeqRefundPub']) == await seq();
+      return anyProof([
+        keyField(record['takerBtcClaimPub'], {await btcClaim()}),
+        keyField(record['takerSeqRefundPub'], {await seq()}),
+      ]);
     case kBridgesKey:
-      return anyProof([low(record['leg_redeem']).contains(await seq()), await ownBtcNode(record['btc_node_key'])]);
+      return anyProof([scriptField(record['leg_redeem'], {await seq()}), await ownBtcNode(record['btc_node_key'])]);
     case kPlacedOrdersKey:
       final index = record['makerIndex'];
-      if (index is! num) return false;
+      if (index is! num) return null;
+      final recipe = jsonDecode('${record['preparedJson'] ?? '{}'}');
+      if (recipe is! Map) return null;
       final mine = await _derived(phrase, 'maker:${index.toInt()}',
           () async => (await core.covenantMakerAddress(mnemonic: phrase, index: index.toInt())).address);
-      final recipe = jsonDecode('${record['preparedJson'] ?? '{}'}');
-      return recipe is Map && low(recipe['maker_recv_address']) == mine;
+      return addressField(recipe['maker_recv_address'], mine);
     case kChannelMovesKey:
-      return anyProof([await ownBtcNode(record['nodeKey']), await ownAssetNode(record['nodeKey'], record['asset'])]);
+      return await ownNode(record['nodeKey'], record['asset'], chain: record['chain']);
     case kCrossChainKey:
-      return low(record['btcRefundPub']) == await btcRefund();
+      return keyField(record['btcRefundPub'], {await btcRefund()});
     default:
       return null; // a Lightning trade: nothing in it derives from the phrase
   }
@@ -1074,6 +1097,66 @@ bool? sameNodeKey(String recorded, String own, {required String prefix}) {
   final a = bytes(recorded), b = bytes(own);
   if (a == null || b == null) return null;
   return a == b;
+}
+
+final _keyShape = RegExp(r'^0[23][0-9a-f]{64}$', caseSensitive: false);
+
+/// A field that holds one public key: true when it is one of [own]; false when it is another
+/// well-formed key; null when it is absent, empty or not a compressed public key in hexadecimal.
+bool? keyField(Object? value, Set<String> own) {
+  final s = value is String ? value : '';
+  if (!_keyShape.hasMatch(s)) return null;
+  return own.contains(s.toLowerCase());
+}
+
+/// A field that holds a script: true when it pushes one of [own]; false when it pushes public keys and
+/// none of them is [own]; null when it is absent, empty, not a whole script in hexadecimal, or pushes no
+/// public key.
+bool? scriptField(Object? value, Set<String> own) {
+  final pushed = _pushedKeys(value is String ? value : '');
+  if (pushed == null || pushed.isEmpty) return null;
+  return pushed.any(own.contains);
+}
+
+/// The compressed public keys [hex] pushes, in lower-case hexadecimal; null when it is not a whole script.
+List<String>? _pushedKeys(String hex) {
+  if (hex.isEmpty || hex.length.isOdd || !RegExp(r'^[0-9a-fA-F]+$').hasMatch(hex)) return null;
+  final b = [for (var i = 0; i < hex.length; i += 2) int.parse(hex.substring(i, i + 2), radix: 16)];
+  final out = <String>[];
+  var i = 0;
+  while (i < b.length) {
+    final op = b[i++];
+    final int n;
+    if (op >= 1 && op <= 75) {
+      n = op;
+    } else if (op >= 0x4c && op <= 0x4e) {
+      final width = op == 0x4c ? 1 : op == 0x4d ? 2 : 4;
+      if (i + width > b.length) return null;
+      var len = 0;
+      for (var k = width - 1; k >= 0; k--) {
+        len = len << 8 | b[i + k];
+      }
+      n = len;
+      i += width;
+    } else {
+      continue;
+    }
+    if (i + n > b.length) return null;
+    if (n == 33 && (b[i] == 2 || b[i] == 3)) out.add(hex.substring(i * 2, (i + n) * 2).toLowerCase());
+    i += n;
+  }
+  return out;
+}
+
+final _addressShape = RegExp(r'^(?:[a-z]{1,12}1[02-9ac-hj-np-z]{20,120}|[1-9A-HJ-NP-Za-km-z]{25,40})$');
+
+/// A field that holds an address: true when it is [own]; false when it is another well-formed address
+/// (bech32, blech32 or base58); null when it is absent, empty or not an address.
+bool? addressField(Object? value, String own) {
+  final s = value is String ? value : '';
+  final lower = s.toLowerCase();
+  if (!_addressShape.hasMatch(s) && !(s == s.toUpperCase() && _addressShape.hasMatch(lower))) return null;
+  return lower == own.toLowerCase();
 }
 
 /// Whether nothing in [record] can tell whose it is: it carries no owner (written before owners were

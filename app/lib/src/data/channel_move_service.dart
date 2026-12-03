@@ -37,7 +37,7 @@ import 'lsp_client.dart';
 import 'seqln_keys.dart' as keys;
 import 'store_log.dart';
 import 'wallet_repository.dart';
-import 'trade_slots.dart' show Owner, kChannelMovesKey, kNoWalletOpen, onlyThisWallets, ownerOf, refusalFor, requireThisWallets;
+import 'trade_slots.dart' show Owner, kChannelMovesKey, kNoWalletOpen, onlyThisWallets, ownerOf, refusalFor, requireThisWallets, sameNodeKey;
 import 'secure_store.dart';
 
 /// What to SAY for each phase of a move. ONE map, covering every phase the LSP's channel-open
@@ -385,17 +385,23 @@ class ChannelMoveService {
     if (!lightningConfigured()) return;
     final m = await WalletRepository.instance.readMnemonic();
     if (m == null) return;
-    final recorded = {for (final r in await ChannelMoveStore.list()) r.nodeKey};
+    final recorded = [for (final r in await ChannelMoveStore.list()) r.nodeKey];
     final targets = <(String, String?)>[
       ('btc', null),
       for (final id in SeqAssets.resolvedIds) ('seq', id),
     ];
     for (final (chain, asset) in targets) {
-      final key = chain == 'btc' ? keys.ownNodeKeyForBtc(m) : keys.ownNodeKeyForAsset(m, asset!);
+      final own = chain == 'btc' ? keys.ownNodeKeyForBtc(m) : keys.ownNodeKeyForAsset(m, asset!);
+      // A move recorded for this node, found by the key it names ([sameNodeKey]); the LSP is asked with
+      // the string the record keeps, and with the wallet's own key only for a node no move records.
+      final stored = recorded
+          .where((r) => sameNodeKey(r, own, prefix: chain == 'btc' ? 'btc:' : 'seq:$asset:') == true)
+          .firstOrNull;
+      final key = stored ?? own;
       try {
         if (await LspClient.nodeOnchain(key) == null) continue; // never provisioned
         await connect(m, chain, asset);
-        if (recorded.contains(key)) continue; // [resume] drives it
+        if (stored != null) continue; // [resume] drives it
         final info = await LspClient.nodeOnchain(key);
         if (info == null || !info.owesChannel) continue;
         storeLog('channel move recover: $key holds ${info.onchainAtoms} on chain and never had a channel - opening it');

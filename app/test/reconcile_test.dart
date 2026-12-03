@@ -66,7 +66,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async {
     await RustLib.init(externalLibrary: ExternalLibrary.open(_hostLib));
-    ownRedeem = 'a914${(await core.xchainSeqClaimPubkey(mnemonic: kTestPhrase)).toLowerCase()}87';
+    ownRedeem = '21${(await core.xchainSeqClaimPubkey(mnemonic: kTestPhrase)).toLowerCase()}ac';
     ownMakerAddress = (await core.covenantMakerAddress(mnemonic: kTestPhrase, index: 1)).address;
     ownRefund = (await core.xchainBtcRefundPubkey(mnemonic: kTestPhrase)).toLowerCase();
   });

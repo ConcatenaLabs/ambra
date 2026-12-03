@@ -12,6 +12,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:ambra/src/data/hidden_assets.dart';
 import 'package:ambra/src/data/channel_move_service.dart';
 import 'package:ambra/src/data/lightning_service.dart';
 import 'package:ambra/src/data/lsp_client.dart';
@@ -236,7 +237,7 @@ void main() {
   // Whose an earlier version's record is can be told only from the keys in it, derived by the core.
   setUpAll(() async {
     await RustLib.init(externalLibrary: ExternalLibrary.open(_hostLib));
-    ownRedeem = 'a914${(await core.xchainSeqClaimPubkey(mnemonic: kTestPhrase)).toLowerCase()}87';
+    ownRedeem = '21${(await core.xchainSeqClaimPubkey(mnemonic: kTestPhrase)).toLowerCase()}ac';
     ownMakerAddress = (await core.covenantMakerAddress(mnemonic: kTestPhrase, index: 7)).address;
   });
   tearDown(() {
@@ -726,7 +727,7 @@ void main() {
       await start();
       final store = TradeListStore(listKey: kSubswapsKey, legacyKey: kSubswapOldKey);
       await store.upsert(rec('mine', SubState.settled).toJson());
-      await store.upsert({...rec('theirs', SubState.settled).toJson(), 'wfp': 'a removed wallet'});
+      await store.upsert({...rec('theirs', SubState.settled).toJson(), 'wfp': HiddenAssets.fingerprintOf('legal winner thank year wave sausage worth useful legal winner thank yellow')});
       await SubswapService.resume();
       await SubswapService.resume(byPerson: true, onlyId: 'theirs');
       final left = (await SubswapStore.loadAll()).map((r) => r.id);

@@ -128,6 +128,44 @@ void main() {
     expect(asked, ['BTC:${bare.toUpperCase()}', 'BTC:${bare.toUpperCase()}'], reason: 'the open and the deposit check');
   });
 
+  test('the recovery finds a move recorded in another spelling, and asks the LSP with the stored string', () async {
+    FlutterSecureStorage.setMockInitialValues({'ambra.mnemonic': kTestPhrase});
+    final connect = ChannelMoveService.connect, configured = ChannelMoveService.lightningConfigured;
+    addTearDown(() {
+      ChannelMoveService.connect = connect;
+      ChannelMoveService.lightningConfigured = configured;
+    });
+    final stored = 'BTC:${bare.toUpperCase()}';
+    await ChannelMoveStore.put(ChannelMove.fromJson(move(stored, wfp: kTestWalletFp)));
+    ChannelMoveService.connect = (m, chain, asset) async => stored;
+    ChannelMoveService.lightningConfigured = () => true;
+    final asked = <String>[];
+    LspClient.client = MockClient((req) async {
+      if (req.url.path.endsWith('/node/onchain')) {
+        final node = req.url.queryParameters['node']!;
+        asked.add(node);
+        if (!node.toLowerCase().contains(bare)) return http.Response('{}', 404); // the asset nodes: never provisioned
+        // A deposit that never became a channel: a move no record named would be opened for it.
+        return http.Response(jsonEncode({'ok': true, 'node_up': true, 'onchain_msat': 50000000, 'channels': 0,
+          'channel_states': []}), 200);
+      }
+      return http.Response('{}', 404);
+    });
+    await ChannelMoveService.recoverFromNodes();
+    expect(asked.where((k) => k.toLowerCase().contains(bare)), [stored], reason: 'asked once, with the stored string');
+    expect([for (final r in await ChannelMoveStore.list()) r.nodeKey], [stored], reason: 'no second move opened');
+  });
+
+  test('a move recorded for a node is found by the key it names, not its spelling', () {
+    final move = File('lib/src/data/channel_move_service.dart').readAsStringSync();
+    final shell = File('lib/src/screens/shell.dart').readAsStringSync();
+    expect(move, contains(".where((r) => sameNodeKey(r, own, prefix: chain == 'btc' ? 'btc:' : 'seq:\$asset:') == true)"));
+    expect(move, isNot(contains('recorded.contains(')));
+    expect(shell, contains(".where((r) => sameNodeKey(r.nodeKey, nodeKey, prefix: leg.chain == 'btc' ? 'btc:' : 'seq:\${leg.asset}:') == true)"));
+    expect(shell, contains('id: prior?.id ?? ChannelMoveService.idFor(nodeKey),'));
+    expect(shell, isNot(contains('r.id == ChannelMoveService.idFor(nodeKey)')));
+  });
+
   test('the resumes hand the LSP the stored key as it is', () {
     String src(String f) => File('lib/src/data/$f').readAsStringSync();
     expect('rec.btcNodeKey.isNotEmpty ? rec.btcNodeKey : await LightningService.instance.connectNode('

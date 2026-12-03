@@ -72,7 +72,10 @@ record is listed on the Swap tab and resumed only by the person's tap, and only 
 belongs to. A trade record carries its wallet's fingerprint from the moment it is written; it keeps the
 wallet's own Lightning node key as the LSP gave it, and the LSP is asked with exactly that string. A
 node key is compared with the wallet's own as the public key it names, whatever the spelling (with or
-without the prefix of its kind, in either case); a string that is not such a key tells nothing.
+without the prefix of its kind, in either case). Every piece of a record the owner rule reads (its
+stamp, a key, a script, an address) proves the record the open wallet's when it is the wallet's own,
+and another wallet's only when it is well formed and differs; absent, empty or malformed, it proves
+nothing.
 A record written before that is the wallet's when a key in it derives from the wallet's phrase, whether or not
 a start has yet written that down; it is another wallet's only when its fingerprint or a key in it
 shows a different wallet, and otherwise Ambra says it cannot tell whose it is. Ambra also cannot tell

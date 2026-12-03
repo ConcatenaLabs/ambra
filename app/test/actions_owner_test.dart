@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:ambra/src/data/channel_move_service.dart';
+import 'package:ambra/src/data/hidden_assets.dart';
 import 'package:ambra/src/data/ln_take_service.dart';
 import 'package:ambra/src/data/lsp_bridge_service.dart';
 import 'package:ambra/src/data/placed_orders.dart';
@@ -33,7 +34,7 @@ void main() {
 
   /// Stores one record of another wallet in [list] and returns it as stored.
   Map<String, dynamic> theirs(String list, Map<String, dynamic> fields) {
-    final r = {'id': 'theirs', ...fields, 'wfp': 'a removed wallet'};
+    final r = {'id': 'theirs', ...fields, 'wfp': HiddenAssets.fingerprintOf('legal winner thank year wave sausage worth useful legal winner thank yellow')};
     sim.enc[list] = jsonEncode([r]);
     return r;
   }

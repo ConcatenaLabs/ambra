@@ -50,8 +50,8 @@ void main() {
     final mine = (await core.xchainSeqClaimPubkey(mnemonic: kTestPhrase)).toLowerCase();
     final theirs = (await core.xchainSeqClaimPubkey(mnemonic: _removed)).toLowerCase();
     final recs = [
-      {'id': 'mine', 'legRedeem': 'a914${mine}87'},
-      {'id': 'theirs', 'legRedeem': 'a914${theirs}87'},
+      {'id': 'mine', 'legRedeem': '21${mine}ac'},
+      {'id': 'theirs', 'legRedeem': '21${theirs}ac'},
     ];
     sim.enc['ambra.subswaps'] = jsonEncode(recs);
     mirror.files['ambra.subswaps'] = jsonEncode(recs);
@@ -136,19 +136,19 @@ void main() {
     final other = HiddenAssets.fingerprintOf(_removed);
     sim.enc['ambra.mnemonic'] = kTestPhrase; // the open wallet's phrase, which the key proof reads
     // Stamped as this wallet's, but its key is another wallet's: not driven.
-    final a = {'id': 'a', 'legRedeem': 'a914${theirs}87', 'wfp': kTestWalletFp};
+    final a = {'id': 'a', 'legRedeem': '21${theirs}ac', 'wfp': kTestWalletFp};
     // Stamped as another wallet's, but its key is this wallet's: not called another wallet's.
-    final b = {'id': 'b', 'legRedeem': 'a914${mine}87', 'wfp': other};
+    final b = {'id': 'b', 'legRedeem': '21${mine}ac', 'wfp': other};
     expect(await ownerOf(kSubswapsKey, a), Owner.unknown);
     expect(await ownerOf(kSubswapsKey, b), Owner.unknown);
     sim.enc['ambra.subswaps'] = jsonEncode([a, b]);
     expect(await idsNotThisWallets(kSubswapsKey), {'a', 'b'});
     // A derivation that throws (a phrase the core cannot use) is "cannot tell", never another wallet's.
-    expect(await ownerOf(kSubswapsKey, {'id': 'c', 'legRedeem': 'a914${theirs}87'}, phrase: 'not a phrase'),
+    expect(await ownerOf(kSubswapsKey, {'id': 'c', 'legRedeem': '21${theirs}ac'}, phrase: 'not a phrase'),
         Owner.unknown);
     // Where they agree, the stamp stands.
-    expect(await ownerOf(kSubswapsKey, {'id': 'd', 'legRedeem': 'a914${mine}87', 'wfp': kTestWalletFp}), Owner.mine);
-    expect(await ownerOf(kSubswapsKey, {'id': 'e', 'legRedeem': 'a914${theirs}87', 'wfp': other}), Owner.other);
+    expect(await ownerOf(kSubswapsKey, {'id': 'd', 'legRedeem': '21${mine}ac', 'wfp': kTestWalletFp}), Owner.mine);
+    expect(await ownerOf(kSubswapsKey, {'id': 'e', 'legRedeem': '21${theirs}ac', 'wfp': other}), Owner.other);
   }, skip: have ? false : 'needs the host cdylib at $_hostLib');
 
   test('a live record the open wallet does not own is on the found-again list, and the person can remove it', () async {
