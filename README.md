@@ -950,16 +950,28 @@ module that implements it.
   stake can no longer be taken back, or the wallet locked first) is said there in words.
 - Where the wallet stands with pools is read each time from the chain and the mempool, never
   kept on the phone (`app/lib/src/data/pool_state.dart`): in a pool, leaving one, a join or
-  move of this key waiting for the network, in no pool, or could not read. Join is offered
+  move of this key waiting for the network, in no pool, or could not read. A pool board that
+  does not answer makes "in no pool" read as could not read, with no Join. Join is offered
   only in no pool, and Move and Leave only in a pool with nothing of this key waiting;
   taking a stake back and returning it are offered in every state. The phone keeps one
   note for its staking key: the last record it sent, written before it is sent, with the coin
   that record spends. A reading that does not show the record mined still counts it as
   waiting until it is seen mined, or the coin it spends is spent by another transaction in a
-  block, or, where this network's nodes drop records at their statement's expiry, that expiry
-  is reached; at the latest, at the kit's ceiling for an expiry. When it ended unmined, the
-  Stake screen says so once. A step the network refused, or that was never sent, leaves no
-  note. Removing the wallet removes the note. While a reading fails, the membership last read still counts in the
+  block (read on every reading), or, where this network's nodes drop records at their
+  statement's expiry, that expiry is reached; at the latest, at the kit's ceiling for an
+  expiry. When it ended unmined, the Stake screen says so once. A step the network refused,
+  or that was never sent, leaves the note as it was before it.
+- Where records do not expire, a step past the last block it could be in (its expiry; for a
+  leave, a day after it was sent), not in a block and not shown by the explorer, is one the
+  wallet cannot tell the fate of: the Stake screen says so, with the date pool steps wait
+  until at the latest (the kit's ceiling). For a join it offers **Send all my tSEQ to
+  myself**: the Send tab opens with Max of tSEQ to the wallet's own address in the clear and
+  its ordinary review, and once that payment is in a block the join can no longer go
+  through. The same button sits under the sentence that some of a join's tSEQ is in
+  confidential coins. A move or a leave can be done again: it spends the same membership,
+  so at most one goes through. The note then keeps the earlier step too, and whichever is in
+  a block ends it without a notice; if the network still has the earlier one, the new one
+  is refused and the screen says the earlier step is still waiting. Removing the wallet removes the note. While a reading fails, the membership last read still counts in the
   balance, for ten minutes at most. A waiting record is shown with a time only where this network's nodes drop
   a record at its statement's expiry, from that expiry itself; the testnet promises no time.
 - Joining or moving to a pool creates a record that carries the staking key's signed
@@ -987,14 +999,22 @@ module that implements it.
   payment's coin, both signed before either is sent. A join uses only a confirmed coin there,
   and never a larger one such as a pool's payout. The payment spends
   only confirmed, transparent tSEQ coins, the fewest that cover it, and pays its fee in tSEQ:
-  no other asset is touched and nothing comes back confidential. When the tSEQ for it has not
-  reached a block yet, the wallet says so and the join waits for it; when it is held in
-  confidential coins, it says how to move it to the usual address first. Rescue never
-  replaces or speeds up a transaction of a step with a pool, nor anything it spends that is not
-  yet in a block; a leave may be sped up. If the rate, the coin or the wallet's state changed in between, nothing is sent and
-  the confirmation is shown again with today's figures. A confirmation shows what is kept
-  with the pool (it comes back on leaving, less the fee of leaving) and the network fees;
-  the stake itself never moves. If a payment goes out and the network refuses its record,
+  no other asset is touched and nothing comes back confidential. Its review shows the
+  payment's own fee as an amount, built then as it will be signed; at Confirm it is built
+  again, and when its coins differ or its fee is higher, nothing is sent and the review is
+  shown again. When the tSEQ for it is in the Ark, it is moved out first and the review is
+  shown again with the payment's fee. When the tSEQ for it has not reached a block yet, the
+  wallet says so and the join waits for it; when it is held in confidential coins, it says
+  so and offers to send all of it to the wallet itself. Rescue never replaces or speeds up a
+  transaction of a step with a pool, nor anything it spends that is not yet in a block; a
+  leave may be sped up, and its review says the most the wallet may add. A fee shown is
+  paid while it still clears the network's minimum at the rate at Confirm; a rate that moved
+  within that changes nothing. The pool's share is read again at Confirm: a pool that now
+  holds a third or more of all stake, where the review did not say so, stops the step. If
+  the coin or the wallet's state changed in between, nothing is sent and the confirmation is
+  shown again with today's figures. A confirmation shows what is kept with the pool (it
+  comes back on leaving, less the fee of leaving) and the network fees; the stake itself
+  never moves. If a payment goes out and the network refuses its record,
   the wallet says so at once.
 - Every coin at the staking address is an ordinary coin of the wallet, whatever put it
   there: a payment whose record the network dropped, a pool's payout, a block's reward once

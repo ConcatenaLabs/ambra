@@ -87,11 +87,14 @@ core.PoolThresholds thresholds() => core.PoolThresholds(
     );
 
 /// A join's plan as the core gives it: from a coin at the staking address, or with a payment.
-core.JoinPlan plan({int? coin}) {
+core.JoinPlan plan({int? coin, List<String>? paymentCoins, int paymentFee = 380, String? paymentRefused}) {
   final t = thresholds();
   return core.JoinPlan(
     coin: coin == null ? null : core.StakeCoin(txid: 'aa' * 32, vout: 0, value: BigInt.from(coin)),
     payment: coin == null ? t.joinPayment : BigInt.zero,
+    paymentCoins: coin == null ? (paymentCoins ?? ['${'bb' * 32}:1']) : const [],
+    paymentFee: coin == null && (paymentCoins == null || paymentCoins.isNotEmpty) ? BigInt.from(paymentFee) : BigInt.zero,
+    paymentRefused: paymentRefused,
     record: coin == null ? t.joinRecord : BigInt.from(coin) - t.createFee,
     createFee: t.createFee,
     rate: BigInt.from(100000000),

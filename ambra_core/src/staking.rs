@@ -530,9 +530,8 @@ about a minute.";
 
 /// What a join says when the wallet's tSEQ for it is held at a confidential address: a join pays
 /// from transparent coins only.
-pub const COINS_CONFIDENTIAL: &str = "Some of the tSEQ this join needs is held in confidential coins, which a join \
-cannot spend: once all of your tSEQ is in a block, send all of it to your usual address, the one on the Receive tab, \
-and try again once that payment is in a block.";
+pub const COINS_CONFIDENTIAL: &str = "Some of the tSEQ this join needs is in confidential coins, which a join cannot \
+spend. Send all of your tSEQ to yourself, then try again once that payment is in a block.";
 
 /// What a join says when the wallet does not hold enough tSEQ for it and its fee: at least
 /// `atoms` short.
@@ -719,13 +718,50 @@ pub struct JoinShape {
     pub fee: u64,
 }
 
-/// A join's rate at its Confirm against the one its review was priced at: any move, up or down,
-/// refuses ([`STEP_CHANGED`]), so the review is shown again with today's figures.
-pub fn rate_as_reviewed(reviewed: u64, now: u64) -> Result<()> {
-    if reviewed != now {
+/// A step's fee at its Confirm: the fee its review showed (`shown`, for `vsize` vbytes) is paid as
+/// shown while it still clears the network's minimum at the rate now (`rate_now`); a rate that moved
+/// either way changes nothing else. Below that minimum, nothing is sent ([`STEP_CHANGED`]) and the
+/// review is shown again with today's figures.
+pub fn fee_holds(shown: u64, vsize: u64, rate_now: u64) -> Result<()> {
+    let floor = StakeFee::new(NETWORK_FLOOR_KVB, rate_now)?;
+    if shown < floor.atoms(vsize) {
         return Err(refusal(STEP_CHANGED));
     }
     Ok(())
+}
+
+/// A join's payment at its Confirm against its review: the same coins (`txid:vout`, sorted), and a
+/// fee no higher than the one shown.
+pub fn payment_as_reviewed(shown_coins: &[String], shown_fee: u64, coins: &[String], fee: u64) -> bool {
+    !shown_coins.is_empty() && shown_coins == coins && fee <= shown_fee
+}
+
+/// The network's minimum at `rate`, as a [`StakeFee`]: what a fee shown at review must still clear.
+pub fn floor_at(rate: u64) -> Result<StakeFee> {
+    StakeFee::new(NETWORK_FLOOR_KVB, rate)
+}
+
+/// What a step says when the network refused it because an earlier step of this wallet with the
+/// pool, spending the same coin, is still waiting for the network.
+pub const EARLIER_WAITS: &str = "The earlier step with this pool is still waiting for the network, so this one was not \
+taken. Nothing more was sent.";
+
+/// What the wallet says when the network refused a step ([`Sending::Refused`]): that an earlier step
+/// on the same coin still waits ([`EARLIER_WAITS`]), or the network's own reason.
+pub fn step_refused(why: &str) -> anyhow::Error {
+    if refused_for_conflict(why) {
+        return refusal(EARLIER_WAITS);
+    }
+    anyhow!("the network refused it: {}", why.trim())
+}
+
+/// Whether the network's refusal of a step is the conflict with an earlier step spending the same
+/// coin, still waiting ([`EARLIER_WAITS`]).
+pub fn refused_for_conflict(why: &str) -> bool {
+    let w = why.to_lowercase();
+    ["txn-mempool-conflict", "rejecting replacement", "insufficient fee", "not enough additional fees"]
+        .iter()
+        .any(|c| w.contains(c))
 }
 
 /// A join at its Confirm: the plan made again from the coins at the staking address now
@@ -925,7 +961,7 @@ pub fn join_from_coin(
     let id = lwk_wollet::elements::encode::deserialize::<Transaction>(&bytes).map_err(|e| anyhow!("{e:?}"))?.txid();
     match send_step(esplora_url, &hex, &id) {
         Sending::Sent(id) => Ok((id, statement_expiry_in(&hex))),
-        Sending::Refused(why) => Err(anyhow!("the network refused the membership: {}", why.trim())),
+        Sending::Refused(why) => Err(step_refused(&why)),
         Sending::NotKnown(_) => Ok((id.to_string(), statement_expiry_in(&hex))),
     }
 }
@@ -2232,17 +2268,20 @@ mod tests {
         build_join_record(&chain, &coin(shape.payment), &sk, &pool, 9, &fee, &shape).unwrap();
     }
 
-    /// A join is sent as its review showed or not at all: the rate moved
-    /// either way, the reviewed coin spent by another device, and a coin arriving that spares the
-    /// reviewed payment each refuse; a larger coin added beside the reviewed one does not change
-    /// the plan, which still uses the smallest coin that serves.
+    /// A join is sent as its review showed or not at all: the reviewed coin spent by another
+    /// device, and a coin arriving that spares the reviewed payment each refuse; a larger coin added
+    /// beside the reviewed one does not change the plan, which still uses the smallest coin that
+    /// serves. The fee shown is paid as shown while it clears the network's minimum at the rate
+    /// now: a rate that moves either way within that changes nothing; past it, nothing is sent.
     #[test]
     fn a_join_is_bound_to_its_review() {
         let changed = format!("{REFUSAL_MARK}{STEP_CHANGED}");
         let rate = 17_469_477u64;
-        assert_eq!(rate_as_reviewed(rate, rate * 2).unwrap_err().to_string(), changed, "the rate rose");
-        assert_eq!(rate_as_reviewed(rate, rate / 2).unwrap_err().to_string(), changed, "the rate fell");
-        rate_as_reviewed(rate, rate).unwrap();
+        let shown = StakeFee::at_node_rate(rate).unwrap().atoms(CREATE_VB);
+        fee_holds(shown, CREATE_VB, rate).unwrap();
+        fee_holds(shown, CREATE_VB, rate * 2).unwrap(); // the token worth more: the fee shown clears
+        fee_holds(shown, CREATE_VB, rate / 2).unwrap(); // worth half: still twenty times the minimum
+        assert_eq!(fee_holds(shown, CREATE_VB, rate / 40).unwrap_err().to_string(), changed, "below the minimum now");
 
         let fee = StakeFee::at_node_rate(rate).unwrap();
         let coin = |n: u8, value: u64| KeyCoin { txid: Txid::from_slice(&[n; 32]).unwrap(), vout: 0, value };
@@ -2623,11 +2662,37 @@ mod tests {
         assert!(!steps.contains(&base.txid()), "a confirmed ancestor");
     }
 
+    /// A join's payment is sent as reviewed: the same coins, a fee no higher than shown; another
+    /// coin, one coin fewer or more, or a higher fee refuse it.
+    #[test]
+    fn a_payment_is_sent_as_reviewed() {
+        let shown = vec!["a:0".to_string(), "b:1".to_string()];
+        assert!(payment_as_reviewed(&shown, 500, &shown, 500));
+        assert!(payment_as_reviewed(&shown, 500, &shown, 400), "a lower fee");
+        assert!(!payment_as_reviewed(&shown, 500, &shown, 501), "a higher fee");
+        assert!(!payment_as_reviewed(&shown, 500, &shown[..1], 500), "one coin fewer");
+        assert!(!payment_as_reviewed(&shown, 500, &["a:0".into(), "c:0".into()], 500), "another coin");
+        assert!(!payment_as_reviewed(&[], 0, &[], 0), "none reviewed");
+    }
+
+    /// A step the network refused because an earlier one spending the same coin still waits is
+    /// told apart from any other refusal.
+    #[test]
+    fn a_conflict_with_an_earlier_step_is_known() {
+        assert!(refused_for_conflict("sendrawtransaction RPC error: {\"code\":-26,\"message\":\"txn-mempool-conflict\"}"));
+        assert!(refused_for_conflict("insufficient fee, rejecting replacement"));
+        assert!(!refused_for_conflict("bad-txns-inputs-missingorspent"));
+        assert!(!refused_for_conflict("min relay fee not met"));
+        let said = format!("{REFUSAL_MARK}{EARLIER_WAITS}");
+        assert_eq!(step_refused("insufficient fee, rejecting replacement abc").to_string(), said);
+        assert!(step_refused("bad-txns-inputs-missingorspent").to_string().contains("missingorspent"));
+    }
+
     /// Plain words: no refusal the wallet writes names atoms, a record or the
     /// staking key's coin.
     #[test]
     fn refusals_are_in_plain_words() {
-        for t in [MOVE_UNAFFORDABLE, LEAVE_UNAFFORDABLE, STEP_CHANGED, JOIN_HALF, POOL_STEP_NOT_REPLACED, COINS_ARRIVING, COINS_CONFIDENTIAL] {
+        for t in [MOVE_UNAFFORDABLE, LEAVE_UNAFFORDABLE, STEP_CHANGED, JOIN_HALF, POOL_STEP_NOT_REPLACED, COINS_ARRIVING, COINS_CONFIDENTIAL, EARLIER_WAITS] {
             for w in ["atom", "record", "staking key"] {
                 assert!(!t.to_lowercase().contains(w), "{t:?} says {w}");
             }

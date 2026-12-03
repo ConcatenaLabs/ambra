@@ -211,13 +211,20 @@ Generated bindings live in `app/lib/src/rust/`; the Rust source of truth is
   `join_plan` (what a join would do now, read from a fresh scan of the wallet: the smallest
   confirmed coin at the staking address holding at least a full join's amount and its
   creation's fee and at most twice that (`staking::join_coins`, `PoolCosts::least_join_coin`,
-  `most_join_coin`), wholly into the record with no change, or else an exact payment; the
-  node's rate it was priced at), `join_with_coin`
-  (a join from that coin) or `build_delegate_tx` (the payment) then `broadcast_delegation`
-  (the record made from it; both signed before either is sent), each refusing with
-  `staking::STEP_CHANGED` and sending nothing when the plan made again at that moment, or
-  the rate, is not the one the confirmation showed; each returns the record's transaction
-  and the expiry signed into its statement. `staking_state` reads where the key stands
+  `most_join_coin`), wholly into the record with no change, or else an exact payment, with
+  the coins that payment spends and its own fee, built then as it will be signed (or, when
+  the chain cannot make it now, why: `payment_refused`); the node's rate it was priced at),
+  `join_with_coin` (a join from that coin) or `build_delegate_tx` (the payment) then
+  `broadcast_delegation` (the record made from it; both signed before either is sent), each
+  refusing with `staking::STEP_CHANGED` and sending nothing when the plan made again at that
+  moment, at the rate the review was priced at, is not the one the confirmation showed, when
+  the payment spends other coins or a higher fee than shown (`staking::payment_as_reviewed`),
+  or when a fee shown no longer clears the network's minimum at the rate now
+  (`staking::fee_holds`; a rate that moved within that changes nothing); each returns the
+  record's transaction and the expiry signed into its statement. `step_fee_holds` applies the
+  same minimum to a built move or leave at Confirm. `send_step` sends a move or a leave; a
+  refusal because an earlier step on the same coin still waits is said as
+  `staking::EARLIER_WAITS` (`staking::step_refused`). `staking_state` reads where the key stands
   with pools (the record in force, a record of the key waiting in the mempool with its
   expiry and whether it moves, the tip; an error is "could not read"), `tx_status` whether
   the explorer knows a transaction and whether it is mined (read from `/tx/:txid`, since

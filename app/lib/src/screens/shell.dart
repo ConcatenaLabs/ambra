@@ -18,6 +18,7 @@ import '../data/dev_mode.dart';
 import '../data/fee_asset_rule.dart';
 import '../data/address_payments.dart';
 import '../data/format.dart';
+import '../data/send_request.dart';
 import '../data/home_coins.dart';
 import '../data/pretty_error.dart';
 import '../data/hidden_assets.dart';
@@ -101,6 +102,15 @@ class _ShellState extends State<Shell> {
     DevMode.instance.addListener(_onMode);
     _loadMode();
     _loadTab();
+    SendRequest.instance.addListener(_onSendRequest);
+  }
+
+  /// Another screen asked the Send tab to review a payment: the screens above the shell close and
+  /// the Send tab opens with it.
+  void _onSendRequest() {
+    if (!mounted || !SendRequest.instance.pending) return;
+    Navigator.of(context).popUntil((r) => r.isFirst);
+    _setTab(1);
   }
 
   // The tab shown is kept, so an app the system closed in the background opens where the person
@@ -129,6 +139,7 @@ class _ShellState extends State<Shell> {
   @override
   void dispose() {
     DevMode.instance.removeListener(_onMode);
+    SendRequest.instance.removeListener(_onSendRequest);
     unawaited(AmbraSites.instance.stop());
     super.dispose();
   }

@@ -91,7 +91,13 @@ class StakeWords {
       '$amount tSEQ is kept with the pool while you are in it, and comes back when you leave, less the network '
       'fee of leaving';
   static String joinFee(String amount) => '$amount tSEQ to make the membership';
-  static String joinFees(String amount) => '$amount tSEQ to make the membership, and the payment\'s own small fee';
+  static String joinFees(String amount, String payment) =>
+      '$amount tSEQ to make the membership, and $payment tSEQ for the payment';
+  // The payment's fee before its tSEQ is moved out of the Ark: shown in full before it is sent.
+  static String joinFeesAfterMove(String amount) =>
+      '$amount tSEQ to make the membership, and the payment\'s own fee, shown before it is sent';
+  // A leave waiting for a block may be sped up by the wallet (child pays for parent).
+  static String leaveSpeedUp(String amount) => 'If it waits, the wallet may pay at most $amount tSEQ more to get it into a block.';
   static String moveFee(String amount) => '$amount tSEQ, from what is kept with the pool';
   static String keptAfter(String amount) => '$amount tSEQ';
   static String leaveBack(String amount) => '$amount tSEQ kept with the pool comes back to your wallet';
@@ -117,6 +123,29 @@ class StakeWords {
   static String otherJoinWaiting(String pool, {String? by}) =>
       'A join of this wallet to $pool is also waiting for the network. Moving and leaving wait until the network '
       'takes it or drops it${by == null ? '' : ' (by about $by)'}.';
+  // A step this wallet cannot tell the fate of: past its last block, not in a block, and not shown by
+  // the network the wallet reads (the web wallet's words).
+  static String unsureStep(String kind, String pool, String date) =>
+      'Your ${kind == 'move' ? 'move' : 'join'} to $pool is not in a block, and this wallet cannot tell whether the '
+      'network still has it: pool steps wait until that is known, or until about $date at the latest.';
+  static String unsureLeave(String pool, String date) =>
+      'Your leave from $pool is not in a block, and this wallet cannot tell whether the network still has it: pool '
+      'steps wait until that is known, or until about $date at the latest.';
+  static const unsureWayOut =
+      'To end the wait now, send all of your tSEQ to yourself: once that payment is in a block, this join can no '
+      'longer go through.';
+  static const unsureRedo =
+      'You can do this step again, or leave the pool: both spend the same membership, so at most one step can go '
+      'through.';
+  static const sendAllToSelf = 'Send all my tSEQ to myself';
+  // The core's refusal of a join whose tSEQ is partly in confidential coins (the web wallet's words).
+  static const joinCoinsConfidential =
+      'Some of the tSEQ this join needs is in confidential coins, which a join cannot spend. Send all of your tSEQ '
+      'to yourself, then try again once that payment is in a block.';
+  static const sendAllNoFee = 'This needs its fee paid in tSEQ, which this wallet cannot do just now. Nothing was sent.';
+  static const earlierWaits =
+      'The earlier step with this pool is still waiting for the network, so this one was not taken. Nothing more was '
+      'sent.';
   static const stepChanged =
       'Something changed since this was shown, so nothing was sent. Here it is again with today\'s figures.';
   // A step sent when the network's answer was lost: it may be out.
@@ -278,7 +307,18 @@ class StakeWords {
         rowPoolSize,
         joinKeeps('0.001'),
         joinFee('0.0000074'),
-        joinFees('0.0000074'),
+        joinFees('0.0000074', '0.0000038'),
+        joinFeesAfterMove('0.0000074'),
+        leaveSpeedUp('0.0012'),
+        unsureStep('join', 'Pool 02aabbcc', 'Thursday 10 December, 14:05'),
+        unsureStep('move', 'Pool 02aabbcc', 'Thursday 10 December, 14:05'),
+        unsureLeave('Pool 02aabbcc', 'Thursday 10 December, 14:05'),
+        unsureWayOut,
+        unsureRedo,
+        sendAllToSelf,
+        sendAllNoFee,
+        earlierWaits,
+        joinCoinsConfidential,
         moveFee('0.00000826'),
         keptAfter('0.001'),
         leaveBack('0.001'),

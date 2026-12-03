@@ -24,6 +24,7 @@ import '../data/pay_code.dart';
 import '../data/price_service.dart';
 import '../data/seqln_keys.dart' as lnkeys;
 import '../data/subswap_service.dart' show bolt11AmountMsat;
+import '../data/send_request.dart';
 import '../data/wallet_cache.dart';
 import '../data/wallet_repository.dart';
 import '../theme/theme.dart';
@@ -213,6 +214,12 @@ class _SendTabState extends State<SendTab> {
     _btc = BtcState.instance.last; // show BTC at once if the Balance tab already scanned
     _loadCached(); // render the form from last-known balances at once
     _load(); // eager: load at launch (also reloads on activation)
+    SendRequest.instance.addListener(_onRequest);
+  }
+
+  /// A request while this tab is already shown; one made while it is not is taken when it opens.
+  void _onRequest() {
+    if (widget.isActive && SendRequest.instance.pending) unawaited(_allToSelf());
   }
 
   /// Show the send form instantly using the last-known balances (shared with the
@@ -234,11 +241,35 @@ class _SendTabState extends State<SendTab> {
     super.didUpdateWidget(oldWidget);
     // Re-sync when the tab is opened so newly-received assets are sendable
     // without restarting the app. Form fields are preserved across the reload.
-    if (widget.isActive && !oldWidget.isActive) _load();
+    if (widget.isActive && !oldWidget.isActive) {
+      if (SendRequest.instance.pending) {
+        unawaited(_allToSelf());
+      } else {
+        _load();
+      }
+    }
+  }
+
+  /// All of the wallet's tSEQ to its own address in the clear, as another screen asked: filled as
+  /// Max fills it, then the ordinary review.
+  Future<void> _allToSelf() async {
+    final to = SendRequest.instance.take();
+    if (to == null) return;
+    await _load();
+    if (!mounted) return;
+    setState(() {
+      _assetId = SeqAssets.policy;
+      _addr.text = to;
+      _amount.clear();
+      _maxFor = null;
+    });
+    await _max();
+    if (mounted && _isMax) await _review();
   }
 
   @override
   void dispose() {
+    SendRequest.instance.removeListener(_onRequest);
     _addr.dispose();
     _amount.dispose();
     _feeRateCtl.dispose();

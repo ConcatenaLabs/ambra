@@ -6,7 +6,7 @@
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_fee_and_finish`, `base64_encode`, `btc_params`, `checked_wollet`, `clear_scan_marks`, `controller_and_signer`, `covenant_display_ids`, `ct_str`, `ct_u64`, `derive_maker_payout`, `derive_maker_secret`, `enclave_prevout_to_txout`, `enclave_prevouts_to_txouts`, `enclave_sighash_inner`, `err`, `esplora_client`, `fetch_utxo`, `find_own_stakes`, `forget_scan`, `fresh_unblinded_spk`, `hexbytes`, `hexstr_bytes`, `last_scan`, `maker_identity_priv`, `mark_scanned`, `openamp_keypair`, `order_from_terms`, `own_stake`, `parse_openamp_tx`, `policy_native_rate`, `priv32`, `record_coins`, `recoverable_signature`, `refuse_pool_step`, `refuse_speed_up`, `rerr`, `rev_hex`, `same_plan`, `same_rate`, `scan_into`, `scanned_recently`, `select_taker_inputs`, `seq_addr_params`, `sequence_fee`, `shape_of`, `synced_now`, `thresholds_at`, `tohex`, `view_sent`, `with_synced_wollet`, `wollet_cache`
+// These functions are ignored because they are not marked as `pub`: `apply_fee_and_finish`, `base64_encode`, `btc_params`, `checked_wollet`, `clear_scan_marks`, `controller_and_signer`, `covenant_display_ids`, `ct_str`, `ct_u64`, `derive_maker_payout`, `derive_maker_secret`, `enclave_prevout_to_txout`, `enclave_prevouts_to_txouts`, `enclave_sighash_inner`, `err`, `esplora_client`, `fetch_utxo`, `find_own_stakes`, `forget_scan`, `fresh_unblinded_spk`, `hexbytes`, `hexstr_bytes`, `join_payment`, `last_scan`, `maker_identity_priv`, `mark_scanned`, `openamp_keypair`, `order_from_terms`, `own_stake`, `parse_openamp_tx`, `policy_native_rate`, `priv32`, `record_coins`, `recoverable_signature`, `refuse_pool_step`, `refuse_speed_up`, `rerr`, `rev_hex`, `reviewed_fee`, `same_plan`, `scan_into`, `scanned_recently`, `select_taker_inputs`, `seq_addr_params`, `sequence_fee`, `shape_of`, `synced_now`, `thresholds_at`, `tohex`, `view_sent`, `with_synced_wollet`, `wollet_cache`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
 
 /// The active Sequentia network's identifier, e.g. `"sequentia-testnet"`.
@@ -879,6 +879,13 @@ Future<StepSent> sendStep({
   required String txHex,
 }) =>
     RustLib.instance.api.crateApiSendStep(esploraUrl: esploraUrl, txHex: txHex);
+
+/// Whether a built move or leave (`tx_hex`), its fee shown at its review, still clears the
+/// network's minimum at the node's rate for the Sequence token now (`rate`): refused
+/// ([`crate::staking::STEP_CHANGED`]) when it does not, and the step is reviewed again. A rate that
+/// moved within that changes nothing.
+Future<void> stepFeeHolds({required String txHex, required BigInt rate}) =>
+    RustLib.instance.api.crateApiStepFeeHolds(txHex: txHex, rate: rate);
 
 /// Put a staking transaction this wallet just sent (a move or a leave) into its view at once.
 Future<void> viewSentTx({
@@ -1997,12 +2004,24 @@ class FeeAsset {
 
 /// A join as its review shows it, carried back unchanged to its Confirm
 /// ([`crate::staking::JoinShape`]): the coin at the staking address it uses, or else what its
-/// payment pays; what the membership holds; the record's fee; and the node's rate for
-/// the Sequence token it was priced at. The step runs exactly as this says, or is refused
-/// ([`crate::staking::STEP_CHANGED`]) and reviewed again.
+/// payment pays, the coins that payment spends and its own fee; what the membership holds; the
+/// record's fee; and the node's rate for the Sequence token it was priced at. The step runs
+/// exactly as this says, or is refused ([`crate::staking::STEP_CHANGED`]) and reviewed again; the
+/// fees shown are paid while they still clear the network's minimum ([`crate::staking::fee_holds`]).
 class JoinPlan {
   final StakeCoin? coin;
   final BigInt payment;
+
+  /// The coins the payment spends, `txid:vout`, sorted; empty when it cannot be made from the
+  /// chain now (its tSEQ is elsewhere, or short): it is then planned again before it is sent.
+  final List<String> paymentCoins;
+
+  /// The payment's own fee, in tSEQ atoms; 0 with no payment coins.
+  final BigInt paymentFee;
+
+  /// Why the chain cannot make the payment now, when it cannot: said unless its tSEQ is moved out
+  /// of the Ark first.
+  final String? paymentRefused;
   final BigInt record;
   final BigInt createFee;
   final BigInt rate;
@@ -2011,6 +2030,9 @@ class JoinPlan {
   const JoinPlan({
     this.coin,
     required this.payment,
+    required this.paymentCoins,
+    required this.paymentFee,
+    this.paymentRefused,
     required this.record,
     required this.createFee,
     required this.rate,
@@ -2021,6 +2043,9 @@ class JoinPlan {
   int get hashCode =>
       coin.hashCode ^
       payment.hashCode ^
+      paymentCoins.hashCode ^
+      paymentFee.hashCode ^
+      paymentRefused.hashCode ^
       record.hashCode ^
       createFee.hashCode ^
       rate.hashCode ^
@@ -2033,6 +2058,9 @@ class JoinPlan {
           runtimeType == other.runtimeType &&
           coin == other.coin &&
           payment == other.payment &&
+          paymentCoins == other.paymentCoins &&
+          paymentFee == other.paymentFee &&
+          paymentRefused == other.paymentRefused &&
           record == other.record &&
           createFee == other.createFee &&
           rate == other.rate &&

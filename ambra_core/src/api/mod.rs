@@ -2369,17 +2369,63 @@ pub struct StakeCoin {
 
 /// A join as its review shows it, carried back unchanged to its Confirm
 /// ([`crate::staking::JoinShape`]): the coin at the staking address it uses, or else what its
-/// payment pays; what the membership holds; the record's fee; and the node's rate for
-/// the Sequence token it was priced at. The step runs exactly as this says, or is refused
-/// ([`crate::staking::STEP_CHANGED`]) and reviewed again.
+/// payment pays, the coins that payment spends and its own fee; what the membership holds; the
+/// record's fee; and the node's rate for the Sequence token it was priced at. The step runs
+/// exactly as this says, or is refused ([`crate::staking::STEP_CHANGED`]) and reviewed again; the
+/// fees shown are paid while they still clear the network's minimum ([`crate::staking::fee_holds`]).
 #[derive(Debug, Clone)]
 pub struct JoinPlan {
     pub coin: Option<StakeCoin>,
     pub payment: u64,
+    /// The coins the payment spends, `txid:vout`, sorted; empty when it cannot be made from the
+    /// chain now (its tSEQ is elsewhere, or short): it is then planned again before it is sent.
+    pub payment_coins: Vec<String>,
+    /// The payment's own fee, in tSEQ atoms; 0 with no payment coins.
+    pub payment_fee: u64,
+    /// Why the chain cannot make the payment now, when it cannot: said unless its tSEQ is moved out
+    /// of the Ark first.
+    pub payment_refused: Option<String>,
     pub record: u64,
     pub create_fee: u64,
     pub rate: u64,
     pub thresholds: PoolThresholds,
+}
+
+/// A join's payment built from `wollet` now, at `pool_fee`: the PSET, the coins it spends
+/// (`txid:vout`, sorted) and its own fee. Only confirmed, explicit tSEQ coins, the fewest that
+/// cover it; no other asset.
+fn join_payment(
+    wollet: &lwk_wollet::Wollet,
+    controller: &[u8],
+    payment: u64,
+    pool_fee: &FeeAsset,
+) -> Result<(String, Vec<String>, u64)> {
+    let asset = *crate::sequentia_testnet().policy_asset();
+    let funds = crate::staking::payment_utxos(wollet, asset)?;
+    let least_fee = sequence_fee(pool_fee)?.atoms(crate::staking::LEAST_PAYMENT_VB);
+    let pset = crate::staking::pay_from_fewest(&funds.candidates, funds.short_because(payment), payment, least_fee, |picked| {
+        let b = crate::staking::add_delegation_authorization(TxBuilder::new(crate::sequentia_testnet()), controller, payment)
+            .set_wallet_utxos(picked);
+        apply_fee_and_finish(b, wollet, None, Some(pool_fee))
+    })?;
+    let p = PartiallySignedTransaction::from_str(&pset).map_err(rerr)?;
+    let tx = p.extract_tx().map_err(rerr)?;
+    let fee = tx.output.iter().filter(|o| o.is_fee()).filter_map(|o| o.value.explicit()).sum();
+    Ok((pset, coins_of(&tx), fee))
+}
+
+/// The coins a transaction spends, `txid:vout`, sorted.
+fn coins_of(tx: &lwk_wollet::elements::Transaction) -> Vec<String> {
+    let mut coins: Vec<String> =
+        tx.input.iter().map(|i| format!("{}:{}", i.previous_output.txid, i.previous_output.vout)).collect();
+    coins.sort();
+    coins
+}
+
+/// The fee a join's review priced it at: the wallet's rate, at the node's rate for the Sequence
+/// token when the review was made.
+fn reviewed_fee(plan: &JoinPlan) -> Result<crate::staking::StakeFee> {
+    crate::staking::StakeFee::at_node_rate(plan.rate)
 }
 
 fn shape_of(plan: &JoinPlan) -> Result<crate::staking::JoinShape> {
@@ -2451,9 +2497,18 @@ pub fn join_plan(mnemonic: String, esplora_url: String, fee: FeeAsset) -> Result
     let shape = crate::staking::plan_join(&coins, &stake_fee);
     // A payment the wallet's transparent, confirmed tSEQ cannot make although it holds enough:
     // said before the review opens, in words that say why.
+    let (mut payment_coins, mut payment_fee, mut payment_refused) = (vec![], 0, None);
     if shape.coin.is_none() {
         if let Some(words) = funds.short_because(shape.payment) {
             return Err(crate::staking::refusal(words));
+        }
+        // The payment as it will be signed, so its review shows its coins and its own fee. One the
+        // chain cannot make now (its tSEQ is in the Ark, or short) is planned again before it is
+        // sent.
+        let controller = crate::staking::public_bytes(&crate::staking::staker_secret(&mnemonic)?);
+        match synced_now(&mnemonic, &esplora_url, |w| join_payment(w, &controller, shape.payment, &fee)) {
+            Ok((_, c, f)) => (payment_coins, payment_fee) = (c, f),
+            Err(e) => payment_refused = Some(e.to_string()),
         }
     }
     Ok(JoinPlan {
@@ -2463,6 +2518,9 @@ pub fn join_plan(mnemonic: String, esplora_url: String, fee: FeeAsset) -> Result
             value: c.value,
         }),
         payment: shape.payment,
+        payment_coins,
+        payment_fee,
+        payment_refused,
         record: shape.record,
         create_fee: shape.fee,
         rate: fee.rate,
@@ -2470,18 +2528,15 @@ pub fn join_plan(mnemonic: String, esplora_url: String, fee: FeeAsset) -> Result
     })
 }
 
-/// Refuse a step whose rate moved since its review.
-fn same_rate(fee: &FeeAsset, plan: &JoinPlan) -> Result<()> {
-    crate::staking::rate_as_reviewed(plan.rate, fee.rate)
-}
-
-/// Refuse a join whose plan, made again now from a fresh scan, is not the one its review showed:
-/// the coin it used is gone or changed, or a coin arrived that makes a membership without the
-/// payment the review showed. A larger coin beside the one reviewed changes nothing: the smallest
-/// that serves is still the one used.
-fn same_plan(mnemonic: &str, esplora_url: &str, stake_fee: &crate::staking::StakeFee, shape: &crate::staking::JoinShape) -> Result<()> {
+/// Refuse a join whose plan, made again now from a fresh scan at the rate its review was priced
+/// at, is not the one its review showed: the coin it used is gone or changed, or a coin arrived
+/// that makes a membership without the payment the review showed. A larger coin beside the one
+/// reviewed changes nothing: the smallest that serves is still the one used. Its record's fee is
+/// paid as shown while it clears the network's minimum at `fee`, the node's rate now.
+fn same_plan(mnemonic: &str, esplora_url: &str, fee: &FeeAsset, plan: &JoinPlan) -> Result<()> {
+    crate::staking::fee_holds(plan.create_fee, crate::staking::CREATE_VB, fee.rate)?;
     let coins = synced_now(mnemonic, esplora_url, record_coins)?;
-    crate::staking::join_as_reviewed(&coins, stake_fee, shape)
+    crate::staking::join_as_reviewed(&coins, &reviewed_fee(plan)?, &shape_of(plan)?)
 }
 
 /// A record this wallet just sent: its transaction and the expiry signed into its statement (the
@@ -2545,8 +2600,16 @@ pub fn send_step(esplora_url: String, tx_hex: String) -> Result<StepSent> {
     match crate::staking::send_step(&esplora_url, &tx_hex, &id) {
         crate::staking::Sending::Sent(txid) => Ok(StepSent { txid, surely: true }),
         crate::staking::Sending::NotKnown(_) => Ok(StepSent { txid: id.to_string(), surely: false }),
-        crate::staking::Sending::Refused(why) => Err(anyhow::anyhow!("the network refused it: {}", why.trim())),
+        crate::staking::Sending::Refused(why) => Err(crate::staking::step_refused(&why)),
     }
+}
+
+/// Whether a built move or leave (`tx_hex`), its fee shown at its review, still clears the
+/// network's minimum at the node's rate for the Sequence token now (`rate`): refused
+/// ([`crate::staking::STEP_CHANGED`]) when it does not, and the step is reviewed again. A rate that
+/// moved within that changes nothing.
+pub fn step_fee_holds(tx_hex: String, rate: u64) -> Result<()> {
+    crate::staking::fee_holds(crate::staking::fee_paid(&tx_hex)?, crate::staking::vsize_of(&tx_hex)?, rate)
 }
 
 /// Put a staking transaction this wallet just sent (a move or a leave) into its view at once.
@@ -2569,13 +2632,13 @@ pub fn join_with_coin(
     fee: FeeAsset,
     plan: JoinPlan,
 ) -> Result<SentRecord> {
-    same_rate(&fee, &plan)?;
-    let stake_fee = sequence_fee(&fee)?;
     let shape = shape_of(&plan)?;
     if shape.coin.is_none() {
         return Err(crate::staking::refusal(crate::staking::STEP_CHANGED));
     }
-    same_plan(&mnemonic, &esplora_url, &stake_fee, &shape)?;
+    same_plan(&mnemonic, &esplora_url, &fee, &plan)?;
+    // The record is checked against the network's minimum now, for the size it is built at.
+    let stake_fee = crate::staking::floor_at(fee.rate)?;
     let (secret, signer) = controller_and_signer(&mnemonic, &signer_pubkey)?;
     let id = crate::staking::join_from_coin(
         &crate::staking::StakeChain::testnet(),
@@ -2609,31 +2672,23 @@ pub fn build_delegate_tx(
     pool_fee: FeeAsset,
     plan: JoinPlan,
 ) -> Result<String> {
-    same_rate(&pool_fee, &plan)?;
-    if plan.coin.is_some() || plan.payment == 0 {
+    if plan.coin.is_some() || plan.payment == 0 || plan.payment_coins.is_empty() {
         return Err(crate::staking::refusal(crate::staking::STEP_CHANGED));
     }
-    same_plan(&mnemonic, &esplora_url, &sequence_fee(&pool_fee)?, &shape_of(&plan)?)?;
+    same_plan(&mnemonic, &esplora_url, &pool_fee, &plan)?;
     let (secret, _signer) = controller_and_signer(&mnemonic, &signer_pubkey)?;
     let controller = crate::staking::public_bytes(&secret);
-    // The payment pays its fee in tSEQ, at the node's rate: it spends tSEQ coins only.
-    let _ = fee_asset;
+    // The payment pays its fee in tSEQ, at the rate its review was priced at: it spends tSEQ coins
+    // only.
+    let _ = (fee_asset, fee_rate_sat_kvb);
+    let reviewed = FeeAsset { asset_id: pool_fee.asset_id.clone(), rate: plan.rate };
     // A scan made now, never one kept from a moment ago: a coin mined since reads as confirmed.
-    synced_now(&mnemonic, &esplora_url, |wollet| {
-        // Only confirmed, explicit tSEQ coins, the fewest that cover it; no other asset.
-        let asset = *crate::sequentia_testnet().policy_asset();
-        let funds = crate::staking::payment_utxos(wollet, asset)?;
-        let least_fee = sequence_fee(&pool_fee)?.atoms(crate::staking::LEAST_PAYMENT_VB);
-        crate::staking::pay_from_fewest(&funds.candidates, funds.short_because(plan.payment), plan.payment, least_fee, |picked| {
-            let b = crate::staking::add_delegation_authorization(
-                TxBuilder::new(crate::sequentia_testnet()),
-                &controller,
-                plan.payment,
-            )
-            .set_wallet_utxos(picked);
-            apply_fee_and_finish(b, wollet, fee_rate_sat_kvb, Some(&pool_fee))
-        })
-    })
+    let (pset, coins, fee) = synced_now(&mnemonic, &esplora_url, |wollet| join_payment(wollet, &controller, plan.payment, &reviewed))?;
+    // The payment as its review showed it: the same coins, and no more than the fee shown.
+    if !crate::staking::payment_as_reviewed(&plan.payment_coins, plan.payment_fee, &coins, fee) {
+        return Err(crate::staking::refusal(crate::staking::STEP_CHANGED));
+    }
+    Ok(pset)
 }
 
 /// Join a pool, step two: finalize the signed PSET from [`build_delegate_tx`], build the record
@@ -2649,14 +2704,26 @@ pub fn broadcast_delegation(
     fee: FeeAsset,
     plan: JoinPlan,
 ) -> Result<SentRecord> {
-    same_rate(&fee, &plan)?;
-    let stake_fee = sequence_fee(&fee)?;
     let shape = shape_of(&plan)?;
+    crate::staking::fee_holds(plan.create_fee, crate::staking::CREATE_VB, fee.rate)?;
+    // The record is checked against the network's minimum now, for the size it is built at.
+    let stake_fee = crate::staking::floor_at(fee.rate)?;
     let (secret, signer) = controller_and_signer(&mnemonic, &signer_pubkey)?;
     let descriptor = crate::descriptor_from_mnemonic(&mnemonic).map_err(err)?;
     let wollet = checked_wollet(&mnemonic, &descriptor)?;
     let mut p = PartiallySignedTransaction::from_str(&pset).map_err(rerr)?;
     let authorization = wollet.finalize(&mut p).map_err(rerr)?;
+    // The payment signed is the one reviewed: its coins, and a fee no higher than shown and still
+    // above the network's minimum now. Nothing is sent otherwise.
+    {
+        let coins = coins_of(&authorization);
+        let hex = lwk_wollet::elements::encode::serialize_hex(&authorization);
+        let paid = crate::staking::fee_paid(&hex)?;
+        if !crate::staking::payment_as_reviewed(&plan.payment_coins, plan.payment_fee, &coins, paid) {
+            return Err(crate::staking::refusal(crate::staking::STEP_CHANGED));
+        }
+        crate::staking::fee_holds(paid, crate::staking::vsize_of(&hex)?, fee.rate)?;
+    }
     let coin = crate::staking::authorization_coin(
         &crate::staking::StakeChain::testnet(),
         &authorization,
