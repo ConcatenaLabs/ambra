@@ -11,7 +11,7 @@ import 'wallet_repository.dart';
 import 'xchain_client.dart';
 import 'secure_store.dart';
 import 'store_log.dart';
-import 'trade_slots.dart' show isOpenWallets, kNotThisWalletsRecord, setCrossChainAside;
+import 'trade_slots.dart' show Owner, isOpenWallets, kNoWalletOpen, ownerOf, refusalFor, setCrossChainAside;
 
 /// Bitcoin confirmation depth required on the SEQ leg's anchor before revealing
 /// the preimage (D). 1 = the same security as accepting that much BTC at 1 conf;
@@ -193,6 +193,7 @@ class XchainStore {
   /// Saves the open wallet's swap, with its owner. Another wallet's in the slot is set aside first, as
   /// that wallet's, never written over.
   static Future<void> save(XchainSwapRecord r) async {
+    if (SecureSession.walletFp == null) throw StateError(kNoWalletOpen);
     final there = await _slot();
     if (there != null && there['hashHex'] != r.hashHex && !await isOpenWallets(_key, there)) {
       await setCrossChainAside(there);
@@ -203,7 +204,10 @@ class XchainStore {
   /// Clears the open wallet's swap; another wallet's is refused.
   static Future<void> clear() async {
     final there = await _slot();
-    if (there != null && !await isOpenWallets(_key, there)) throw StateError(kNotThisWalletsRecord);
+    if (there != null) {
+      final o = await ownerOf(_key, there);
+      if (o != Owner.mine) throw StateError(refusalFor(o));
+    }
     await guardedSecureDelete(_key);
   }
 

@@ -56,6 +56,7 @@ void main() {
     });
     test('a file that cannot be read gives no verdict', () async {
       final dir = Directory.systemTemp.createTempSync('ambra-file-');
+      addTearDown(() => dir.deleteSync(recursive: true));
       StoreFile.path = () async => '${dir.path}/absent.xml';
       expect(await StoreFile.check({}), StoreFileVerdict.unknown);
       final d = Directory('${dir.path}/a-directory.xml')..createSync();

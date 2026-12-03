@@ -221,7 +221,13 @@ class _XchainSwapScreenState extends State<XchainSwapScreen> {
   }
 
   Future<void> _reset() async {
-    await XchainStore.clear();
+    try {
+      await XchainStore.clear();
+    } catch (e) {
+      // Refused (not this wallet's, or Ambra cannot tell whose it is): say why, change nothing.
+      if (mounted) setState(() => _error = prettyErr(e));
+      return;
+    }
     _poll?.cancel();
     if (mounted) {
       setState(() {

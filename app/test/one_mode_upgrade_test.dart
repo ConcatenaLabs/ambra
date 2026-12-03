@@ -1,4 +1,4 @@
-// The one-mode change (#295) and its first review (RV158): what an earlier version left in the
+// The one-mode change (#295): what an earlier version left in the
 // encrypted copy is set aside, not driven again; a node choice it may have reset is dropped; a
 // session whose secure store cannot be opened changes nothing and never looks like a phone with no
 // wallet. On the plugin model in support/android_fss_sim.dart.
@@ -63,7 +63,7 @@ final _hostLib = Platform.environment['AMBRA_CORE_LIB'] ?? '../ambra_core/target
 late AndroidFssSim sim;
 late MemMirror mirror;
 
-/// What the released app (95b1855) leaves on a phone, as the first review ran it on that code: a
+/// What the app before this change (95b1855) leaves on a phone: a
 /// submarine buy it saved, moved to the encrypted copy, then finished and removed (only the plain
 /// copy and the mirror were deleted); an old single-record buy from before the list store; a custom
 /// node the person then reset (only the plain keys were deleted).

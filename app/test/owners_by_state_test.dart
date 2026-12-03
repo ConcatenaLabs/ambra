@@ -12,7 +12,8 @@ import 'package:ambra/src/data/placed_orders.dart';
 import 'package:ambra/src/data/secure_store.dart';
 import 'package:ambra/src/data/seqln_keys.dart';
 import 'package:ambra/src/data/subasset_sell_service.dart';
-import 'package:ambra/src/data/stored_registry.dart' show kSecureRecords;
+import 'package:ambra/src/data/stored_registry.dart' show kSecureKeysBesidesPhrase, kSecureRecords;
+import 'package:ambra/src/data/wallet_repository.dart';
 import 'package:ambra/src/data/trade_slots.dart';
 import 'package:ambra/src/rust/api.dart' as core;
 import 'package:ambra/src/rust/frb_generated.dart';
@@ -183,6 +184,59 @@ void main() {
           expect(ownerUnknown(r.list, aside.single.cast<String, dynamic>()), isTrue, reason: what);
         }
       }
+    }
+  });
+
+  test('one value unreadable at the first start after the update: the person\'s own records stay theirs', () async {
+    // One record of every type, as the earlier version wrote it (no owner field): its proving key is
+    // there. Lightning trades carry none, and lock nothing.
+    final one = <String, Map<String, dynamic>>{
+      for (final r in rows)
+        if (r.proved) r.list: r.record,
+    };
+    expect(one.keys.toSet(), {for (final e in kSecureRecords) if (e.key != 'ambra.ln.takes') e.key});
+    // Every key the registry names in the secure store, each in turn the one that cannot be read.
+    for (final bad in kSecureKeysBesidesPhrase) {
+      SharedPreferences.setMockInitialValues({kWalletPresentKey: true}); // the first start after the update
+      sim = AndroidFssSim()..install();
+      mirror = MemMirror();
+      TradeListStore.mirror = mirror;
+      TradeListStore.kept = MemMirror();
+      SecureSession.reset();
+      sim.enc['ambra.mnemonic'] = kTestPhrase;
+      for (final e in one.entries) {
+        final raw = jsonEncode(e.key == kCrossChainKey ? e.value : [e.value]);
+        sim.enc[e.key] = raw;
+        if (kCopiedLists.contains(e.key)) mirror.files[e.key] = raw;
+      }
+      sim.enc[bad] ??= '"a value"';
+      final before = sim.enc[bad];
+      sim.refuse.add(bad);
+      // The start, as `main` runs it: the upgrade throws on the value it cannot read, and the stamping
+      // after it does not run.
+      await WalletRepository.instance.load();
+      try {
+        await UnreadableLists.checkAtStart();
+        await oneModeUpgrade();
+        await stampOwners();
+      } catch (_) {
+        SecureSession.upgradeFailed = true;
+      }
+      for (final list in one.keys.where((l) => l != bad)) {
+        final raw = sim.enc[list];
+        if (raw == null) continue; // set aside: checked below, as found again
+        final live = list == kCrossChainKey ? [jsonDecode(raw) as Map] : (jsonDecode(raw) as List).cast<Map>();
+        for (final r in live) {
+          expect(await ownerOf(list, r), Owner.mine, reason: '$bad unreadable: $list ${r['id'] ?? ''} is the person\'s own');
+        }
+        if (list != kCrossChainKey) {
+          expect(await idsNotThisWallets(list), isEmpty, reason: '$bad unreadable: every resume drives $list');
+        }
+      }
+      for (final f in await FoundAgainStore.all()) {
+        expect(f.owned, isTrue, reason: '$bad unreadable: ${f.listKey} ${f.id} is listed as the person\'s');
+      }
+      expect(sim.enc[bad], before, reason: 'nothing is written over $bad');
     }
   });
 

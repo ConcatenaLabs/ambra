@@ -97,7 +97,7 @@ void main() {
   });
 
   group('the scan sees a store built another way', () {
-    // The four plantings of the first review, and the plain constructor.
+    // A store built under a name like the store module's, an import of the plugin, and the plain constructor.
     test('a file named like the store module', () {
       expect(offences('lib/src/data/zz_secure_store.dart', 'const s = FlutterSecureStorage();'), hasLength(1));
       expect(offences('lib/secure_store.dart', 'const s = FlutterSecureStorage();'), hasLength(1));
@@ -115,7 +115,7 @@ void main() {
     test('the import of the plugin', () {
       expect(offences('lib/a.dart', "import 'package:flutter_secure_storage/flutter_secure_storage.dart';"), hasLength(1));
     });
-    // The review's second four.
+    // The plugin's channel and its options, built in other ways.
     test('the channel name built in pieces, with no options (the plain mode)', () {
       const planted = "const c = MethodChannel('plugins.it_' 'nomads.com/flutter_' 'secure_storage');";
       expect(offences('lib/a.dart', planted), isNotEmpty);
@@ -128,7 +128,7 @@ void main() {
       expect(nativeOffences('android/app/src/main/kotlin/X.kt', 'FlutterSecureStorage()'), hasLength(1));
       expect(nativeOffences('android/app/src/main/java/GeneratedPluginRegistrant.java', 'FlutterSecureStoragePlugin'), isEmpty);
     });
-    // The review's third set: a channel named by character codes or by pieces, and per-call options
+    // A channel named by character codes or by pieces, and per-call options
     // inside the store module.
     test('a channel named by character codes, or by pieces of string', () {
       expect(channelOffences('lib/a.dart', "const c = MethodChannel(String.fromCharCodes([112, 108]));"), hasLength(1));

@@ -1,5 +1,5 @@
-// Everything Ambra keeps in its secure store, and every list of records it keeps anywhere: each one
-// declared once, here. The start's check of whether the store opened, the stamping of owners, the owner
+// Everything Ambra keeps in its secure store, and every list of records it keeps in its preferences:
+// each one declared once, here. The start's check of whether the store opened, the stamping of owners, the owner
 // filter of resumes and actions, the setting aside at "Set up again", and the tests all take their lists
 // from this registry. `test/stored_registry_guard_test.dart` reads the source and fails on a write to
 // the secure store, or a record store, that this registry does not name.
@@ -117,10 +117,19 @@ const kStored = <StoredEntry>[
       owner: 'seqAddr is the own receive address'),
   StoredEntry('ambra.leaves.pendingSends.', 'tree payments waiting for a round', kind: StoredKind.recordList,
       keptIn: StoredIn.prefs, prefix: true, coins: true, store: 'PendingStore', states: 'asking, waiting',
-      owner: 'the open wallet\'s fingerprint is in the key'),
+      owner: 'the wallet\'s fingerprint is the key\'s tag (DevMode.tag)'),
   StoredEntry('ambra.leaves.pendingEnds.', 'tree payments that ended, said once', kind: StoredKind.recordList,
       keptIn: StoredIn.prefs, prefix: true, store: 'PendingStore', states: 'ended',
-      owner: 'the open wallet\'s fingerprint is in the key'),
+      owner: 'the wallet\'s fingerprint is the key\'s tag (DevMode.tag)'),
+  StoredEntry('ambra.usertrade.', 'the tree wallet\'s trades in progress', kind: StoredKind.recordList,
+      keptIn: StoredIn.prefs, prefix: true, coins: true, store: 'UserTradeEngine', states: 'every state',
+      owner: 'the wallet\'s fingerprint is the key\'s tag'),
+  StoredEntry('ambra.btcln.holds.', 'Lightning payments held for the tree wallet', kind: StoredKind.recordList,
+      keptIn: StoredIn.prefs, prefix: true, coins: true, store: 'HostedBtcLightning', states: 'every state',
+      owner: 'the wallet\'s fingerprint is the key\'s tag'),
+  StoredEntry('ambra.siteorders.', 'orders placed from a paired site', kind: StoredKind.recordList,
+      keptIn: StoredIn.prefs, prefix: true, coins: true, store: 'SiteOrders', states: 'every state',
+      owner: 'the wallet\'s fingerprint is the key\'s tag'),
 ];
 
 /// The found-again list beside a list of records: what was set aside from it.
@@ -144,7 +153,7 @@ List<String> get kMarkedStoreKeys => [for (final e in kStored) if (e.marked) e.k
 List<String> get kCopiedLists => [for (final e in kStored) if (e.fileCopy) e.key];
 
 /// Every exact key of the secure store other than the phrase, with the found-again lists and the keys
-/// earlier versions used: whether any of them reads says whether the store opened.
+/// earlier versions used.
 List<String> get kSecureKeysBesidesPhrase => [
       for (final e in kStored)
         if (e.keptIn == StoredIn.secure && !e.prefix && e.key != 'ambra.mnemonic') e.key,

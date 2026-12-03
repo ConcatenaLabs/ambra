@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:ambra/src/data/channel_move_service.dart';
+import 'package:ambra/src/data/dev_mode.dart';
 import 'package:ambra/src/data/hidden_assets.dart';
 import 'package:ambra/src/data/leaf_service.dart';
 import 'package:ambra/src/data/ln_take_service.dart';
@@ -108,14 +109,17 @@ void main() {
     expect((await PegPendingStore.list()).map((p) => p.id), ['theirs']);
   });
 
-  test('the tree\'s waiting payments are kept per wallet', () async {
+  test('a tree payment saved the way the default branch saves it is still read, and only by its wallet', () async {
     final a = HiddenAssets.fingerprintOf(kTestPhrase), b = HiddenAssets.fingerprintOf(_removed);
+    // The default branch keys a waiting payment by the open wallet's tag, its fingerprint.
     SharedPreferences.setMockInitialValues({
-      'ambra.leaves.pendingSends.default.$b': jsonEncode([{'id': 'theirs', 'state': 'waiting', 'at': 1}]),
+      'ambra.leaves.pendingSends.$a': jsonEncode([{'id': 'ours', 'state': 'waiting', 'at': 1}]),
+      'ambra.leaves.pendingSends.$b': jsonEncode([{'id': 'theirs', 'state': 'waiting', 'at': 1}]),
     });
-    SecureSession.walletFp = a;
-    expect(await LeafService.instance.pendingNow(), isEmpty, reason: 'another wallet\'s payment is not this one\'s');
-    SecureSession.walletFp = b;
+    await DevMode.instance.loadFor(kTestPhrase);
+    expect(DevMode.instance.tag, a);
+    expect((await LeafService.instance.pendingNow()).map((r) => r['id']), ['ours']);
+    await DevMode.instance.loadFor(_removed);
     expect((await LeafService.instance.pendingNow()).map((r) => r['id']), ['theirs']);
   });
 

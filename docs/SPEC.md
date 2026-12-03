@@ -47,10 +47,10 @@ decides once, at start and before any write, whether the store opened (`WalletRe
 
 In a session where it did not open, nothing at all is written to the secure store, no resume runs,
 and the app shows "Ambra can't open its secure storage" and asks to close Ambra and open it again;
-it never offers to create a wallet. Where a read was refused, the screen also offers a restore from the
-recovery phrase, warning that it replaces the wallet on this phone. Where the store opened (another
-value in it still reads) and only the phrase cannot be read, the screen says that, and the restore is
-the way out: the phrase the person enters is written over the one that could not be read, and every
+it never offers to create a wallet. A read that was refused means the store opened: the plugin's reads
+return nothing when the store does not open, and throw only on a value it cannot decrypt. So where the
+phrase was refused, the screen says only the phrase cannot be read, and a restore from the recovery
+phrase is the way out, after a warning that it replaces the wallet on this phone: the phrase the person enters is written over the one that could not be read, and every
 trade record stays where it is. Where the store opened and holds no phrase, there is no wallet, and the
 welcome screen offers Create.
 
@@ -58,14 +58,17 @@ A store whose key is gone (a lost keystore key, an install carried to another ph
 again. The storage screen first asks the person to restart the phone; once the store has still failed
 in two different boots of this install (by Android's boot count, which closing the app cannot raise; a
 failure history restored from another install never counts, and a phone that gives no boot count is
-never offered it), and nothing in the store reads, it offers "Set up again from your recovery phrase".
+never offered it), it offers "Set up again from your recovery phrase". It is never offered where a read
+was refused, since then the store opened.
 That sets aside every trade record's file
 copy, moves the plugin's file aside (renamed, not deleted), clears everything the secure layer keeps
 outside the store, and closes the app. The next start finds a new, empty store, as on a fresh phone,
 and the person restores their wallet from its phrase. Nothing set aside comes back by itself: each kept
 record is listed on the Swap tab and resumed only by the person's tap, and only into the wallet it
 belongs to. A trade record carries its wallet's fingerprint from the moment it is written; a record
-written before that is the wallet's when a key in it derives from the wallet's phrase. At the first
+written before that is the wallet's when a key in it derives from the wallet's phrase, whether or not
+a start has yet written that down; it is another wallet's only when its fingerprint or a key in it
+shows a different wallet, and otherwise Ambra says it cannot tell whose it is. At the first
 start with a wallet open, such a record is given the open wallet's fingerprint only when that is
 proved; every other one is set aside the same way, so a wallet removed from the phone never hands its
 trades to the next. A live record another wallet's owner is written in is set aside too, at every start

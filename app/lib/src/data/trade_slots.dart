@@ -392,10 +392,14 @@ class TradeListStore {
   Future<void> upsert(Map<String, dynamic> json) => _locked(() async {
         final id = '${json['id'] ?? ''}';
         if (id.isEmpty) throw ArgumentError('trade record has no id');
+        // Where nothing may be written, that is what is said; and every record has an owner from the
+        // moment it is written: with no wallet open, none is written.
+        SecureSession.requireWritable(listKey);
+        if (json['wfp'] == null && SecureSession.walletFp == null) throw StateError(kNoWalletOpen);
         final arr = await _readArrOrEmpty();
         final i = arr.indexWhere((e) => e is Map && '${e['id'] ?? ''}' == id);
         // A stored record is changed only by the wallet it belongs to.
-        if (i >= 0 && !_openWallets(arr[i] as Map)) _refuseOther(id);
+        if (i >= 0) await _requireOpenWallets(arr[i] as Map, id);
         // Every write raises the record's revision: of two versions of one record, the higher is newer.
         // (A copy: the caller's map is left as it was.)
         final had = i >= 0 ? recordRev(arr[i] as Map) : 0;
@@ -412,11 +416,12 @@ class TradeListStore {
       });
 
   /// Whether a stored record is the open wallet's: its owner is the open wallet's fingerprint.
-  static bool _openWallets(Map e) => SecureSession.walletFp != null && e['wfp'] == SecureSession.walletFp;
-
-  void _refuseOther(String id) {
-    storeLog('"$listKey": record $id is another wallet\'s - not changed');
-    throw StateError(kNotThisWalletsRecord);
+  /// A stored record is changed or removed only when it is the open wallet's ([ownerOf]).
+  Future<void> _requireOpenWallets(Map e, String id) async {
+    final o = await ownerOf(listKey, e);
+    if (o == Owner.mine) return;
+    storeLog('"$listKey": record $id is not the open wallet\'s (${o.name}) - not changed');
+    throw StateError(refusalFor(o));
   }
 
   /// [upsert], then read the record back from BOTH copies: throws when either lacks it, or when what
@@ -452,7 +457,9 @@ class TradeListStore {
         final arr = await _readArrOrEmpty();
         final before = arr.length;
         // A stored record is removed only by the wallet it belongs to.
-        if (arr.any((e) => e is Map && '${e['id'] ?? ''}' == id && !_openWallets(e))) _refuseOther(id);
+        for (final e in arr) {
+          if (e is Map && '${e['id'] ?? ''}' == id) await _requireOpenWallets(e, id);
+        }
         arr.removeWhere((e) => e is Map && '${e['id'] ?? ''}' == id);
         storeLog('remove from "$listKey": id=$id ${before == arr.length ? '(absent)' : ''} reason: $reason');
         if (arr.isEmpty) {
@@ -476,7 +483,12 @@ class TradeListStore {
         }
         final before = arr.length;
         // Only the open wallet's records are ever removed.
-        arr.removeWhere((e) => e is! Map ? dropNonObjects : (test(e.cast<String, dynamic>()) && _openWallets(e)));
+        final phrase = await openPhrase();
+        final drop = <Object>{
+          for (final e in arr)
+            if (e is! Map ? dropNonObjects : (test(e.cast<String, dynamic>()) && await ownerOf(listKey, e, phrase: phrase) == Owner.mine)) e,
+        };
+        arr.removeWhere(drop.contains);
         if (before != arr.length) {
           storeLog('removeWhere on "$listKey": dropped ${before - arr.length} of $before entries reason: $reason');
         }
@@ -866,13 +878,41 @@ Future<void> setCrossChainAside(Map<String, dynamic> r) async {
 
 /// Whether [record] of [listKey] is the open wallet's: its owner says so, or, written before owners
 /// were recorded, a key in it proves it ([belongsToWallet]).
-Future<bool> isOpenWallets(String listKey, Map<String, dynamic> record) async {
-  final fp = SecureSession.walletFp;
-  if (fp == null) return false;
-  if (record['wfp'] != null) return record['wfp'] == fp;
-  final phrase = await openPhrase();
-  return phrase != null && HiddenAssets.fingerprintOf(phrase) == fp && await belongsToWallet(listKey, record, phrase);
+Future<bool> isOpenWallets(String listKey, Map<String, dynamic> record) async =>
+    await ownerOf(listKey, record) == Owner.mine;
+
+/// Whose a record is, as every reader decides it: the owner filter of resumes and actions, the stores'
+/// refusal, the lists set aside and the cards.
+enum Owner {
+  /// The open wallet's: its stamp says so, or, with no stamp, a key in it derives from the open phrase.
+  mine,
+
+  /// Another wallet's: its stamp, or a key in it, shows a different wallet.
+  other,
+
+  /// Nothing in it can tell (no stamp, and no key of its kind), or no wallet is open to compare.
+  unknown,
 }
+
+/// Whose [record] of [listKey] is. The stamp (`wfp`) records a proof already made; with none, the
+/// proof is made here, from the record's own keys ([belongsToWallet]). So nothing depends on whether a
+/// start got as far as stamping: an earlier version's record is the open wallet's when its keys say so.
+///
+/// With [phrase], the question is whether it is that phrase's wallet's; without, the open wallet's.
+Future<Owner> ownerOf(String listKey, Map record, {String? phrase}) async {
+  final fp = phrase != null ? HiddenAssets.fingerprintOf(phrase) : SecureSession.walletFp;
+  final stamp = record['wfp'];
+  if (stamp is String && stamp.isNotEmpty) return stamp == fp ? Owner.mine : Owner.other;
+  if (fp == null) return Owner.unknown;
+  final r = record.cast<String, dynamic>();
+  if (ownerUnknown(listKey, r) || listKey == 'ambra.ln.takes') return Owner.unknown;
+  phrase ??= await openPhrase();
+  if (phrase == null || HiddenAssets.fingerprintOf(phrase) != fp) return Owner.unknown;
+  return await belongsToWallet(listKey, r, phrase) ? Owner.mine : Owner.other;
+}
+
+/// The sentence for a record that is not the open wallet's.
+String refusalFor(Owner o) => o == Owner.other ? kNotThisWalletsRecord : kOwnerUnknownRecord;
 
 /// The open wallet's phrase, or null.
 Future<String?> openPhrase() async {
@@ -896,10 +936,10 @@ Future<void> _addFoundAgain(String listKey, List<Map<String, dynamic>> records) 
 /// The ids in [listKey] that are not the open wallet's: written by another wallet, or carrying no
 /// owner. No resume drives them, automatic or the person's.
 Future<Set<String>> idsNotThisWallets(String listKey) async {
-  final fp = SecureSession.walletFp;
+  final phrase = await openPhrase();
   return {
     for (final r in _decodeMaps(await kSecureStorage.read(key: listKey)))
-      if (fp == null || r['wfp'] != fp) '${r['id'] ?? ''}',
+      if (await ownerOf(listKey, r, phrase: phrase) != Owner.mine) '${r['id'] ?? ''}',
   };
 }
 
@@ -907,9 +947,12 @@ Future<Set<String>> idsNotThisWallets(String listKey) async {
 /// action that takes a stored record and acts on it calls this first, as every resume filters its
 /// records. A record not in the list (one being created) passes.
 Future<void> requireThisWallets(String listKey, String id) async {
-  if ((await idsNotThisWallets(listKey)).contains(id)) {
-    storeLog('"$listKey": record $id is another wallet\'s - not acted on');
-    throw StateError(kNotThisWalletsRecord);
+  for (final r in _decodeMaps(await kSecureStorage.read(key: listKey))) {
+    if ('${r['id'] ?? ''}' != id) continue;
+    final o = await ownerOf(listKey, r);
+    if (o == Owner.mine) return;
+    storeLog('"$listKey": record $id is not the open wallet\'s (${o.name}) - not acted on');
+    throw StateError(refusalFor(o));
   }
 }
 
@@ -1293,6 +1336,9 @@ class FoundAgain {
 const kNotThisWalletsRecord =
     "This was saved for another wallet. Restore that wallet's recovery phrase on this phone, then resume it here.";
 
+/// Why a trade is not saved with no wallet open: it would have no owner.
+const kNoWalletOpen = 'No wallet is open on this phone, so Ambra saves no trade.';
+
 /// Why a cross-chain swap that was set aside cannot go back now.
 const kCrossChainBusy =
     'Another cross-chain swap is in progress on this phone. Finish it first, then resume this one.';
@@ -1326,9 +1372,9 @@ class FoundAgainStore {
       final live = await _liveIds(k);
       for (final (r, kept) in aside) {
         if (live.contains('${r['id'] ?? ''}')) continue;
-        final owned = await belongsToWallet(k, r, phrase);
+        final o = await ownerOf(k, r, phrase: phrase);
         out.add(FoundAgain(
-            listKey: k, record: r, kept: kept, owned: owned, ownerUnknown: !owned && ownerUnknown(k, r)));
+            listKey: k, record: r, kept: kept, owned: o == Owner.mine, ownerUnknown: o == Owner.unknown));
       }
     }
     return out;
@@ -1396,9 +1442,8 @@ class FoundAgainStore {
       return;
     }
     // Only into the wallet it belongs to, checked again now.
-    if (!await belongsToWallet(f.listKey, f.record, phrase ?? await _openPhrase())) {
-      throw StateError(ownerUnknown(f.listKey, f.record) ? kOwnerUnknownRecord : kNotThisWalletsRecord);
-    }
+    final o = await ownerOf(f.listKey, f.record, phrase: phrase ?? await _openPhrase());
+    if (o != Owner.mine) throw StateError(refusalFor(o));
     if (f.listKey == kChannelMovesKey) {
       await ChannelMoveStore.put(ChannelMove.fromJson(f.record));
     } else if (f.listKey == kCrossChainKey) {

@@ -7,7 +7,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'hidden_assets.dart' show HiddenAssets;
 import 'secure_store.dart';
 import 'store_log.dart';
-import 'stored_registry.dart' show kSecureKeysBesidesPhrase;
 import 'trade_slots.dart' show setAsideAllCopies, stampOwners;
 
 /// A marker, outside the secure store, that this phone holds a wallet: written `true` when a wallet
@@ -102,17 +101,6 @@ class WalletRepository extends ChangeNotifier {
     return false;
   }
 
-  /// Whether a value other than the phrase reads from the secure store: any key the registry names
-  /// ([kSecureKeysBesidesPhrase]), channel moves and the cross-chain swap among them.
-  Future<bool> _anotherValueReads() async {
-    for (final k in kSecureKeysBesidesPhrase) {
-      try {
-        if (await _storage.read(key: k) != null) return true;
-      } catch (_) {}
-    }
-    return false;
-  }
-
   /// Decides this session's secure store ([SecureSession.state]) and whether a wallet is here, before
   /// any write of the session. Never throws. The store opened this session when, in this order:
   /// 1. the phrase reads back; or the upgrade's check value reads back (only the encrypted store holds
@@ -185,9 +173,10 @@ class WalletRepository extends ChangeNotifier {
         if (phrase != null) SecureSession.walletFp = HiddenAssets.fingerprintOf(phrase);
       } catch (_) {}
     }
-    // A refused read leaves open whether the store opened: it did when anything else in it reads. Then
-    // only the phrase is lost to this session, and records that still read are never moved aside.
-    phraseUnreadable = refused && !has && await _anotherValueReads();
+    // A refused read means the store opened: the plugin falls back, and its reads return nothing, only
+    // when the store does not open; a value it cannot decrypt throws. So with the phrase refused, only
+    // the phrase is lost to this session, a restore writes over it, and nothing kept is moved aside.
+    phraseUnreadable = refused && !has;
     SecureSession.state = refused
         ? SecureState.refused
         : opened == false

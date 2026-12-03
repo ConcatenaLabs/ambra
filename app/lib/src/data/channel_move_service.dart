@@ -37,7 +37,7 @@ import 'lsp_client.dart';
 import 'seqln_keys.dart' as keys;
 import 'store_log.dart';
 import 'wallet_repository.dart';
-import 'trade_slots.dart' show kChannelMovesKey, kNotThisWalletsRecord, onlyThisWallets, requireThisWallets;
+import 'trade_slots.dart' show Owner, kChannelMovesKey, kNoWalletOpen, onlyThisWallets, ownerOf, refusalFor, requireThisWallets;
 import 'secure_store.dart';
 
 /// What to SAY for each phase of a move. ONE map, covering every phase the LSP's channel-open
@@ -202,12 +202,13 @@ class ChannelMoveStore {
     }
   }
 
-  /// A stored move is changed or removed only by the wallet it belongs to.
-  static void _refuseOther(List<ChannelMove> items, String id) {
-    final fp = SecureSession.walletFp;
-    if (items.any((e) => e.id == id && (fp == null || e.wfp != fp))) {
-      storeLog('channel move: $id is another wallet\'s - not changed');
-      throw StateError(kNotThisWalletsRecord);
+  /// A stored move is changed or removed only when it is the open wallet's ([ownerOf]).
+  static Future<void> _refuseOther(List<ChannelMove> items, String id) async {
+    for (final e in items.where((e) => e.id == id)) {
+      final o = await ownerOf(kChannelMovesKey, e.toJson());
+      if (o == Owner.mine) continue;
+      storeLog('channel move: $id is not the open wallet\'s (${o.name}) - not changed');
+      throw StateError(refusalFor(o));
     }
   }
 
@@ -218,10 +219,11 @@ class ChannelMoveStore {
   /// Add or replace a record by its id (newest first). A stored move is replaced only by the wallet it
   /// belongs to; [sorting] is the owner stamping's own write ([stampOwners]).
   static Future<void> put(ChannelMove rec, {bool sorting = false}) async {
-    // Whose move it is, from the moment it is saved.
-    if (rec.wfp == null && SecureSession.walletFp != null) rec = ChannelMove.fromJson({...rec.toJson(), 'wfp': SecureSession.walletFp});
+    // Whose move it is, from the moment it is saved; with no wallet open, none is saved.
+    if (rec.wfp == null && SecureSession.walletFp == null) throw StateError(kNoWalletOpen);
+    if (rec.wfp == null) rec = ChannelMove.fromJson({...rec.toJson(), 'wfp': SecureSession.walletFp});
     final items = await list();
-    if (!sorting) _refuseOther(items, rec.id);
+    if (!sorting) await _refuseOther(items, rec.id);
     items.removeWhere((e) => e.id == rec.id);
     items.insert(0, rec);
     await _save(items);
@@ -232,7 +234,7 @@ class ChannelMoveStore {
   /// that stands for funds must never vanish quietly.
   static Future<void> remove(String id, {String reason = 'unspecified', bool sorting = false}) async {
     final items = await list();
-    if (!sorting) _refuseOther(items, id);
+    if (!sorting) await _refuseOther(items, id);
     items.removeWhere((e) => e.id == id);
     await _save(items);
     storeLog('channel move: removed $id ($reason)');

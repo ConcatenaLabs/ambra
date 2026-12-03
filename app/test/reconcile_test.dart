@@ -1,4 +1,4 @@
-// The second review's cases, as cells of the start-state table: a session whose store fell back
+// Cells of the start-state table about the two copies of a list: a session whose store fell back
 // writes nothing; the two copies of a list are reconciled record by record at the next healthy start;
 // an unreadable file copy fails closed; channel moves, acted on without a tap, are set aside.
 
@@ -73,6 +73,7 @@ void main() {
     mirror = MemMirror();
     TradeListStore.mirror = mirror;
     final dir = Directory.systemTemp.createTempSync('ambra-rec-');
+    addTearDown(() => dir.deleteSync(recursive: true));
     WalletRepository.supportDir = () async => dir.path;
     StoreFile.path = () async {
       final f = File('${dir.path}/FlutterSecureStorage.xml')..writeAsStringSync(sim.toXml());
@@ -89,7 +90,7 @@ void main() {
     expect((await SharedPreferences.getInstance()).getBool(kOneModeUpgradedKey), isTrue);
   }
 
-  test('a fallback session writes nothing; the newer encrypted list survives (the review\'s sequence)', () async {
+  test('a store that fell back and came back: the fallback session writes nothing; the newer encrypted list survives', () async {
     await upgraded();
     final newer = sub('x', 'claiming', p: 'cd' * 32);
     sim.enc['ambra.subswaps'] = jsonEncode([newer]);

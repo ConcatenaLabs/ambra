@@ -105,6 +105,26 @@ void main() {
     await check('ambra.ln.takes', {'state': 'failed'}, (r) => LnTakeService.dismiss(LnTakeRecord.fromJson(r)));
   });
 
+  test('a record whose wallet cannot be told is refused with the words that say so, never "another wallet"', () async {
+    // No owner field, and no key of its kind: Ambra cannot tell whose it is.
+    sim.enc['ambra.subasset.sells'] = jsonEncode([{'id': 'old', 'step': 'claiming', 'asset': 'ab' * 32}]);
+    await expectLater(SubSellStore.remove('old', reason: 'a card reset'),
+        throwsA(predicate((e) => e is StateError && e.message == kOwnerUnknownRecord)));
+    await expectLater(requireThisWallets('ambra.subasset.sells', 'old'),
+        throwsA(predicate((e) => e is StateError && e.message == kOwnerUnknownRecord)));
+  });
+
+  test('a reset that is refused says why: no button does nothing', () {
+    for (final f in ['lib/src/screens/subasset_sell_screen.dart', 'lib/src/screens/subasset_buy_screen.dart',
+        'lib/src/screens/xchain_swap_screen.dart']) {
+      final src = File(f).readAsStringSync();
+      final at = src.indexOf('Future<void> _reset() async {');
+      final body = src.substring(at, src.indexOf('\n  }', at));
+      expect(body, contains('catch (e)'), reason: f);
+      expect(body, contains('_error = prettyErr(e)'), reason: f);
+    }
+  });
+
   test('every action on a stored record checks its owner first', () {
     // Each named action's body begins with the owner check.
     const actions = {

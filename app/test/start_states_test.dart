@@ -199,6 +199,10 @@ Future<void> setUpPhone(H h) async {
   mirror = MemMirror();
   TradeListStore.mirror = mirror;
   support = Directory.systemTemp.createTempSync('ambra-support-');
+  final made = support;
+  addTearDown(() {
+    if (made.existsSync()) made.deleteSync(recursive: true);
+  });
   WalletRepository.supportDir = () async => support.path;
   keptFiles = MemMirror();
   TradeListStore.kept = keptFiles;
@@ -445,7 +449,8 @@ void main() {
       expect(await start(), Shows.a);
     });
 
-    test('the store did not open and nothing in it reads: Set up again after a restart, as before', () async {
+    test('every value refused: the store opened (a refused read is a value it cannot decrypt), so a '
+        'restore is the way out and Set up again is never offered', () async {
       await setUpPhone(H.h3);
       SharedPreferences.setMockInitialValues(seed(H.h3));
       await start();
@@ -454,9 +459,11 @@ void main() {
       for (var n = 1; n <= 3; n++) {
         if (n == 3) boot = 'i1:b2';
         expect(await start(), Shows.sc, reason: 'start $n');
-        expect(WalletRepository.instance.phraseUnreadable, isFalse);
-        expect(WalletRepository.instance.canSetUpAgain, n == 3, reason: 'start $n');
+        expect(WalletRepository.instance.phraseUnreadable, isTrue);
+        expect(WalletRepository.instance.canSetUpAgain, isFalse, reason: 'start $n');
       }
+      await WalletRepository.instance.persistNewWallet(kTestPhrase);
+      expect(sim.enc['ambra.mnemonic'], kTestPhrase, reason: 'the restore writes over the phrase it could not read');
     });
 
     // Only the phrase refused, and the only other value that reads is a channel move or the
@@ -479,6 +486,48 @@ void main() {
         expect(sim.enc[only], isNotNull, reason: 'still there, still readable');
       });
     }
+
+    test('only the phrase refused, and the per-wallet site pairings read beside it: never Set up again', () async {
+      await setUpPhone(H.h0);
+      final sites = 'ambra.sites.$kTestWalletFp';
+      SharedPreferences.setMockInitialValues({kWalletPresentKey: true, 'ambra.secureHas.$sites': true});
+      sim.enc['ambra.mnemonic'] = kTestPhrase;
+      sim.enc[sites] = '[{"pairing":1}]';
+      sim.refuse.add('ambra.mnemonic');
+      for (var n = 1; n <= 3; n++) {
+        if (n == 3) boot = 'i1:b2'; // the phone restarted
+        expect(await start(), Shows.sc, reason: 'start $n');
+        expect(WalletRepository.instance.phraseUnreadable, isTrue, reason: 'start $n');
+        expect(WalletRepository.instance.canSetUpAgain, isFalse, reason: 'start $n');
+      }
+      expect(sim.enc[sites], isNotNull);
+    });
+
+    test('the site pairings of an earlier version, with no marker: never Set up again when a preference names the wallet', () async {
+      await setUpPhone(H.h0);
+      final sites = 'ambra.sites.$kTestWalletFp';
+      // The earlier version wrote no marker; a per-wallet preference ends with the wallet's fingerprint.
+      SharedPreferences.setMockInitialValues({kWalletPresentKey: true, 'ambra.lnaddr.name.$kTestWalletFp': 'saba'});
+      sim.enc['ambra.mnemonic'] = kTestPhrase;
+      sim.enc[sites] = '[{"pairing":1}]';
+      sim.refuse.add('ambra.mnemonic');
+      for (var n = 1; n <= 3; n++) {
+        if (n == 3) boot = 'i1:b2';
+        expect(await start(), Shows.sc, reason: 'start $n');
+        expect(WalletRepository.instance.canSetUpAgain, isFalse, reason: 'start $n');
+      }
+    });
+
+    test('with no wallet open, no store writes a record', () async {
+      await setUpPhone(H.h0);
+      SecureSession.walletFp = null;
+      final store = TradeListStore(listKey: 'ambra.subswaps', legacyKey: 'ambra.subswap.active');
+      await expectLater(store.upsert(rec('none', SubState.starting).toJson()), throwsA(isA<StateError>()));
+      await expectLater(ChannelMoveStore.put(ChannelMove(id: 'move:n', chain: 'btc', asset: null, ticker: 'BTC',
+          amountAtoms: '1', nodeKey: 'n', pollPath: null, startedMs: 1)), throwsA(isA<StateError>()));
+      expect(sim.enc.containsKey('ambra.subswaps'), isFalse);
+      expect(sim.enc.containsKey(kChannelMovesKey), isFalse);
+    });
 
     test('a start with no wallet has no wallet open', () async {
       for (final h in [H.h0, H.h4a]) {
@@ -767,6 +816,7 @@ void main() {
     test('the file lagging the plugin\'s own move gives no verdict; a settled fallback does', () async {
       StoreFile.settle = const Duration(milliseconds: 10);
       final dir = Directory.systemTemp.createTempSync('ambra-lag-');
+      addTearDown(() => dir.deleteSync(recursive: true));
       final f = File('${dir.path}/FlutterSecureStorage.xml');
       const p = StoreFile.keyPrefix;
       const enc = '<string name="QUJDREVGR0hJSktMTU5PUFFSU1RVVg">v</string>';

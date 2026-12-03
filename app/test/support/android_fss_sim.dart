@@ -1,5 +1,5 @@
 // A model of flutter_secure_storage 9.2.4's Android side (FlutterSecureStorage.java), for host tests
-// of what Ambra does across the one-mode change. From the first review of #295 (RV158).
+// of what Ambra does across the one-mode change (#295).
 //  - Both modes live in one preferences file: plain entries as written, encrypted entries under
 //    their encryption (two maps here).
 //  - Every call in the encrypted mode first moves every plain entry into the encrypted store

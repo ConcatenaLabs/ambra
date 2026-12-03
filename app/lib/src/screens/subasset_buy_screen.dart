@@ -235,7 +235,15 @@ class _SubassetBuyScreenState extends State<SubassetBuyScreen> {
   Future<void> _reset() async {
     final r = _rec;
     // drop only THIS record; others keep their handles
-    if (r != null) await SubBuyStore.remove(r.id, reason: 'user cleared the finished/abandoned buy card');
+    if (r != null) {
+      try {
+        await SubBuyStore.remove(r.id, reason: 'user cleared the finished/abandoned buy card');
+      } catch (e) {
+        // Refused (not this wallet's, or Ambra cannot tell whose it is): say why, change nothing.
+        if (mounted) setState(() => _error = prettyErr(e));
+        return;
+      }
+    }
     _poll?.cancel();
     if (mounted) {
       setState(() {
