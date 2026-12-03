@@ -402,7 +402,7 @@ void main() {
       sim.reads.clear();
       await start();
       expect(sim.reads.where((k) => k.endsWith('.foundAgain')), isEmpty);
-      expect(sim.reads, contains(kOneModeCheckKey));
+      expect(sim.reads, contains(kOneModeCheckKey.name));
       expect(sim.enc, before);
     });
 
