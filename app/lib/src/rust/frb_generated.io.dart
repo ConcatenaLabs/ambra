@@ -150,6 +150,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DelegationRecord dco_decode_delegation_record(dynamic raw);
 
   @protected
+  DrainPlan dco_decode_drain_plan(dynamic raw);
+
+  @protected
   EnclaveDecodedInput dco_decode_enclave_decoded_input(dynamic raw);
 
   @protected
@@ -272,6 +275,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   (bool, bool) dco_decode_record_bool_bool(dynamic raw);
+
+  @protected
+  SendReady dco_decode_send_ready(dynamic raw);
 
   @protected
   SentRecord dco_decode_sent_record(dynamic raw);
@@ -460,6 +466,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DelegationRecord sse_decode_delegation_record(SseDeserializer deserializer);
 
   @protected
+  DrainPlan sse_decode_drain_plan(SseDeserializer deserializer);
+
+  @protected
   EnclaveDecodedInput sse_decode_enclave_decoded_input(
     SseDeserializer deserializer,
   );
@@ -604,6 +613,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   (bool, bool) sse_decode_record_bool_bool(SseDeserializer deserializer);
+
+  @protected
+  SendReady sse_decode_send_ready(SseDeserializer deserializer);
 
   @protected
   SentRecord sse_decode_sent_record(SseDeserializer deserializer);
@@ -834,6 +846,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_drain_plan(DrainPlan self, SseSerializer serializer);
+
+  @protected
   void sse_encode_enclave_decoded_input(
     EnclaveDecodedInput self,
     SseSerializer serializer,
@@ -1021,6 +1036,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_record_bool_bool((bool, bool) self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_send_ready(SendReady self, SseSerializer serializer);
 
   @protected
   void sse_encode_sent_record(SentRecord self, SseSerializer serializer);

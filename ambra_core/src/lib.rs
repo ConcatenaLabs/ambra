@@ -28,6 +28,9 @@ pub mod issuance;
 /// delegation record. `api` wraps it for the testnet.
 pub mod staking;
 
+/// Max on the Send screen: the coins behind its figure, drained with no change.
+pub mod send_max;
+
 /// Contract spends under the five-point rule, through the kit's contract engine.
 pub mod contracts;
 /// Leaves of an operator's covenant trees: the operator's wallet library

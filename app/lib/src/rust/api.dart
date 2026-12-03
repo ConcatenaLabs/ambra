@@ -7,7 +7,7 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `apply_fee_and_finish`, `base64_encode`, `btc_params`, `checked_wollet`, `clear_scan_marks`, `controller_and_signer`, `covenant_display_ids`, `ct_str`, `ct_u64`, `derive_maker_payout`, `derive_maker_secret`, `enclave_prevout_to_txout`, `enclave_prevouts_to_txouts`, `enclave_sighash_inner`, `err`, `esplora_client`, `fetch_utxo`, `find_own_stakes`, `forget_scan`, `fresh_unblinded_spk`, `hexbytes`, `hexstr_bytes`, `last_scan`, `maker_identity_priv`, `mark_scanned`, `openamp_keypair`, `order_from_terms`, `own_stake`, `parse_openamp_tx`, `policy_native_rate`, `priv32`, `record_coins`, `recoverable_signature`, `refuse_pool_step`, `refuse_speed_up`, `rerr`, `rev_hex`, `same_plan`, `same_rate`, `scan_into`, `scanned_recently`, `select_taker_inputs`, `seq_addr_params`, `sequence_fee`, `shape_of`, `synced_now`, `thresholds_at`, `tohex`, `view_sent`, `with_synced_wollet`, `wollet_cache`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
 
 /// The active Sequentia network's identifier, e.g. `"sequentia-testnet"`.
 String networkName() => RustLib.instance.api.crateApiNetworkName();
@@ -632,6 +632,26 @@ Future<String> buildSendTx({
   recipients: recipients,
   feeRateSatKvb: feeRateSatKvb,
   feeAsset: feeAsset,
+);
+
+Future<SendReady> sendReady({
+  required String mnemonic,
+  required String esploraUrl,
+}) => RustLib.instance.api.crateApiSendReady(
+  mnemonic: mnemonic,
+  esploraUrl: esploraUrl,
+);
+
+Future<DrainPlan> buildDrainTx({
+  required String mnemonic,
+  required String esploraUrl,
+  required String address,
+  required FeeAsset fee,
+}) => RustLib.instance.api.crateApiBuildDrainTx(
+  mnemonic: mnemonic,
+  esploraUrl: esploraUrl,
+  address: address,
+  fee: fee,
 );
 
 /// Sign a PSET with the software signer (mnemonic read transiently, never
@@ -1746,6 +1766,33 @@ class DelegationRecord {
           confirmed == other.confirmed;
 }
 
+/// Max of the Sequence token to `address` (in the clear), its fee in the Sequence token at `fee`:
+/// the kit's drain of exactly the coins behind the Send screen's figure, with no change output.
+/// The amount and the fee are read from the built transaction.
+class DrainPlan {
+  final String pset;
+  final BigInt amount;
+  final BigInt fee;
+
+  const DrainPlan({
+    required this.pset,
+    required this.amount,
+    required this.fee,
+  });
+
+  @override
+  int get hashCode => pset.hashCode ^ amount.hashCode ^ fee.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DrainPlan &&
+          runtimeType == other.runtimeType &&
+          pset == other.pset &&
+          amount == other.amount &&
+          fee == other.fee;
+}
+
 /// One decoded input of a candidate enclave spend.
 class EnclaveDecodedInput {
   /// Input index in the transaction.
@@ -2121,6 +2168,26 @@ class Recipient {
           address == other.address &&
           assetId == other.assetId &&
           satoshi == other.satoshi;
+}
+
+/// What the Send screen shows for the Sequence token ([`crate::send_max::send_coins`]): the coins
+/// Max spends (in a block, or the wallet's own change) and what is arriving from others.
+class SendReady {
+  final BigInt atoms;
+  final BigInt arriving;
+
+  const SendReady({required this.atoms, required this.arriving});
+
+  @override
+  int get hashCode => atoms.hashCode ^ arriving.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SendReady &&
+          runtimeType == other.runtimeType &&
+          atoms == other.atoms &&
+          arriving == other.arriving;
 }
 
 /// A record this wallet just sent: its transaction and the expiry signed into its statement (the

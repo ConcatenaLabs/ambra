@@ -193,7 +193,11 @@ Generated bindings live in `app/lib/src/rust/`; the Rust source of truth is
 - Sync/state: `set_data_dir` (on-disk wallet persistence), `set_auth_header`,
   `sync_wallet`, `wallet_transactions`, `clear_wallet_cache`.
 - Send: `build_send_tx` (multi-recipient, any-asset fee, optional fee rate),
-  `sign_pset`, `finalize_and_broadcast`, `pset_fee`.
+  `sign_pset`, `finalize_and_broadcast`, `pset_fee`. Max, for tSEQ (`ambra_core/src/send_max.rs`):
+  `send_ready` (the figure: coins in a block, and the wallet's own change, a coin of a
+  transaction whose every input is the wallet's down to a block; and what is arriving from
+  others) and `build_drain_tx` (exactly those coins drained to one address in the clear, with
+  no change, the amount and the fee read from the built transaction).
 - Rescue: `build_rbf_bump_tx`, `build_rbf_replace_tx` (both refuse a step with a pool:
   `staking::is_pool_step`, a transaction that creates a record, carries a statement or pays
   the staking address), `build_cpfp_tx`, `cpfp_suggested_feerate`.

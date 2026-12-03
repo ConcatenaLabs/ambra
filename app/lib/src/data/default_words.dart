@@ -37,6 +37,15 @@ class DefaultWords {
   static const reviewLine = 'It arrives in seconds.';
   static String sent(String amount, String ticker, double secs) => 'Sent $amount $ticker (${secs.toStringAsFixed(1)} s).';
   static String stillArriving(String ticker) => 'Part of this $ticker is still arriving: try again in a moment.';
+  // Max, for the asset the fee is paid in: the figure is what Max sends, its fee taken from it.
+  static const max = 'Max';
+  static String sendReady(String amount, String ticker) => 'Ready to send: $amount $ticker.';
+  static String sendArriving(String amount, String ticker) =>
+      '$amount $ticker is arriving and can be sent once it is in a block.';
+  static const maxNeedsAddress = 'Enter the address first: Max sends everything ready to it, less the fee.';
+  static const maxInTheClear = 'Max sends to an address in the clear (tb1). Enter the amount for this one.';
+  static const maxAmountChanged = 'The amount changed: this wallet\'s coins changed since Max was pressed.';
+  static const maxNoFee = 'This needs its fee paid in tSEQ, which this wallet cannot do just now. Nothing was sent.';
   /// A payment to an address whose coins are held but not spendable yet (the change of a payment
   /// just made, a coin just received): when it can go, as long as a payment to an address takes.
   static String stillArrivingWithin(String ticker, int? minutes) => minutes == null
@@ -275,6 +284,7 @@ class DefaultWords {
         restrictedReceive, restrictedLine, accountId, depositFor('USDX'),
         confidential, confidentialLine, confidentialOn, addressCopied,
         recipient, recipientHint, review('5', 'USDX'), reviewLine, sent('5', 'USDX', 1.2), stillArriving('USDX'),
+        max, sendReady('1', 'tSEQ'), sendArriving('1', 'tSEQ'), maxNeedsAddress, maxInTheClear, maxNoFee, maxAmountChanged,
         stillArrivingWithin('USDX', 10), sendingLater('5', 'USDX'), sentMade('5', 'USDX', 10), notMade('5', 'USDX', 'tb1q68apqvgwps\u2026zedu'),
         notArrived('5', 'USDX', 'tb1q68apqvgwps\u2026zedu'), newsOk, rowNotMade, rowNotMadeSub, rowNotArrived,
         codeTakesAssets, addressNotNow, confidentialPurpose, confidentialAmountHidden('USDX'), confidentialSeen, readyIn(null), readyIn(1), readyIn(12),

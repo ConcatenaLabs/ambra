@@ -1,0 +1,133 @@
+//! Max on the Send screen, for the asset the network's fee is paid in (the Sequence token).
+//!
+//! The figure the Send screen shows for that asset, what Max fills and what the review shows are
+//! one number, read from one list ([`send_coins`]): the wallet's coins of the asset that are in a
+//! block, and its own change not in a block yet. A payment from someone else that is not in a
+//! block yet is in neither: it is shown as arriving and is not spent. Max hands the kit exactly
+//! that list and drains it to one address in the clear ([`drain`]): every coin of the list goes
+//! in, and all of it, less the fee, goes to the address, with no change output.
+
+use anyhow::{anyhow, Result};
+use lwk_wollet::elements::{Address, AssetId, OutPoint, Transaction, TxOut, Txid};
+use lwk_wollet::{TxBuilder, Wollet};
+
+/// The coins behind the Send screen's figure for one asset, and what is arriving beside them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SendCoins {
+    /// The coins Max spends: in a block, or the wallet's own change.
+    pub coins: Vec<(OutPoint, u64)>,
+    /// What they hold: the figure.
+    pub atoms: u64,
+    /// Someone else's payments not in a block yet: shown as arriving, never spent.
+    pub arriving: u64,
+}
+
+/// [`SendCoins`] of `asset` in `wollet`. A coin not in a block is the wallet's own change only
+/// when nobody else can replace its transaction: every input of it is the wallet's, and each of
+/// those is in a block or is itself such a coin, down to a block. A transaction that only lowers
+/// the wallet's balance is not enough (the side of a swap paying this wallet can still replace
+/// its own payment): such a coin is arriving.
+pub fn send_coins(wollet: &Wollet, asset: AssetId) -> Result<SendCoins> {
+    use std::collections::HashMap;
+    // Each transaction the wallet holds: its height, and for each input the transaction it spends
+    // when the input is the wallet's (None: someone else's).
+    let held: HashMap<Txid, (Option<u32>, Vec<Option<Txid>>)> = wollet
+        .transactions()
+        .map_err(|e| anyhow!("{e:?}"))?
+        .into_iter()
+        .map(|t| {
+            let ins = t.inputs.iter().zip(t.tx.input.iter()).map(|(m, i)| m.as_ref().map(|_| i.previous_output.txid)).collect();
+            (t.txid, (t.height, ins))
+        })
+        .collect();
+    fn own(txid: &Txid, depth: u32, held: &HashMap<Txid, (Option<u32>, Vec<Option<Txid>>)>, memo: &mut HashMap<Txid, bool>) -> bool {
+        if let Some(v) = memo.get(txid) {
+            return *v;
+        }
+        memo.insert(*txid, false);
+        let ok = match held.get(txid) {
+            None => false,
+            Some((Some(_), _)) => true,
+            Some((None, ins)) => {
+                depth < 25
+                    && !ins.is_empty()
+                    && ins.iter().all(|i| matches!(i, Some(prev) if own(prev, depth + 1, held, memo)))
+            }
+        };
+        memo.insert(*txid, ok);
+        ok
+    }
+    let mut memo = HashMap::new();
+    let mut out = SendCoins::default();
+    for u in wollet.spendable_utxos().map_err(|e| anyhow!("{e:?}"))? {
+        if u.unblinded.asset != asset {
+            continue;
+        }
+        if u.height.is_some() || own(&u.outpoint.txid, 0, &held, &mut memo) {
+            out.coins.push((u.outpoint, u.unblinded.value));
+            out.atoms += u.unblinded.value;
+        } else {
+            out.arriving += u.unblinded.value;
+        }
+    }
+    Ok(out)
+}
+
+/// The kit's drain of exactly `coins` to `address` (an address in the clear): the builder, for the
+/// caller to set the fee on and finish.
+pub fn drain(network: lwk_wollet::Network, address: &Address, coins: &SendCoins) -> Result<TxBuilder> {
+    if address.blinding_pubkey.is_some() {
+        return Err(anyhow!("Max sends to an address in the clear"));
+    }
+    if coins.coins.is_empty() {
+        return Err(anyhow!("nothing to send"));
+    }
+    Ok(TxBuilder::new(network)
+        .drain_lbtc_wallet()
+        .drain_lbtc_to(address.clone())
+        .set_wallet_utxos(coins.coins.iter().map(|(o, _)| *o).collect()))
+}
+
+/// What a built drain pays `to` and its fee, read from the transaction itself.
+pub fn drained(tx: &Transaction, to: &Address) -> Result<(u64, u64)> {
+    let spk = to.script_pubkey();
+    let pays: Vec<&TxOut> = tx.output.iter().filter(|o| o.script_pubkey == spk).collect();
+    let fee: u64 = tx.output.iter().filter(|o| o.is_fee()).filter_map(|o| o.value.explicit()).sum();
+    let others = tx.output.iter().filter(|o| !o.is_fee() && o.script_pubkey != spk).count();
+    if pays.len() != 1 || others != 0 {
+        return Err(anyhow!("the drain has {} payment(s) and {others} other output(s)", pays.len()));
+    }
+    let amount = pays[0].value.explicit().ok_or_else(|| anyhow!("the drain's payment is not explicit"))?;
+    Ok((amount, fee))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lwk_wollet::elements::confidential::{Asset, Nonce, Value};
+    use lwk_wollet::elements::hashes::Hash as _;
+    use lwk_wollet::elements::{AddressParams, LockTime, Script, TxOutWitness};
+
+    fn out(asset: AssetId, value: u64, to: &Address) -> TxOut {
+        TxOut {
+            asset: Asset::Explicit(asset),
+            value: Value::Explicit(value),
+            nonce: Nonce::Null,
+            script_pubkey: to.script_pubkey(),
+            witness: TxOutWitness::default(),
+        }
+    }
+
+    /// A drain is one payment to the address and its fee, nothing else: what it pays and its fee are
+    /// read from it; a transaction with change, or with no payment to the address, is not a drain.
+    #[test]
+    fn a_drain_is_one_payment_and_its_fee() {
+        let asset = AssetId::from_slice(&[1; 32]).unwrap();
+        let to = Address::p2sh(&Script::from(vec![0x51]), None, &AddressParams::ELEMENTS);
+        let change = Address::p2sh(&Script::from(vec![0x52]), None, &AddressParams::ELEMENTS);
+        let tx = |output: Vec<TxOut>| Transaction { version: 2, lock_time: LockTime::ZERO, input: vec![], output };
+        assert_eq!(drained(&tx(vec![out(asset, 9_000, &to), TxOut::new_fee(300, asset)]), &to).unwrap(), (9_000, 300));
+        assert!(drained(&tx(vec![out(asset, 9_000, &to), out(asset, 50, &change), TxOut::new_fee(300, asset)]), &to).is_err());
+        assert!(drained(&tx(vec![out(asset, 9_000, &change), TxOut::new_fee(300, asset)]), &to).is_err());
+    }
+}

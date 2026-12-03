@@ -1703,6 +1703,49 @@ pub fn build_send_tx(
     })
 }
 
+/// What the Send screen shows for the Sequence token ([`crate::send_max::send_coins`]): the coins
+/// Max spends (in a block, or the wallet's own change) and what is arriving from others.
+#[derive(Debug, Clone)]
+pub struct SendReady {
+    pub atoms: u64,
+    pub arriving: u64,
+}
+
+pub fn send_ready(mnemonic: String, esplora_url: String) -> Result<SendReady> {
+    let asset = *crate::sequentia_testnet().policy_asset();
+    synced_now(&mnemonic, &esplora_url, |w| {
+        let c = crate::send_max::send_coins(w, asset)?;
+        Ok(SendReady { atoms: c.atoms, arriving: c.arriving })
+    })
+}
+
+/// Max of the Sequence token to `address` (in the clear), its fee in the Sequence token at `fee`:
+/// the kit's drain of exactly the coins behind the Send screen's figure, with no change output.
+/// The amount and the fee are read from the built transaction.
+#[derive(Debug, Clone)]
+pub struct DrainPlan {
+    pub pset: String,
+    pub amount: u64,
+    pub fee: u64,
+}
+
+pub fn build_drain_tx(mnemonic: String, esplora_url: String, address: String, fee: FeeAsset) -> Result<DrainPlan> {
+    let network = crate::sequentia_testnet();
+    let asset = *network.policy_asset();
+    if fee.asset_id != asset.to_string() {
+        return Err(err("Max pays its fee in tSEQ".to_string()));
+    }
+    let to = Address::parse_with_params(&address, network.address_params()).map_err(rerr)?;
+    synced_now(&mnemonic, &esplora_url, |w| {
+        let coins = crate::send_max::send_coins(w, asset)?;
+        let b = crate::send_max::drain(network, &to, &coins)?;
+        let pset = apply_fee_and_finish(b, w, None, Some(&fee))?;
+        let tx = PartiallySignedTransaction::from_str(&pset).map_err(rerr)?.extract_tx().map_err(rerr)?;
+        let (amount, fee) = crate::send_max::drained(&tx, &to)?;
+        Ok(DrainPlan { pset, amount, fee })
+    })
+}
+
 /// Sign a PSET with the software signer (mnemonic read transiently, never
 /// cached). Returns the signed PSET as base64.
 pub fn sign_pset(mnemonic: String, pset: String) -> Result<String> {

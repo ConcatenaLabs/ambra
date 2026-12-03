@@ -119,6 +119,12 @@ module that implements it.
   Sequence token's included. Optional fee-rate override,
   always denominated in **the chosen fee asset's own units per vByte** (never sat/vB;
   sats are Bitcoin-only) (`app/lib/src/screens/send_screen.dart`).
+- Max, for the asset the network's fee is paid in (tSEQ), to an address in the clear: under the
+  amount, the screen shows what is ready to send (the coins in a block, and the wallet's own
+  change not in a block yet) and what is arriving from others. Max sends exactly those coins,
+  all of them less the fee and with no change output (the kit's drain,
+  `ambra_core/src/send_max.rs`); the amount it fills and the review's amount are read from that
+  one transaction. A payment from someone else not in a block yet is never spent by it.
 - One asset picker, shared with the swap composer (`app/lib/src/widgets/asset_sheet.dart`):
   BTC first and picked by default, listed even at 0; then every asset the wallet holds on
   any rail (on-chain, Lightning, leaves); a search over every registry asset, or a pasted

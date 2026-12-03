@@ -100,6 +100,11 @@
 //! scans it with its updates saved, sends; once the send is mined its change
 //! pays a join.
 //!
+//! `max_drains_the_coins_behind_the_figure`: Max of the Sequence token drains
+//! exactly the coins behind the Send screen's figure, with no change and nothing
+//! blinded: several coins, one, right after the wallet's own send, a confidential
+//! coin, and beside someone else's payment arriving, which it does not spend.
+//!
 //! `a_store_saved_by_the_release_opens_in_the_new_wallet`: a store
 //! saved by the current release, without the staking key, opens in the new
 //! wallet as saved, with nothing cleared, and after a scan the join's coin at
@@ -2807,6 +2812,129 @@ fn a_join_right_after_the_wallets_own_send() {
         staking::join_with_signed(&ambra.chain, &ambra.esplora, &pay, &ambra.staker_secret, &pool_p, &ambra.fee, &shape).unwrap();
     assert!(node.produce(&producer).iter().any(|t| t.to_string() == record));
     assert_eq!(node.delegation_of(&staker), Some(pool_p.to_hex()));
+}
+
+/// Max on the Send screen drains exactly the coins behind its figure: the inputs are that list,
+/// the one payment is the list's sum less the fee, and nothing else is in the transaction.
+fn max_once(node: &Node, ambra: &mut Ambra, esplora: &KitEsplora, to: &lwk_wollet::elements::Address, what: &str) -> Transaction {
+    ambra.wollet = esplora.scanned(ambra.chain.network);
+    let coins = ambra_core::send_max::send_coins(&ambra.wollet, ambra.asset()).unwrap();
+    let tx = ambra.pset_tx(ambra_core::send_max::drain(ambra.chain.network, to, &coins).unwrap());
+    let ins: BTreeSet<String> = tx.input.iter().map(|i| i.previous_output.to_string()).collect();
+    let listed: BTreeSet<String> = coins.coins.iter().map(|(o, _)| o.to_string()).collect();
+    assert_eq!(ins, listed, "{what}: the drain spends exactly the coins behind the figure");
+    let (amount, fee) = ambra_core::send_max::drained(&tx, to).unwrap();
+    assert_eq!(amount + fee, coins.atoms, "{what}: the figure less the fee is what it pays");
+    assert!(tx.output.iter().all(|o| o.value.is_explicit() && o.asset.is_explicit()), "{what}: nothing blinded");
+    let id = node.send(&hex_of(&tx));
+    println!("Max {what}: {} coin(s), {} atoms, pays {amount}, fee {fee}, by {id}", coins.coins.len(), coins.atoms);
+    tx
+}
+
+/// Max of the Sequence token, as the Send screen makes it: several coins, one coin, right after
+/// the wallet's own send (its change not in a block yet is the wallet's), a confidential coin in a
+/// block (drained to an address in the clear), and someone else's payment not in a block yet
+/// (shown as arriving and never spent).
+#[test]
+fn max_drains_the_coins_behind_the_figure() {
+    let (producer_sk, producer_pub) = random_key();
+    let producer = wif(&producer_sk);
+    let mut node = Node::start("ambra_send_max", chain_args(&producer_pub, &[]));
+    let mut ambra = Ambra::new(&node, 1, String::new());
+    let asset = ambra.asset();
+    let (stranger_sk, stranger_pub) = random_key();
+    let stranger_spk = lwk_wollet::sequentia_delegation::p2wpkh_script_pubkey(&stranger_pub);
+    fund_with(&mut node, &mut ambra, &producer, vec![explicit(asset, 5 * COIN, stranger_spk.clone())]);
+    let esplora = KitEsplora::start(&node);
+    let net = ambra.chain.network;
+    let plain = |w: &Wollet, i: u32| w.address(Some(i)).unwrap().address().to_unconfidential();
+
+    // Several coins (the funding's two), to the wallet's own address in the clear.
+    let to = plain(&ambra.wollet, 5);
+    max_once(&node, &mut ambra, &esplora, &to, "of several coins");
+    node.produce(&producer);
+    // One coin, then right after that send, before its block: its output is the wallet's own.
+    let to = plain(&ambra.wollet, 6);
+    max_once(&node, &mut ambra, &esplora, &to, "of one coin");
+    let to = plain(&ambra.wollet, 7);
+    max_once(&node, &mut ambra, &esplora, &to, "right after the wallet's own send");
+    node.produce(&producer);
+
+    // A confidential coin in a block: drained to an address in the clear, nothing blinded.
+    ambra.wollet = esplora.scanned(net);
+    let blinded = ambra.wollet.address(Some(8)).unwrap().address().clone();
+    let hide = ambra.pset_tx(TxBuilder::new(net).drain_lbtc_wallet().drain_lbtc_to(blinded));
+    assert!(hide.output.iter().any(|o| !o.value.is_explicit()), "the coin is confidential");
+    node.send(&hex_of(&hide));
+    node.produce(&producer);
+    let to = plain(&ambra.wollet, 9);
+    max_once(&node, &mut ambra, &esplora, &to, "of a confidential coin");
+    node.produce(&producer);
+
+    // Someone else's payment, not in a block yet: arriving, never spent.
+    let funding = chain_txs_of(&node).into_iter().find(|tx| tx.output.iter().any(|o| o.script_pubkey == stranger_spk)).unwrap();
+    let vout = funding.output.iter().position(|o| o.script_pubkey == stranger_spk).unwrap() as u32;
+    let mut gift = Transaction {
+        version: 2,
+        lock_time: LockTime::ZERO,
+        input: vec![TxIn {
+            previous_output: OutPoint::new(funding.txid(), vout),
+            is_pegin: false,
+            script_sig: Script::new(),
+            sequence: Sequence::from_consensus(0xffff_fffd),
+            asset_issuance: Default::default(),
+            witness: TxInWitness::default(),
+        }],
+        output: vec![
+            explicit(asset, COIN, plain(&ambra.wollet, 10).script_pubkey()),
+            explicit(asset, 4 * COIN - 10_000, stranger_spk.clone()),
+            TxOut::new_fee(10_000, asset),
+        ],
+    };
+    sign_key_coin_input(&mut gift, 0, 5 * COIN, &stranger_sk).unwrap();
+    let gift_id = node.send(&hex_of(&gift));
+    ambra.wollet = esplora.scanned(net);
+    let coins = ambra_core::send_max::send_coins(&ambra.wollet, asset).unwrap();
+    assert_eq!(coins.arriving, COIN, "shown as arriving");
+    assert!(!coins.coins.iter().any(|(o, _)| o.txid == gift_id), "not behind the figure");
+    let to = plain(&ambra.wollet, 11);
+    let tx = max_once(&node, &mut ambra, &esplora, &to, "beside someone else's payment arriving");
+    assert!(!tx.input.iter().any(|i| i.previous_output.txid == gift_id), "the payment arriving is not spent");
+    assert!(node.produce(&producer).contains(&tx.txid()));
+
+    // A send of the wallet's own that spends someone else's payment not in a block yet: every
+    // input is the wallet's, but one stands on a transaction someone else can replace, so its
+    // change is arriving, not ready, until that payment is in a block.
+    let gift2 = {
+        let mut g = gift.clone();
+        g.input[0].previous_output = OutPoint::new(gift_id, 1);
+        g.output = vec![
+            explicit(asset, COIN, plain(&ambra.wollet, 12).script_pubkey()),
+            explicit(asset, 3 * COIN - 20_000, stranger_spk.clone()),
+            TxOut::new_fee(10_000, asset),
+        ];
+        g.input[0].witness = TxInWitness::default();
+        sign_key_coin_input(&mut g, 0, 4 * COIN - 10_000, &stranger_sk).unwrap();
+        g
+    };
+    let gift2_id = node.send(&hex_of(&gift2));
+    ambra.wollet = esplora.scanned(net);
+    let on_it = ambra.pset_tx(
+        TxBuilder::new(net)
+            .add_explicit_recipient(&plain(&ambra.wollet, 13), COIN / 2, asset)
+            .unwrap()
+            .set_wallet_utxos(vec![OutPoint::new(gift2_id, 0)]),
+    );
+    let on_it_id = node.send(&hex_of(&on_it));
+    ambra.wollet = esplora.scanned(net);
+    let coins = ambra_core::send_max::send_coins(&ambra.wollet, asset).unwrap();
+    assert!(!coins.coins.iter().any(|(o, _)| o.txid == on_it_id), "its change is not ready");
+    assert!(coins.arriving >= COIN - 20_000, "it is arriving: {}", coins.arriving);
+    println!("a send of the wallet's own on someone else's payment not in a block: its change arriving ({} atoms)", coins.arriving);
+    node.produce(&producer);
+    ambra.wollet = esplora.scanned(net);
+    let coins = ambra_core::send_max::send_coins(&ambra.wollet, asset).unwrap();
+    assert!(coins.coins.iter().any(|(o, _)| o.txid == on_it_id), "once in a block, ready");
 }
 
 /// Every transaction the node has mined, decoded.
