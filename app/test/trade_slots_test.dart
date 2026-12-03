@@ -363,48 +363,48 @@ void main() {
   });
 
   group('mirrored persistence (the keystore-invalidation incident)', () {
-    TradeListStore mk() => TradeListStore(listKey: 'test.mirror.list', legacyKey: 'test.mirror.legacy');
+    TradeListStore mk() => TradeListStore(listKey: 'ambra.subswaps', legacyKey: 'ambra.subswap.active');
 
     test('every successful write lands in BOTH secure storage and the mirror', () async {
       final s = mk();
       await s.upsert({'id': 'w1', 'state': 'held'});
-      expect(fake.data['test.mirror.list'], isNotNull);
-      expect(mirror.files['test.mirror.list'], fake.data['test.mirror.list'],
+      expect(fake.data['ambra.subswaps'], isNotNull);
+      expect(mirror.files['ambra.subswaps'], fake.data['ambra.subswaps'],
           reason: 'the mirror rides every write, byte-identical');
       await s.upsert({'id': 'w2', 'state': 'held'});
-      expect(mirror.files['test.mirror.list'], fake.data['test.mirror.list']);
+      expect(mirror.files['ambra.subswaps'], fake.data['ambra.subswaps']);
       // removeById keeps the mirror current too, and the empty-list tidy deletes BOTH.
       await s.removeById('w1', reason: 'test');
-      expect(mirror.files['test.mirror.list'], fake.data['test.mirror.list']);
+      expect(mirror.files['ambra.subswaps'], fake.data['ambra.subswaps']);
       await s.removeById('w2', reason: 'test');
-      expect(fake.data.containsKey('test.mirror.list'), isFalse);
-      expect(mirror.files.containsKey('test.mirror.list'), isFalse);
+      expect(fake.data.containsKey('ambra.subswaps'), isFalse);
+      expect(mirror.files.containsKey('ambra.subswaps'), isFalse);
     });
 
     test('secure storage EMPTY + mirror has records -> the mirror is ADOPTED and written back', () async {
       // The incident shape: the keystore invalidation makes every secure read return null, so the
       // store looks brand-new while the mirror still holds the live record.
-      mirror.files['test.mirror.list'] = jsonEncode([
+      mirror.files['ambra.subswaps'] = jsonEncode([
         {'id': 'a1', 'state': 'held'},
       ]);
       final read = await mk().readAll();
       expect(read.entries, hasLength(1));
       expect(read.entries.single['id'], 'a1');
-      expect(fake.data['test.mirror.list'], mirror.files['test.mirror.list'],
+      expect(fake.data['ambra.subswaps'], mirror.files['ambra.subswaps'],
           reason: 'adopted records are written back to secure storage');
     });
 
     test('a secure-storage read THROW is never answered from the mirror, and nothing is written over it', () async {
       // A value that could not be read is left alone this session: its older copy is not served or
       // written back over it, and the list is not driven.
-      mirror.files['test.mirror.list'] = jsonEncode([
+      mirror.files['ambra.subswaps'] = jsonEncode([
         {'id': 'a2', 'state': 'claiming'},
       ]);
-      fake.data['test.mirror.list'] = 'the value that cannot be read';
+      fake.data['ambra.subswaps'] = 'the value that cannot be read';
       fake.throwOnRead = true;
       await expectLater(mk().readAll(), throwsA(isA<SecureStoreUnavailable>()));
       await expectLater(mk().upsert({'id': 'n', 'state': 'starting'}), throwsA(isA<SecureStoreUnavailable>()));
-      expect(fake.data['test.mirror.list'], 'the value that cannot be read');
+      expect(fake.data['ambra.subswaps'], 'the value that cannot be read');
     });
 
     test('a secure-storage read THROW with NO mirror copy still propagates (fail-safe unchanged)', () async {
@@ -416,35 +416,35 @@ void main() {
       final secureBlob = jsonEncode([
         {'id': 'sec1', 'state': 'held'},
       ]);
-      fake.data['test.mirror.list'] = secureBlob;
-      mirror.files['test.mirror.list'] = jsonEncode([
+      fake.data['ambra.subswaps'] = secureBlob;
+      mirror.files['ambra.subswaps'] = jsonEncode([
         {'id': 'mir1', 'state': 'held'},
         {'id': 'mir2', 'state': 'held'},
       ]);
       final read = await mk().readAll();
       expect(read.entries.single['id'], 'sec1', reason: 'secure storage is authoritative when it yields entries');
-      expect(fake.data['test.mirror.list'], secureBlob, reason: 'no merge, no write-back');
+      expect(fake.data['ambra.subswaps'], secureBlob, reason: 'no merge, no write-back');
     });
 
     test('a mutation on a keystore-nulled store cannot clobber the mirror (upsert adopts first)', () async {
       // Regression guard for the write path: without the mirror-backed read-modify-write, the FIRST
       // operation after a keystore null being an upsert would persist a 1-record list over the mirror.
-      mirror.files['test.mirror.list'] = jsonEncode([
+      mirror.files['ambra.subswaps'] = jsonEncode([
         {'id': 'live1', 'state': 'held'},
       ]);
       final s = mk();
       await s.upsert({'id': 'new1', 'state': 'starting'});
-      final ids = (jsonDecode(mirror.files['test.mirror.list']!) as List).map((e) => (e as Map)['id']).toSet();
+      final ids = (jsonDecode(mirror.files['ambra.subswaps']!) as List).map((e) => (e as Map)['id']).toSet();
       expect(ids, {'live1', 'new1'});
     });
 
     test('wipeAll clears BOTH targets', () async {
       final s = mk();
       await s.upsert({'id': 'w', 'state': 'held'});
-      expect(mirror.files.containsKey('test.mirror.list'), isTrue);
+      expect(mirror.files.containsKey('ambra.subswaps'), isTrue);
       await s.wipeAll();
-      expect(fake.data.containsKey('test.mirror.list'), isFalse);
-      expect(mirror.files.containsKey('test.mirror.list'), isFalse);
+      expect(fake.data.containsKey('ambra.subswaps'), isFalse);
+      expect(mirror.files.containsKey('ambra.subswaps'), isFalse);
     });
 
     test('END-TO-END incident replay: a HELD bridge record survives a secure-storage wipe via the mirror', () async {

@@ -8,7 +8,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'prefs.dart';
 
 import '../rust/api.dart' as core;
 import '../rust/api/nostr.dart' as pairing;
@@ -128,8 +128,8 @@ class AmbraSites {
         final l = SeqAssets.labelFor(h);
         return (ticker: l.ticker, precision: l.precision);
       },
-      read: () async => (await SharedPreferences.getInstance()).getString(key),
-      write: (v) async => (await SharedPreferences.getInstance()).setString(key, v),
+      read: () async => (await Prefs.getInstance()).getString(key),
+      write: (v) async => (await Prefs.getInstance()).setString(key, v),
       list: _listOrder,
       notVested: (asset, atoms) async {
         var chain = BigInt.zero;

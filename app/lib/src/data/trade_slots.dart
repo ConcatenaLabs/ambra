@@ -44,13 +44,14 @@
 // it does not leave the device.
 // ---------------------------------------------------------------------------
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path_provider/path_provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'prefs.dart';
 
 import 'store_log.dart';
 import 'stored_registry.dart';
@@ -453,12 +454,14 @@ class TradeListStore {
 
   /// Remove the entry whose id matches; the key is deleted (from both targets) once the list is empty.
   /// [reason] is the caller's stated cause, logged loudly — a record removal must never be silent.
-  Future<void> removeById(String id, {String reason = 'unspecified'}) => _locked(() async {
+  /// [byPerson]: the person dismissed this record on the found-again card, warned that coins can be
+  /// lost; only then is a record that is not the open wallet's removed.
+  Future<void> removeById(String id, {String reason = 'unspecified', bool byPerson = false}) => _locked(() async {
         final arr = await _readArrOrEmpty();
         final before = arr.length;
         // A stored record is removed only by the wallet it belongs to.
         for (final e in arr) {
-          if (e is Map && '${e['id'] ?? ''}' == id) await _requireOpenWallets(e, id);
+          if (!byPerson && e is Map && '${e['id'] ?? ''}' == id) await _requireOpenWallets(e, id);
         }
         arr.removeWhere((e) => e is Map && '${e['id'] ?? ''}' == id);
         storeLog('remove from "$listKey": id=$id ${before == arr.length ? '(absent)' : ''} reason: $reason');
@@ -631,7 +634,7 @@ Future<void> _wrote(String what) async {
 /// the done flag is set at a later start once that reads back. It never marks itself done in a session
 /// whose secure store read entirely empty. It throws when a read is refused; `main` catches that.
 Future<void> oneModeUpgrade() async {
-  final prefs = await SharedPreferences.getInstance();
+  final prefs = await Prefs.getInstance();
   if (SecureSession.state != SecureState.healthy) {
     storeLog('one-mode upgrade: the secure store is not readable this session - nothing sorted or written');
     return;
@@ -899,16 +902,23 @@ enum Owner {
 /// start got as far as stamping: an earlier version's record is the open wallet's when its keys say so.
 ///
 /// With [phrase], the question is whether it is that phrase's wallet's; without, the open wallet's.
+///
+/// The stamp and the key are both read: when they disagree (a record stamped as this wallet's whose key
+/// shows another, or the reverse), or the proof itself fails, Ambra cannot tell.
 Future<Owner> ownerOf(String listKey, Map record, {String? phrase}) async {
   final fp = phrase != null ? HiddenAssets.fingerprintOf(phrase) : SecureSession.walletFp;
-  final stamp = record['wfp'];
-  if (stamp is String && stamp.isNotEmpty) return stamp == fp ? Owner.mine : Owner.other;
-  if (fp == null) return Owner.unknown;
   final r = record.cast<String, dynamic>();
-  if (ownerUnknown(listKey, r) || listKey == 'ambra.ln.takes') return Owner.unknown;
   phrase ??= await openPhrase();
-  if (phrase == null || HiddenAssets.fingerprintOf(phrase) != fp) return Owner.unknown;
-  return await belongsToWallet(listKey, r, phrase) ? Owner.mine : Owner.other;
+  final usable = phrase != null && fp != null && HiddenAssets.fingerprintOf(phrase) == fp;
+  final proof = usable ? await keyProof(listKey, r, phrase) : null;
+  final stamp = record['wfp'];
+  if (stamp is String && stamp.isNotEmpty) {
+    final stampMine = stamp == fp;
+    if (proof == null || proof == stampMine) return stampMine ? Owner.mine : Owner.other;
+    return Owner.unknown; // the stamp and the key disagree
+  }
+  if (proof == null) return Owner.unknown;
+  return proof ? Owner.mine : Owner.other;
 }
 
 /// The sentence for a record that is not the open wallet's.
@@ -971,52 +981,73 @@ Future<List<T>> onlyThisWallets<T>(String listKey, List<T> records, String Funct
 /// Whether [record] of [listKey] belongs to the wallet of [phrase]: its owner's fingerprint when it
 /// carries one; otherwise (written before owners were recorded) a key in it that derives from the
 /// phrase. A Lightning trade carries no such key, and locked nothing on the phone.
-Future<bool> belongsToWallet(String listKey, Map<String, dynamic> record, String? phrase) async {
-  if (phrase == null || phrase.isEmpty) return false;
-  final owner = record['wfp'];
-  if (owner is String && owner.isNotEmpty) return owner == HiddenAssets.fingerprintOf(phrase);
+Future<bool> belongsToWallet(String listKey, Map<String, dynamic> record, String? phrase) async =>
+    phrase != null && phrase.isNotEmpty && await ownerOf(listKey, record, phrase: phrase) == Owner.mine;
+
+/// Whether a key in [record] of [listKey] derives from [phrase]: true or false; null when its kind
+/// carries no such key, the record has none of its keys, or the derivation fails (then Ambra cannot
+/// tell from the key).
+Future<bool?> keyProof(String listKey, Map<String, dynamic> record, String phrase) async {
+  if (listKey == 'ambra.ln.takes' || ownerUnknown(listKey, {...record}..remove('wfp'))) return null;
   try {
-    String low(Object? v) => '${v ?? ''}'.toLowerCase();
-    final seq = (await core.xchainSeqClaimPubkey(mnemonic: phrase)).toLowerCase();
-    bool ownBtcNode(Object? key) => low(key).isNotEmpty && low(key) == ownNodeKeyForBtc(phrase).toLowerCase();
-    bool ownAssetNode(Object? key, Object? asset) =>
-        low(key).isNotEmpty && asset != null && low(key) == ownNodeKeyForAsset(phrase, '$asset').toLowerCase();
-    switch (listKey) {
-      case 'ambra.subswaps':
-        return low(record['legRedeem']).contains(seq) || ownBtcNode(record['btcNodeKey']);
-      case 'ambra.subasset.buys':
-        // The Sequentia shape refunds to the SEQ claim key, the Bitcoin shape to the BTC refund key.
-        final btcRefund = (await core.xchainBtcRefundPubkey(mnemonic: phrase)).toLowerCase();
-        return {seq, btcRefund}.contains(low(record['refundPub'])) ||
-            ownBtcNode(record['nodeKey']) ||
-            ownAssetNode(record['nodeKey'], record['asset']);
-      case 'ambra.subasset.sells':
-        // The claim key: written at `paying`; from `claiming` on it is also in the Bitcoin lock.
-        final keys = {seq, (await core.xchainBtcClaimPubkey(mnemonic: phrase)).toLowerCase()};
-        final leg = record['btcLeg'];
-        final legKey = leg is Map ? low(leg['taker_claim_pubkey'] ?? leg['takerClaimPubkey']) : '';
-        final legScript = leg is Map ? low(leg['redeem_script'] ?? leg['redeemScript']) : '';
-        return keys.contains(low(record['btcClaimPub'])) || keys.contains(legKey) || keys.any((k) => legScript.contains(k));
-      case 'ambra.xrswaps':
-        final btc = (await core.xchainBtcClaimPubkey(mnemonic: phrase)).toLowerCase();
-        return low(record['takerBtcClaimPub']) == btc || low(record['takerSeqRefundPub']) == seq;
-      case 'ambra.bridges':
-        return low(record['leg_redeem']).contains(seq) || ownBtcNode(record['btc_node_key']);
-      case kPlacedOrdersKey:
-        final index = record['makerIndex'];
-        if (index is! num) return false;
-        final mine = await core.covenantMakerAddress(mnemonic: phrase, index: index.toInt());
-        final recipe = jsonDecode('${record['preparedJson'] ?? '{}'}');
-        return recipe is Map && recipe['maker_recv_address'] == mine.address;
-      case kChannelMovesKey:
-        return ownBtcNode(record['nodeKey']) || ownAssetNode(record['nodeKey'], record['asset']);
-      case kCrossChainKey:
-        return low(record['btcRefundPub']) == (await core.xchainBtcRefundPubkey(mnemonic: phrase)).toLowerCase();
-      default:
-        return false; // a Lightning trade: nothing in it derives from the phrase
-    }
+    return await _keyDerives(listKey, record, phrase);
   } catch (_) {
-    return false;
+    return null;
+  }
+}
+
+/// Public keys derived from a phrase, kept per wallet (by fingerprint) for the life of the app: the
+/// proof runs on every record a screen shows, and each derivation starts again from the phrase.
+final Map<String, Map<String, String>> _derivedKeys = {};
+
+Future<String> _derived(String phrase, String name, FutureOr<String> Function() derive) async {
+  final keys = _derivedKeys.putIfAbsent(HiddenAssets.fingerprintOf(phrase), () => {});
+  return keys[name] ??= (await derive()).toLowerCase();
+}
+
+Future<bool?> _keyDerives(String listKey, Map<String, dynamic> record, String phrase) async {
+  String low(Object? v) => '${v ?? ''}'.toLowerCase();
+  Future<String> seq() => _derived(phrase, 'seqClaim', () => core.xchainSeqClaimPubkey(mnemonic: phrase));
+  Future<String> btcClaim() => _derived(phrase, 'btcClaim', () => core.xchainBtcClaimPubkey(mnemonic: phrase));
+  Future<String> btcRefund() => _derived(phrase, 'btcRefund', () => core.xchainBtcRefundPubkey(mnemonic: phrase));
+  Future<bool> ownBtcNode(Object? key) async =>
+      low(key).isNotEmpty && low(key) == await _derived(phrase, 'btcNode', () => ownNodeKeyForBtc(phrase));
+  Future<bool> ownAssetNode(Object? key, Object? asset) async =>
+      low(key).isNotEmpty &&
+      asset != null &&
+      low(key) == await _derived(phrase, 'assetNode:$asset', () => ownNodeKeyForAsset(phrase, '$asset'));
+  switch (listKey) {
+    case 'ambra.subswaps':
+      return low(record['legRedeem']).contains(await seq()) || await ownBtcNode(record['btcNodeKey']);
+    case 'ambra.subasset.buys':
+      // The Sequentia shape refunds to the SEQ claim key, the Bitcoin shape to the BTC refund key.
+      return {await seq(), await btcRefund()}.contains(low(record['refundPub'])) ||
+          await ownBtcNode(record['nodeKey']) ||
+          await ownAssetNode(record['nodeKey'], record['asset']);
+    case 'ambra.subasset.sells':
+      // The claim key: written at `paying`; from `claiming` on it is also in the Bitcoin lock.
+      final keys = {await seq(), await btcClaim()};
+      final leg = record['btcLeg'];
+      final legKey = leg is Map ? low(leg['taker_claim_pubkey'] ?? leg['takerClaimPubkey']) : '';
+      final legScript = leg is Map ? low(leg['redeem_script'] ?? leg['redeemScript']) : '';
+      return keys.contains(low(record['btcClaimPub'])) || keys.contains(legKey) || keys.any((k) => legScript.contains(k));
+    case 'ambra.xrswaps':
+      return low(record['takerBtcClaimPub']) == await btcClaim() || low(record['takerSeqRefundPub']) == await seq();
+    case 'ambra.bridges':
+      return low(record['leg_redeem']).contains(await seq()) || await ownBtcNode(record['btc_node_key']);
+    case kPlacedOrdersKey:
+      final index = record['makerIndex'];
+      if (index is! num) return false;
+      final mine = await _derived(phrase, 'maker:${index.toInt()}',
+          () async => (await core.covenantMakerAddress(mnemonic: phrase, index: index.toInt())).address);
+      final recipe = jsonDecode('${record['preparedJson'] ?? '{}'}');
+      return recipe is Map && low(recipe['maker_recv_address']) == mine;
+    case kChannelMovesKey:
+      return await ownBtcNode(record['nodeKey']) || await ownAssetNode(record['nodeKey'], record['asset']);
+    case kCrossChainKey:
+      return low(record['btcRefundPub']) == await btcRefund();
+    default:
+      return null; // a Lightning trade: nothing in it derives from the phrase
   }
 }
 
@@ -1303,7 +1334,12 @@ Future<void> _seedPlacedMirror() async {
 /// app cannot tell whether it finished.
 class FoundAgain {
   const FoundAgain(
-      {required this.listKey, required this.record, this.owned = true, this.kept = false, this.ownerUnknown = false});
+      {required this.listKey,
+      required this.record,
+      this.owned = true,
+      this.kept = false,
+      this.ownerUnknown = false,
+      this.live = false});
   final String listKey;
   final Map<String, dynamic> record;
 
@@ -1315,6 +1351,9 @@ class FoundAgain {
 
   /// Nothing in it tells whose it is ([ownerUnknown]): not resumed with any wallet.
   final bool ownerUnknown;
+
+  /// Still in its live list, and not the open wallet's: listed here because no screen shows it.
+  final bool live;
   String get id => '${record['id'] ?? ''}';
 
   /// This entry among the found-again records (two versions of one record are two entries).
@@ -1361,6 +1400,9 @@ class FoundAgainStore {
   /// Each record is marked with whether it belongs to the wallet now open (only those can be resumed);
   /// [phrase] is that wallet's, read when not given.
   static Future<List<FoundAgain>> all({String? phrase}) async {
+    final openFp = SecureSession.walletFp;
+    // Live records are listed for the wallet open only, not as another phrase would see them.
+    final listLive = openFp != null && (phrase == null || HiddenAssets.fingerprintOf(phrase) == openFp);
     phrase ??= await _openPhrase();
     final out = <FoundAgain>[];
     for (final k in listKeys) {
@@ -1368,16 +1410,33 @@ class FoundAgainStore {
         for (final r in _decodeMaps(await _readOrNull(foundAgainKey(k)))) (r, false),
         for (final r in _decodeMaps(await _keptOrNull(k))) (r, true),
       ];
-      if (aside.isEmpty) continue;
-      final live = await _liveIds(k);
+      final live = aside.isEmpty ? const <String>{} : await _liveIds(k);
       for (final (r, kept) in aside) {
         if (live.contains('${r['id'] ?? ''}')) continue;
         final o = await ownerOf(k, r, phrase: phrase);
         out.add(FoundAgain(
             listKey: k, record: r, kept: kept, owned: o == Owner.mine, ownerUnknown: o == Owner.unknown));
       }
+      // A live record that is not the open wallet's (the start that sets such records aside may not
+      // have run): no screen shows it as this wallet's, so it is listed here, for the wallet open.
+      for (final r in listLive ? await _liveRecords(k) : const <Map<String, dynamic>>[]) {
+        final o = await ownerOf(k, r, phrase: phrase);
+        if (o == Owner.mine) continue;
+        out.add(FoundAgain(listKey: k, record: r, live: true, owned: false, ownerUnknown: o == Owner.unknown));
+      }
     }
     return out;
+  }
+
+  /// A live list that cannot be read lists nothing here: no screen shows it either, and its own
+  /// refusal says so where it is used.
+  static Future<List<Map<String, dynamic>>> _liveRecords(String listKey) async {
+    final raw = await _readOrNull(listKey);
+    if (listKey == kCrossChainKey) {
+      final d = raw == null ? null : jsonDecode(raw);
+      return [if (d is Map) {...d.cast<String, dynamic>(), 'id': crossChainIdOf(d.cast<String, dynamic>())}];
+    }
+    return _decodeMaps(raw);
   }
 
   static Future<String?> _openPhrase() => openPhrase();
@@ -1428,6 +1487,20 @@ class FoundAgainStore {
 
   /// Forget [f]: nothing is done with it.
   static Future<void> dismiss(FoundAgain f) async {
+    if (f.live) {
+      // The person dismissed it, warned that coins can be lost: it leaves its live list.
+      if (f.listKey == kCrossChainKey) {
+        await guardedSecureDelete(kCrossChainKey);
+      } else if (f.listKey == kChannelMovesKey) {
+        await ChannelMoveStore.remove(f.id, reason: 'dismissed by the person, not this wallet\'s', sorting: true);
+      } else {
+        final legacy = kStored.firstWhere((e) => e.key == f.listKey).legacy!;
+        await TradeListStore(listKey: f.listKey, legacyKey: legacy, marked: f.listKey == kPlacedOrdersKey)
+            .removeById(f.id, reason: 'dismissed by the person, not this wallet\'s', byPerson: true);
+      }
+      storeLog('found again: "${f.listKey}" live record ${f.id} dismissed');
+      return;
+    }
     await _drop(f);
     storeLog('found again: "${f.listKey}" record ${f.id} dismissed');
   }

@@ -1,5 +1,5 @@
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'prefs.dart';
 
 import '../rust/api.dart' as core;
 import 'config.dart';
@@ -92,7 +92,7 @@ class StakeHoldings extends ChangeNotifier {
 
   static Future<List<String>> _hints() async {
     try {
-      final p = await SharedPreferences.getInstance();
+      final p = await Prefs.getInstance();
       return p.getStringList(hintKey) ?? const [];
     } catch (_) {
       return const [];

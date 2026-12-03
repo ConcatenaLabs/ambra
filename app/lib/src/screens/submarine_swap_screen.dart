@@ -58,11 +58,13 @@ class _SubmarineSwapScreenState extends State<SubmarineSwapScreen> {
     SubswapRecord? rec;
     try {
       if (widget.recordId != null && widget.recordId!.isNotEmpty) {
-        rec = await SubswapStore.load(id: widget.recordId);
+        // Shown as its own only when it is the open wallet's (ownerOf); any other is on the found-again list.
+        final one = await SubswapStore.load(id: widget.recordId);
+        rec = (await onlyThisWallets('ambra.subswaps', [?one], (r) => r.id)).firstOrNull;
       } else {
         // No specific record: adopt a live record for THIS offer, if one exists (never start a
         // duplicate take of the same offer from the review).
-        final all = await SubswapStore.loadAll();
+        final all = await onlyThisWallets('ambra.subswaps', await SubswapStore.loadAll(), (r) => r.id);
         for (final r in all) {
           if (!r.terminal && r.offerId == widget.offer.offerId) {
             rec = r;

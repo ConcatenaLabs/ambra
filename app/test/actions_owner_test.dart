@@ -114,6 +114,21 @@ void main() {
         throwsA(predicate((e) => e is StateError && e.message == kOwnerUnknownRecord)));
   });
 
+  test('a screen adopts as its own only what the owner rule gives the open wallet', () {
+    for (final (f, key) in [
+      ('lib/src/screens/subasset_sell_screen.dart', 'ambra.subasset.sells'),
+      ('lib/src/screens/subasset_buy_screen.dart', 'ambra.subasset.buys'),
+      ('lib/src/screens/submarine_swap_screen.dart', 'ambra.subswaps'),
+    ]) {
+      final src = File(f).readAsStringSync();
+      expect("onlyThisWallets('$key'".allMatches(src).length, 2, reason: '$f: the record opened, and the one adopted');
+    }
+    final swap = File('lib/src/screens/swap_screen.dart').readAsStringSync();
+    for (final key in ['ambra.subswaps', 'ambra.subasset.buys', 'ambra.subasset.sells']) {
+      expect(swap, contains("onlyThisWallets('$key'"), reason: 'the Swap tab\'s cards of $key');
+    }
+  });
+
   test('a reset that is refused says why: no button does nothing', () {
     for (final f in ['lib/src/screens/subasset_sell_screen.dart', 'lib/src/screens/subasset_buy_screen.dart',
         'lib/src/screens/xchain_swap_screen.dart']) {

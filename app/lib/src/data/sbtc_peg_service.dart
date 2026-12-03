@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:math';
 
-import 'package:shared_preferences/shared_preferences.dart';
+import 'prefs.dart';
 
 import '../rust/api.dart' as core;
 import 'config.dart';
@@ -94,7 +94,7 @@ class PegPendingStore {
   static const _key = 'ambra.sbtc.pegpending';
 
   static Future<List<PegPending>> list() async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     final s = p.getString(_key);
     if (s == null || s.isEmpty) return [];
     try {
@@ -106,7 +106,7 @@ class PegPendingStore {
   }
 
   static Future<void> _save(List<PegPending> items) async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     await p.setString(_key, jsonEncode(items.map((e) => e.toJson()).toList()));
   }
 

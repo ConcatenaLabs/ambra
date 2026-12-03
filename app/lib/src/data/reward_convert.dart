@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'prefs.dart';
 
 import '../rust/api/rewards.dart' as rust;
 import 'swap_route.dart' show kBtcSentinel;
@@ -58,7 +58,7 @@ class RewardConvert extends ChangeNotifier {
 
   Future<void> loadFor(String mnemonic) async {
     _fp = _fingerprint(mnemonic);
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await Prefs.getInstance();
     final raw = prefs.getString('$_settingsPrefix$_fp');
     if (raw != null) {
       try {
@@ -86,7 +86,7 @@ class RewardConvert extends ChangeNotifier {
 
   Future<void> save() async {
     if (_fp == null) return;
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await Prefs.getInstance();
     await prefs.setString(
       '$_settingsPrefix$_fp',
       jsonEncode(<String, dynamic>{
@@ -115,7 +115,7 @@ class RewardConvert extends ChangeNotifier {
 
   Future<void> _writeLedger() async {
     if (_fp == null) return;
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await Prefs.getInstance();
     if (_ledger.length > 200) {
       _ledger = _ledger.sublist(0, 200);
     }

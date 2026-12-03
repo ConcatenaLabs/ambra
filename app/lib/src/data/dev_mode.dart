@@ -1,5 +1,5 @@
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'prefs.dart';
 
 import 'hidden_assets.dart' show HiddenAssets;
 
@@ -48,7 +48,7 @@ class DevMode extends ChangeNotifier {
   Future<void> loadFor(String mnemonic) async {
     final tag = HiddenAssets.fingerprintOf(mnemonic);
     try {
-      final p = await SharedPreferences.getInstance();
+      final p = await Prefs.getInstance();
       var v = p.getString(_prefix + tag);
       if (v == null && (p.getBool(_legacyKey) ?? false)) {
         v = 'developer';
@@ -69,7 +69,7 @@ class DevMode extends ChangeNotifier {
     if (tag == null) return;
     _on = on;
     notifyListeners();
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     await p.setString(_prefix + tag, on ? 'developer' : 'user');
     await p.remove(_legacyKey);
   }

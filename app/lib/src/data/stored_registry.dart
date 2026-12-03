@@ -1,8 +1,8 @@
-// Everything Ambra keeps in its secure store, and every list of records it keeps in its preferences:
-// each one declared once, here. The start's check of whether the store opened, the stamping of owners, the owner
-// filter of resumes and actions, the setting aside at "Set up again", and the tests all take their lists
-// from this registry. `test/stored_registry_guard_test.dart` reads the source and fails on a write to
-// the secure store, or a record store, that this registry does not name.
+// Everything Ambra keeps in its secure store and in its preferences: each key declared once, here. The
+// start's check of whether the store opened, the stamping of owners, the owner filter of resumes and
+// actions, the setting aside at "Set up again", and the tests all take their lists from this registry.
+// The two writers, `secure_store.dart` and `prefs.dart`, refuse a key it does not name, and
+// `test/stored_registry_guard_test.dart` checks that no other file touches either plugin.
 
 /// What an entry is: one value, a list of records, or one record.
 enum StoredKind { value, recordList, record }
@@ -130,7 +130,45 @@ const kStored = <StoredEntry>[
   StoredEntry('ambra.siteorders.', 'orders placed from a paired site', kind: StoredKind.recordList,
       keptIn: StoredIn.prefs, prefix: true, coins: true, store: 'SiteOrders', states: 'every state',
       owner: 'the wallet\'s fingerprint is the key\'s tag'),
+
+  // --- values kept in the preferences (settings, caches, and the secure layer's own state) ---
+  StoredEntry('ambra.storage.', 'the secure layer\'s own state: the failure ledger, the upgrade\'s flags, '
+      'the wallet marker', keptIn: StoredIn.prefs, prefix: true),
+  StoredEntry('ambra.secureHas.', 'markers that a secure value holds something', keptIn: StoredIn.prefs, prefix: true),
+  StoredEntry('ambra.cache.', 'caches of what the node and the library report', keptIn: StoredIn.prefs, prefix: true),
+  StoredEntry('ambra.developer_mode', 'an earlier version\'s developer-mode flag, read once', keptIn: StoredIn.prefs),
+  StoredEntry('ambra.mode.', 'user or developer mode, per wallet', keptIn: StoredIn.prefs, prefix: true),
+  StoredEntry('ambra.dex.book', 'which order book to use: public or confidential', keptIn: StoredIn.prefs),
+  StoredEntry('ambra.hidden.', 'assets the person hid, per wallet', keptIn: StoredIn.prefs, prefix: true),
+  StoredEntry('ambra.leaves.boardTxids', 'the tree wallet\'s boarding transactions', keptIn: StoredIn.prefs),
+  StoredEntry('ambra.leaves.care_at', 'when the tree wallet next looks after its coins', keptIn: StoredIn.prefs),
+  StoredEntry('ambra.leaves.catchUp', 'the tree wallet\'s schedule and its job', keptIn: StoredIn.prefs, prefix: true),
+  StoredEntry('ambra.leaves.claims', 'the tree wallet\'s last claim check', keptIn: StoredIn.prefs),
+  StoredEntry('ambra.leaves.home', 'the tree wallet\'s home coins, read back from the library', keptIn: StoredIn.prefs),
+  StoredEntry('ambra.leaves.restored', 'whether the tree wallet was restored', keptIn: StoredIn.prefs),
+  StoredEntry('ambra.leaves.scan_next', 'when the tree wallet next scans', keptIn: StoredIn.prefs),
+  StoredEntry('ambra.leaves.window', 'the tree wallet\'s round window', keptIn: StoredIn.prefs),
+  StoredEntry('ambra.lnaddr.', 'the wallet\'s Lightning address name, its pins and its stock', keptIn: StoredIn.prefs, prefix: true),
+  StoredEntry('ambra.ln.closeTo.v1', 'addresses the wallet approved to close channels to', keptIn: StoredIn.prefs),
+  StoredEntry('ambra.ln.daily_limit_ref', 'the daily payment limit', keptIn: StoredIn.prefs),
+  StoredEntry('ambra.ln.history', 'a cache of Lightning history', keptIn: StoredIn.prefs),
+  StoredEntry('ambra.lnToArk.', 'Lightning moves into the tree wallet already made', keptIn: StoredIn.prefs, prefix: true),
+  StoredEntry('ambra.oamp.transfers', 'a cache of transfers shown in History', keptIn: StoredIn.prefs),
+  StoredEntry('ambra.rewardConversions.', 'the reward conversions made, per wallet', keptIn: StoredIn.prefs, prefix: true),
+  StoredEntry('ambra.rewardConvert.', 'the reward conversion setting, per wallet', keptIn: StoredIn.prefs, prefix: true),
+  StoredEntry('ambra.shell.tab', 'the tab last open', keptIn: StoredIn.prefs),
+  StoredEntry('ambra.sped.', 'transactions sped up, shown in History', keptIn: StoredIn.prefs, prefix: true),
+  StoredEntry('seq.staking.signerHints', 'the signers the stake screen has seen', keptIn: StoredIn.prefs),
+  StoredEntry('ambra.usercomposer.draft.', 'an unsent draft of the trade form, per wallet', keptIn: StoredIn.prefs, prefix: true),
 ];
+
+/// Whether the registry names [key] as kept [where]: an entry's key, a key under an entry named as a
+/// start, an earlier version's single-record key, or a found-again list. The two writers
+/// (`secure_store.dart` for the secure store, `prefs.dart` for the preferences) refuse any other.
+bool storedNames(String key, StoredIn where) => kStored.any((e) =>
+    e.keptIn == where &&
+    ((e.prefix ? key.startsWith(e.key) : key == e.key) ||
+        (where == StoredIn.secure && (e.legacy == key || key == foundAgainKeyOf(e.key)))));
 
 /// The found-again list beside a list of records: what was set aside from it.
 String foundAgainKeyOf(String key) => '$key.foundAgain';

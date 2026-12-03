@@ -174,7 +174,7 @@ void main() {
     tester.view.physicalSize = const Size(1080, 2400);
     tester.view.devicePixelRatio = 2.5;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(composer(draftKey: 'draft'));
+    await tester.pumpWidget(composer(draftKey: 'ambra.usercomposer.draft.test'));
     await tester.pumpAndSettle(const Duration(seconds: 1));
     await tester.enterText(find.byKey(const ValueKey('ucAmount')), '40');
     await tester.pump(const Duration(milliseconds: 400));
@@ -183,11 +183,11 @@ void main() {
     await tester.pumpAndSettle();
     // Back, with the balances not read yet: only BTC to list at first.
     var held = [kUserBtc];
-    await tester.pumpWidget(composer(draftKey: 'draft', assets: () => held));
+    await tester.pumpWidget(composer(draftKey: 'ambra.usercomposer.draft.test', assets: () => held));
     await tester.pumpAndSettle(const Duration(seconds: 1));
     expect(tester.widget<TextField>(find.byKey(const ValueKey('ucAmount'))).controller!.text, '40');
     held = [kUserBtc, x, y];
-    await tester.pumpWidget(composer(draftKey: 'draft', assets: () => held));
+    await tester.pumpWidget(composer(draftKey: 'ambra.usercomposer.draft.test', assets: () => held));
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pumpAndSettle();
     expect(find.byKey(ValueKey('ucPay-$x')), findsOneWidget, reason: 'the asset chosen before, once listed');

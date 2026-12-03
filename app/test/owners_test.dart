@@ -10,6 +10,7 @@ import 'package:ambra/src/data/channel_move_service.dart';
 import 'package:ambra/src/data/wallet_repository.dart';
 import 'package:ambra/src/data/placed_orders.dart';
 import 'package:ambra/src/data/secure_store.dart';
+import 'package:ambra/src/data/seqln_keys.dart' show ownNodeKeyForBtc;
 import 'package:ambra/src/data/trade_slots.dart';
 import 'package:ambra/src/rust/api.dart' as core;
 import 'package:ambra/src/rust/frb_generated.dart';
@@ -115,7 +116,7 @@ void main() {
     sim.enc['ambra.subswaps'] = sub;
     mirror.files['ambra.subswaps'] = sub;
     sim.enc[kChannelMovesKey] = jsonEncode([
-      {'id': 'move:theirs', 'chain': 'btc', 'ticker': 'BTC', 'amountAtoms': '5000', 'nodeKey': 'btc:x', 'startedMs': 1, 'wfp': other},
+      {'id': 'move:theirs', 'chain': 'btc', 'ticker': 'BTC', 'amountAtoms': '5000', 'nodeKey': ownNodeKeyForBtc(_removed), 'startedMs': 1, 'wfp': other},
     ]);
     await WalletRepository.instance.persistNewWallet(kTestPhrase);
     expect(sim.enc.containsKey('ambra.subswaps'), isFalse, reason: 'no longer shown as a trade in progress');
@@ -126,6 +127,39 @@ void main() {
     expect(found.every((f) => !f.owned && !f.ownerUnknown), isTrue, reason: 'listed as another wallet\'s');
     // Restoring that wallet makes them resumable again.
     expect((await FoundAgainStore.all(phrase: _removed)).every((f) => f.owned), isTrue);
+  });
+
+  test('a stamp and a key that disagree, or a proof that fails: Ambra cannot tell, and drives nothing', () async {
+    final mine = (await core.xchainSeqClaimPubkey(mnemonic: kTestPhrase)).toLowerCase();
+    final theirs = (await core.xchainSeqClaimPubkey(mnemonic: _removed)).toLowerCase();
+    final other = HiddenAssets.fingerprintOf(_removed);
+    sim.enc['ambra.mnemonic'] = kTestPhrase; // the open wallet's phrase, which the key proof reads
+    // Stamped as this wallet's, but its key is another wallet's: not driven.
+    final a = {'id': 'a', 'legRedeem': 'a914${theirs}87', 'wfp': kTestWalletFp};
+    // Stamped as another wallet's, but its key is this wallet's: not called another wallet's.
+    final b = {'id': 'b', 'legRedeem': 'a914${mine}87', 'wfp': other};
+    expect(await ownerOf('ambra.subswaps', a), Owner.unknown);
+    expect(await ownerOf('ambra.subswaps', b), Owner.unknown);
+    sim.enc['ambra.subswaps'] = jsonEncode([a, b]);
+    expect(await idsNotThisWallets('ambra.subswaps'), {'a', 'b'});
+    // A derivation that throws (a phrase the core cannot use) is "cannot tell", never another wallet's.
+    expect(await ownerOf('ambra.subswaps', {'id': 'c', 'legRedeem': 'a914${theirs}87'}, phrase: 'not a phrase'),
+        Owner.unknown);
+    // Where they agree, the stamp stands.
+    expect(await ownerOf('ambra.subswaps', {'id': 'd', 'legRedeem': 'a914${mine}87', 'wfp': kTestWalletFp}), Owner.mine);
+    expect(await ownerOf('ambra.subswaps', {'id': 'e', 'legRedeem': 'a914${theirs}87', 'wfp': other}), Owner.other);
+  }, skip: have ? false : 'needs the host cdylib at $_hostLib');
+
+  test('a live record the open wallet does not own is on the found-again list, and the person can remove it', () async {
+    // Nothing in it tells whose it is (no stamp, no key), and the start that sets such records aside
+    // did not run: no screen shows it as this wallet's, so the card lists it.
+    sim.enc['ambra.subasset.sells'] = jsonEncode([{'id': 'old', 'step': 'claiming', 'asset': 'ab' * 32}]);
+    final f = (await FoundAgainStore.all()).single;
+    expect(f.live, isTrue);
+    expect(f.owned, isFalse);
+    expect(f.ownerUnknown, isTrue);
+    await FoundAgainStore.dismiss(f);
+    expect(sim.enc.containsKey('ambra.subasset.sells'), isFalse);
   });
 
   test('every resume skips the records of another wallet', () {

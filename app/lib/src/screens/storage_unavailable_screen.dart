@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../data/secure_store.dart' show SecureSession, SecureState;
 import '../data/wallet_repository.dart';
 import '../theme/theme.dart';
 import '../widgets/widgets.dart';
@@ -129,9 +128,9 @@ class _StorageUnavailableScreenState extends State<StorageUnavailableScreen> {
                   onPressed: _setUpAgain,
                 ),
               ]),
-            // A restore can be written only where the store opened and refused the phrase itself; where
-            // it did not open, nothing can be written, so no button is offered that cannot work.
-            if (SecureSession.state == SecureState.refused)
+            // A restore can be written only where the store is proven open and refused the phrase itself;
+            // elsewhere nothing can be written, so no button is offered that cannot work.
+            if (phraseOnly)
               BottomActionBar(children: [
                 SecondaryButton(
                   key: const ValueKey('storageRestore'),

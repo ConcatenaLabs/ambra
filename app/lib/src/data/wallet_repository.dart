@@ -3,10 +3,11 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'prefs.dart';
 import 'hidden_assets.dart' show HiddenAssets;
 import 'secure_store.dart';
 import 'store_log.dart';
+import 'stored_registry.dart' show kSecureKeysBesidesPhrase;
 import 'trade_slots.dart' show setAsideAllCopies, stampOwners;
 
 /// A marker, outside the secure store, that this phone holds a wallet: written `true` when a wallet
@@ -65,7 +66,7 @@ class WalletRepository extends ChangeNotifier {
   /// first time it builds a wallet, before any network answer (every version from 0.7.9). A wallet
   /// removed after syncing leaves files in its scan store and no cache, so it does not count.
   static Future<bool> walletMayExist() async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     final marker = p.getBool(kWalletPresentKey);
     if (marker != null) return marker;
     if (p.containsKey(_kBalancesCache)) return true;
@@ -98,6 +99,17 @@ class WalletRepository extends ChangeNotifier {
         }
       }
     } catch (_) {}
+    return false;
+  }
+
+  /// Whether a value other than the phrase reads from the secure store: any key the registry names
+  /// ([kSecureKeysBesidesPhrase]), channel moves and the cross-chain swap among them.
+  Future<bool> _anotherValueReads() async {
+    for (final k in kSecureKeysBesidesPhrase) {
+      try {
+        if (await _storage.read(key: k) != null) return true;
+      } catch (_) {}
+    }
     return false;
   }
 
@@ -139,7 +151,7 @@ class WalletRepository extends ChangeNotifier {
       }
     }
     if (opened == null && !refused) {
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await Prefs.getInstance();
       if (prefs.getBool(kOneModeUpgradedKey) == true) {
         opened = false; // the check value was confirmed before and is not readable now
       } else {
@@ -168,15 +180,16 @@ class WalletRepository extends ChangeNotifier {
     SecureSession.walletFp = null;
     if (has) {
       try {
-        await (await SharedPreferences.getInstance()).setBool(kWalletPresentKey, true);
+        await (await Prefs.getInstance()).setBool(kWalletPresentKey, true);
         final phrase = await _storage.read(key: _kMnemonic);
         if (phrase != null) SecureSession.walletFp = HiddenAssets.fingerprintOf(phrase);
       } catch (_) {}
     }
-    // A refused read means the store opened: the plugin falls back, and its reads return nothing, only
-    // when the store does not open; a value it cannot decrypt throws. So with the phrase refused, only
-    // the phrase is lost to this session, a restore writes over it, and nothing kept is moved aside.
-    phraseUnreadable = refused && !has;
+    // A refused read leaves open whether the store opened: a store that did not open falls back to the
+    // plugin's plain mode, whose old values can throw too. It opened when another value reads back; only
+    // then is the phrase alone lost to this session, and only then can a restore be written.
+    phraseUnreadable = refused && !has && await _anotherValueReads();
+    SecureSession.openedProven = has || opened == true || phraseUnreadable;
     SecureSession.state = refused
         ? SecureState.refused
         : opened == false
@@ -215,7 +228,7 @@ class WalletRepository extends ChangeNotifier {
 
   Future<void> persistNewWallet(String mnemonic) async {
     await _storage.writePhrase(key: _kMnemonic, value: mnemonic.trim());
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await Prefs.getInstance();
     await prefs.setBool(kWalletPresentKey, true);
     SecureSession.walletFp = HiddenAssets.fingerprintOf(mnemonic);
     // Another wallet's trades left on this phone are listed as that wallet's, never as this one's.
@@ -254,7 +267,7 @@ class WalletRepository extends ChangeNotifier {
   Future<void> removeWallet() async {
     await _storage.delete(key: _kMnemonic);
     await _storage.delete(key: _kLockEnabled);
-    await (await SharedPreferences.getInstance()).setBool(kWalletPresentKey, false);
+    await (await Prefs.getInstance()).setBool(kWalletPresentKey, false);
     SecureSession.walletFp = null;
     storageUnavailable = false;
     hasWallet = false;

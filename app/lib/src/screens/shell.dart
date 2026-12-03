@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import '../data/prefs.dart';
 import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
@@ -117,7 +117,7 @@ class _ShellState extends State<Shell> {
   static const _kTab = 'ambra.shell.tab';
   Future<void> _loadTab() async {
     try {
-      final t = (await SharedPreferences.getInstance()).getInt(_kTab);
+      final t = (await Prefs.getInstance()).getInt(_kTab);
       if (t != null && t >= 0 && t <= 5 && mounted && _tab == 0) setState(() => _tab = t);
     } catch (_) {}
     _shown(_tab);
@@ -126,7 +126,7 @@ class _ShellState extends State<Shell> {
   void _setTab(int i) {
     setState(() => _tab = i);
     _shown(i);
-    unawaited(SharedPreferences.getInstance().then((p) => p.setInt(_kTab, i)).catchError((_) => false));
+    unawaited(Prefs.getInstance().then((p) => p.setInt(_kTab, i)).catchError((_) => false));
   }
 
   /// Tab [i] is in front of the person. The node row's notice that the update reset the node choice

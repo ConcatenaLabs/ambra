@@ -3,7 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
-import 'package:shared_preferences/shared_preferences.dart';
+import 'prefs.dart';
 
 import '../rust/api.dart' as core;
 import 'api_client.dart';
@@ -274,7 +274,7 @@ class LightningToArk extends ChangeNotifier {
 
   Future<void> _loadClosed() async {
     if (_closedLoaded) return;
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     try {
       final j = jsonDecode(p.getString(_kClosed) ?? '{}');
       if (j is Map) _closed = {for (final e in j.entries) if (e.value is Map) '${e.key}': Map<String, dynamic>.from(e.value as Map)};
@@ -287,7 +287,7 @@ class LightningToArk extends ChangeNotifier {
     // Records past the hold are no longer needed for the figure; a day of them keeps a channel
     // from being closed twice.
     _closed.removeWhere((_, v) => now - ((v['at'] as num?)?.toInt() ?? 0) > const Duration(days: 1).inMilliseconds);
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     await p.setString(_kClosed, jsonEncode(_closed));
   }
 
@@ -471,30 +471,30 @@ class LightningToArk extends ChangeNotifier {
   /// The ark invoices this wallet paid from its own channel: a move within the wallet, which
   /// History does not list as money received.
   Future<Set<String>> ownInvoices() async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     return (p.getStringList(_kOwnInvoices) ?? const []).toSet();
   }
 
   Future<void> _markOwnInvoice(String invoice) async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     final l = p.getStringList(_kOwnInvoices) ?? <String>[];
     await p.setStringList(_kOwnInvoices, [...l.length > 50 ? l.sublist(l.length - 50) : l, invoice]);
   }
 
   Future<Set<String>> _paid() async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     return (p.getStringList(_kPaid) ?? const []).toSet();
   }
 
   Future<void> _markPaid(String hash) async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     final l = p.getStringList(_kPaid) ?? <String>[];
     if (!l.contains(hash)) await p.setStringList(_kPaid, [...l.length > 50 ? l.sublist(l.length - 50) : l, hash]);
   }
 
   /// A receive whose payment was refused: neither moving nor under way.
   Future<void> _unmarkPaid(String hash) async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     await p.setStringList(_kPaid, [...(p.getStringList(_kPaid) ?? const <String>[]).where((h) => h != hash)]);
     final g = p.getStringList(_kGivenUp) ?? <String>[];
     await p.setStringList(_kGivenUp, [...g.length > 50 ? g.sublist(g.length - 50) : g, hash]);
@@ -503,7 +503,7 @@ class LightningToArk extends ChangeNotifier {
   static const _kGivenUp = 'ambra.lnToArk.givenUp';
 
   Future<Set<String>> _givenUp() async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     return (p.getStringList(_kGivenUp) ?? const []).toSet();
   }
 

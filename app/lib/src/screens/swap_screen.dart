@@ -4,7 +4,7 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import '../data/prefs.dart';
 
 import '../data/ark_btc_service.dart';
 import '../data/api_client.dart';
@@ -295,7 +295,7 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
 
   Future<void> _bootstrap() async {
     try {
-      final p = await SharedPreferences.getInstance();
+      final p = await Prefs.getInstance();
       final v = p.getString(_bookPrefKey);
       if (mounted) setState(() => _book = v == 'confidential' ? 'confidential' : 'public');
     } catch (_) {/* default to the transparent book */}
@@ -322,7 +322,7 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
       _actionError = null;
     });
     try {
-      (await SharedPreferences.getInstance()).setString(_bookPrefKey, next);
+      (await Prefs.getInstance()).setString(_bookPrefKey, next);
     } catch (_) {/* the toggle still works this session */}
     _fetchBook();
   }
@@ -590,7 +590,8 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
       // re-navigating the exact composer path. The cold-start SubswapService.resume() already fires those
       // actions; this surfaces EVERY non-terminal record (multi-record store) so the user is prompted.
       try {
-        final recs = await SubswapStore.loadAll();
+        // Only the open wallet's (ownerOf); any other is on the found-again list.
+        final recs = await onlyThisWallets('ambra.subswaps', await SubswapStore.loadAll(), (r) => r.id);
         _subInFlight = recs.where((r) => !r.terminal).toList();
         _subCorrupt = SubswapStore.corrupt;
       } catch (_) {
@@ -602,8 +603,16 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
       // In-flight sub-asset BUYs and SELLs (gap 12): previously these records were read only inside
       // their own screens, so a live buy/sell was INVISIBLE from the composer. One card per record;
       // tapping opens the record's screen with its existing resume/refund affordances.
-      try { _buyInFlight = await SubBuyStore.activeAll(); } catch (_) { _buyInFlight = const []; }
-      try { _sellInFlight = await SubSellStore.activeAll(); } catch (_) { _sellInFlight = const []; }
+      try {
+        _buyInFlight = await onlyThisWallets('ambra.subasset.buys', await SubBuyStore.activeAll(), (r) => r.id);
+      } catch (_) {
+        _buyInFlight = const [];
+      }
+      try {
+        _sellInFlight = await onlyThisWallets('ambra.subasset.sells', await SubSellStore.activeAll(), (r) => r.id);
+      } catch (_) {
+        _sellInFlight = const [];
+      }
       try {
         _legacyReverseOrphan = await SubswapStore.orphanedLegacyReverseDigest();
       } catch (_) {

@@ -6,7 +6,7 @@
 //   flutter build apk --debug -t integration_test/order_write_first_drive_test.dart \
 //     --dart-define=AMBRA_DRIVE_NODE=http://10.0.2.2:19500
 //
-// then install and open it; the result is in the log under "AF1C-DRIVE". The node named is only
+// then install and open it; the result is in the log under "[order drive]". The node named is only
 // watched: no request may reach it. Without AMBRA_DRIVE_NODE it does nothing.
 
 import 'dart:io';
@@ -52,11 +52,11 @@ void main() {
       refused = e;
     }
     File(copies.path).deleteSync();
-    debugPrint('AF1C-DRIVE refused=${refused != null} reason=$refused');
+    debugPrint('[order drive] refused=${refused != null} reason=$refused');
     expect(refused, isNotNull, reason: 'the post must stop before the funding');
     // What the secure copy kept is a record not yet funded: it clears itself.
     final kept = await PlacedOrders.list();
-    debugPrint('AF1C-DRIVE records=${kept.length} funded=${kept.where((o) => o.funded).length}');
+    debugPrint('[order drive] records=${kept.length} funded=${kept.where((o) => o.funded).length}');
     expect(kept.where((o) => o.funded), isEmpty);
   });
 }

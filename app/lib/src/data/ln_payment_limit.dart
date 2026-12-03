@@ -1,5 +1,5 @@
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'prefs.dart';
 
 import 'api_client.dart';
 import 'fee_asset_rule.dart' show feeRateFor;
@@ -34,7 +34,7 @@ class LnPaymentLimit extends ChangeNotifier {
   Future<void> load() async {
     _loaded = true;
     try {
-      final p = await SharedPreferences.getInstance();
+      final p = await Prefs.getInstance();
       _reference = p.getInt(_key) ?? defaultReference;
     } catch (_) {
       _reference = defaultReference;
@@ -48,7 +48,7 @@ class LnPaymentLimit extends ChangeNotifier {
     _reference = reference;
     _loaded = true;
     notifyListeners();
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     await p.setInt(_key, reference);
   }
 

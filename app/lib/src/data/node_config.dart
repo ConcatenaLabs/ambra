@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'prefs.dart';
 
 import '../rust/api.dart' as core;
 import 'config.dart';
@@ -38,7 +38,7 @@ class NodeConfig extends ChangeNotifier {
   /// The node row has shown the notice: it is not shown at the next start.
   Future<void> resetNoticeShown() async {
     try {
-      await (await SharedPreferences.getInstance()).remove(kNodeResetByUpdateKey);
+      await (await Prefs.getInstance()).remove(kNodeResetByUpdateKey);
     } catch (_) {}
   }
 
@@ -73,7 +73,7 @@ class NodeConfig extends ChangeNotifier {
   /// PriceService.load()).
   Future<void> load() async {
     try {
-      _resetByUpdate = (await SharedPreferences.getInstance()).getBool(kNodeResetByUpdateKey) ?? false;
+      _resetByUpdate = (await Prefs.getInstance()).getBool(kNodeResetByUpdateKey) ?? false;
     } catch (_) {}
     try {
       final saved = await _storage.read(key: _key);

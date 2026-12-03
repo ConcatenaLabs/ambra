@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../data/trade_slots.dart' show onlyThisWallets;
 import '../data/btc_state.dart';
 import '../data/config.dart';
 import '../data/format.dart';
@@ -79,9 +80,11 @@ class _SubassetBuyScreenState extends State<SubassetBuyScreen> {
       // asset (multi-record store: other assets' buys are their own cards, not this screen's).
       SubBuyRecord? rec;
       if (widget.recordId != null && widget.recordId!.isNotEmpty) {
-        rec = await SubBuyStore.load(id: widget.recordId);
+        // Shown as its own only when it is the open wallet's (ownerOf); any other is on the found-again list.
+        final one = await SubBuyStore.load(id: widget.recordId);
+        rec = (await onlyThisWallets('ambra.subasset.buys', [?one], (r) => r.id)).firstOrNull;
       } else {
-        final all = await SubBuyStore.activeAll();
+        final all = await onlyThisWallets('ambra.subasset.buys', await SubBuyStore.activeAll(), (r) => r.id);
         for (final r in all) {
           if (r.asset == widget.asset) {
             rec = r;

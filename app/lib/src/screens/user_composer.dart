@@ -24,7 +24,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
-import 'package:shared_preferences/shared_preferences.dart';
+import '../data/prefs.dart';
 
 import '../data/ark_btc_lightning.dart';
 import '../data/ark_btc_service.dart';
@@ -92,8 +92,8 @@ BtcLightning? appBtcLightning(String walletTag) {
     nodeKey: nodeKey,
     spendable: () async => (await btcLeg()).spendable,
     receivable: () async => (await btcLeg()).receivable,
-    read: () async => (await SharedPreferences.getInstance()).getString(key),
-    write: (v) async => (await SharedPreferences.getInstance()).setString(key, v),
+    read: () async => (await Prefs.getInstance()).getString(key),
+    write: (v) async => (await Prefs.getInstance()).setString(key, v),
     log: (m) => debugPrint(m),
   );
 }
@@ -212,10 +212,10 @@ UserTradeEngine _newTradeEngine(String walletTag) {
       // A pair with a supervised asset only as the operator serves it: the in-tree swap.
       return (pairs: servedPairs(pairsCache, LeafService.instance.supervisedAssets()), genesis: genesis);
     },
-    read: () async => (await SharedPreferences.getInstance()).getString(key),
+    read: () async => (await Prefs.getInstance()).getString(key),
     // A write the phone refuses throws, so the engine keeps fewer ended trades, or signs nothing.
     write: (v) async {
-      if (!await (await SharedPreferences.getInstance()).setString(key, v)) throw StateError('the trade records were not written');
+      if (!await (await Prefs.getInstance()).setString(key, v)) throw StateError('the trade records were not written');
     },
     btc: () => appBtcOn(appBtcRail(), walletTag),
     btcRail: appBtcRail,
@@ -398,7 +398,7 @@ class _UserComposerState extends State<UserComposer> {
     }
     Map? j;
     try {
-      final v = (await SharedPreferences.getInstance()).getString(k);
+      final v = (await Prefs.getInstance()).getString(k);
       if (v != null) j = jsonDecode(v) as Map;
     } catch (_) {}
     if (!mounted) return;
@@ -440,7 +440,7 @@ class _UserComposerState extends State<UserComposer> {
       'receive': _receive.text,
       'reviewing': _reviewing || _ticket != null,
     });
-    unawaited(SharedPreferences.getInstance().then((p) => p.setString(k, v)).catchError((_) => false));
+    unawaited(Prefs.getInstance().then((p) => p.setString(k, v)).catchError((_) => false));
   }
 
   /// Review was pressed and its price is being asked for now.

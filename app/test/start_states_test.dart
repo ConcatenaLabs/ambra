@@ -449,8 +449,7 @@ void main() {
       expect(await start(), Shows.a);
     });
 
-    test('every value refused: the store opened (a refused read is a value it cannot decrypt), so a '
-        'restore is the way out and Set up again is never offered', () async {
+    test('the store did not open and nothing in it reads: Set up again after a restart; nothing is written', () async {
       await setUpPhone(H.h3);
       SharedPreferences.setMockInitialValues(seed(H.h3));
       await start();
@@ -459,11 +458,12 @@ void main() {
       for (var n = 1; n <= 3; n++) {
         if (n == 3) boot = 'i1:b2';
         expect(await start(), Shows.sc, reason: 'start $n');
-        expect(WalletRepository.instance.phraseUnreadable, isTrue);
-        expect(WalletRepository.instance.canSetUpAgain, isFalse, reason: 'start $n');
+        expect(WalletRepository.instance.phraseUnreadable, isFalse);
+        expect(WalletRepository.instance.canSetUpAgain, n == 3, reason: 'start $n');
+        // A refused read without proof that the store opened may be the plugin's plain fallback.
+        expect(SecureSession.canWrite, isFalse, reason: 'start $n');
       }
-      await WalletRepository.instance.persistNewWallet(kTestPhrase);
-      expect(sim.enc['ambra.mnemonic'], kTestPhrase, reason: 'the restore writes over the phrase it could not read');
+      await expectLater(WalletRepository.instance.persistNewWallet(kTestPhrase), throwsA(isA<SecureStoreUnavailable>()));
     });
 
     // Only the phrase refused, and the only other value that reads is a channel move or the
@@ -487,36 +487,46 @@ void main() {
       });
     }
 
-    test('only the phrase refused, and the per-wallet site pairings read beside it: never Set up again', () async {
+    test('a store that fell back to plain mode, with an old plain value that cannot be read: restart, then '
+        'Set up again; no restore is offered or written', () async {
+      // The first start after the update, the keystore key gone: the encrypted store does not open, the
+      // plugin reads its plain mode, and a value the earlier version left there throws with the key.
       await setUpPhone(H.h0);
-      final sites = 'ambra.sites.$kTestWalletFp';
-      SharedPreferences.setMockInitialValues({kWalletPresentKey: true, 'ambra.secureHas.$sites': true});
+      SharedPreferences.setMockInitialValues({kWalletPresentKey: true});
       sim.enc['ambra.mnemonic'] = kTestPhrase;
-      sim.enc[sites] = '[{"pairing":1}]';
-      sim.refuse.add('ambra.mnemonic');
+      sim.enc['ambra.subasset.sells'] = jsonEncode([{'id': 'sale1', 'step': 'claiming', 'asset': 'aa', 'wfp': kTestWalletFp}]);
+      sim.plain['ambra.refccy'] = 'EUR';
+      sim.refuse.add('ambra.refccy');
       for (var n = 1; n <= 3; n++) {
-        if (n == 3) boot = 'i1:b2'; // the phone restarted
+        if (n == 3) boot = 'i1:b2';
+        sim.restartEngine(fail: true);
         expect(await start(), Shows.sc, reason: 'start $n');
-        expect(WalletRepository.instance.phraseUnreadable, isTrue, reason: 'start $n');
-        expect(WalletRepository.instance.canSetUpAgain, isFalse, reason: 'start $n');
+        expect(SecureSession.state, SecureState.refused, reason: 'start $n');
+        expect(WalletRepository.instance.phraseUnreadable, isFalse, reason: 'start $n: no proof the store opened');
+        expect(SecureSession.canWrite, isFalse, reason: 'start $n');
+        expect(WalletRepository.instance.canSetUpAgain, n == 3, reason: 'start $n');
       }
-      expect(sim.enc[sites], isNotNull);
+      await expectLater(WalletRepository.instance.persistNewWallet(kTestPhrase), throwsA(isA<SecureStoreUnavailable>()));
+      expect(sim.plain.containsKey('ambra.mnemonic'), isFalse, reason: 'no phrase written into the plain store');
+      expect(sim.enc['ambra.subasset.sells'], contains('sale1'), reason: 'the sale is still where the store keeps it');
     });
 
-    test('the site pairings of an earlier version, with no marker: never Set up again when a preference names the wallet', () async {
+    test('a limit: only the phrase refused and only the per-wallet site pairings read: Set up again after a boot', () async {
+      // The pairings' key is named by the wallet's fingerprint, which only the phrase gives: the check
+      // cannot name it, so this phone is treated as one whose store did not open. It costs the pairings.
       await setUpPhone(H.h0);
       final sites = 'ambra.sites.$kTestWalletFp';
-      // The earlier version wrote no marker; a per-wallet preference ends with the wallet's fingerprint.
-      SharedPreferences.setMockInitialValues({kWalletPresentKey: true, 'ambra.lnaddr.name.$kTestWalletFp': 'saba'});
+      SharedPreferences.setMockInitialValues({kWalletPresentKey: true});
       sim.enc['ambra.mnemonic'] = kTestPhrase;
       sim.enc[sites] = '[{"pairing":1}]';
       sim.refuse.add('ambra.mnemonic');
       for (var n = 1; n <= 3; n++) {
         if (n == 3) boot = 'i1:b2';
         expect(await start(), Shows.sc, reason: 'start $n');
-        expect(WalletRepository.instance.canSetUpAgain, isFalse, reason: 'start $n');
+        expect(WalletRepository.instance.canSetUpAgain, n == 3, reason: 'start $n');
       }
     });
+
 
     test('with no wallet open, no store writes a record', () async {
       await setUpPhone(H.h0);

@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:shared_preferences/shared_preferences.dart';
+import 'prefs.dart';
 
 import '../rust/api.dart' as core;
 
@@ -17,22 +17,22 @@ class WalletCache {
   /// testnet4-scan failure shows the last value (marked offline) instead of
   /// silently hiding the BTC row.
   static Future<void> saveBtc(String sats) async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     await p.setString(_kBtc, sats);
   }
 
   static Future<String?> loadBtc() async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     return p.getString(_kBtc);
   }
 
   static Future<void> saveBalances(List<core.AssetBalance> b) async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     await p.setString(_kBalances, jsonEncode(b.map((e) => {'a': e.assetId, 'v': e.atoms}).toList()));
   }
 
   static Future<List<core.AssetBalance>?> loadBalances() async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     final s = p.getString(_kBalances);
     if (s == null) return null;
     try {
@@ -45,7 +45,7 @@ class WalletCache {
   }
 
   static Future<void> saveTxs(List<core.TxRow> txs) async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     await p.setString(
       _kTxs,
       jsonEncode(txs.map((t) => {
@@ -61,7 +61,7 @@ class WalletCache {
   }
 
   static Future<List<core.TxRow>?> loadTxs() async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     final s = p.getString(_kTxs);
     if (s == null) return null;
     try {
@@ -91,7 +91,7 @@ class WalletCache {
   static const _kOampXfers = 'ambra.oamp.transfers';
 
   static Future<List<OampTransfer>> loadOampTransfers() async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     final s = p.getString(_kOampXfers);
     if (s == null) return const [];
     try {
@@ -102,7 +102,7 @@ class WalletCache {
   }
 
   static Future<void> saveOampTransfers(List<OampTransfer> xfers) async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     await p.setString(_kOampXfers, jsonEncode(xfers.map((x) => x.toJson()).toList()));
   }
 
@@ -118,7 +118,7 @@ class WalletCache {
   static const _kLnHistory = 'ambra.ln.history';
 
   static Future<List<Map<String, dynamic>>> loadLnHistory() async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     final s = p.getString(_kLnHistory);
     if (s == null) return const [];
     try {
@@ -131,7 +131,7 @@ class WalletCache {
   }
 
   static Future<void> saveLnHistory(List<Map<String, dynamic>> entries) async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     await p.setString(_kLnHistory, jsonEncode(entries));
   }
 
@@ -247,7 +247,7 @@ class WalletCache {
   }
 
   static Future<void> clear() async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     await p.remove(_kBalances);
     await p.remove(_kTxs);
     await p.remove(_kBtc);
@@ -262,12 +262,12 @@ class WalletCache {
   /// the request's lapse), so Receive shows it at once on the next open, syncing or not,
   /// until it is paid or lapses.
   static Future<void> saveReceiveCode(Map<String, Object?> parts) async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     await p.setString(_kReceiveCode, jsonEncode(parts));
   }
 
   static Future<Map<String, dynamic>?> loadReceiveCode() async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     final s = p.getString(_kReceiveCode);
     if (s == null) return null;
     try {

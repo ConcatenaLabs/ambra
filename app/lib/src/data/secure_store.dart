@@ -25,11 +25,13 @@
 
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show kReleaseMode, visibleForTesting;
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'prefs.dart';
+import 'store_log.dart';
+import 'stored_registry.dart' show StoredIn, storedNames;
 
 /// The plugin, in its one mode: Android encrypted preferences (Keystore-backed), the iOS Keychain
 /// readable after the first unlock (so a background task can read it), this device only.
@@ -66,20 +68,34 @@ class SecureStore {
 
   Future<void> write({required String key, required String? value}) async {
     _refuse(key);
+    if (!_named(key)) return;
     await _plugin.write(key: key, value: value);
   }
 
   Future<void> delete({required String key}) async {
     _refuse(key);
+    if (!_named(key)) return;
     await _plugin.delete(key: key);
   }
 
   /// A recovery phrase the person set (restored or created): it is not computed from any read, so it
   /// may be written over a phrase that could not be read. Nothing is written where the store did not open.
   Future<void> writePhrase({required String key, required String value}) async {
+    if (!_named(key)) return;
     if (!SecureSession.canWrite) throw SecureStoreUnavailable(key);
     await _plugin.write(key: key, value: value);
     SecureSession.unreadable.remove(key);
+  }
+
+  /// Whether the registry (`stored_registry.dart`) names [key] as kept in the secure store; refuses it
+  /// otherwise: a thrown error in tests and debug builds; in a release build it is logged and nothing is
+  /// written. This file is the only one that touches the plugin (`stored_registry_guard_test.dart`).
+  static bool _named(String key) {
+    if (storedNames(key, StoredIn.secure)) return true;
+    final why = 'the secure store keeps nothing under "$key": the registry does not name it';
+    if (!kReleaseMode) throw StateError(why);
+    storeLog('$why - not written');
+    return false;
   }
 
   /// Nothing is written where the store did not open, nor from the background job; and a value that
@@ -237,7 +253,7 @@ const kSecureLayerPrefixes = ['ambra.storage.', 'ambra.secureHas.'];
 /// Clears everything the secure layer keeps outside the store: the wallet marker, the upgrade's
 /// flags, the failure ledger, the presence markers.
 Future<void> clearSecureLayerPrefs() async {
-  final prefs = await SharedPreferences.getInstance();
+  final prefs = await Prefs.getInstance();
   for (final k in prefs.getKeys().toList()) {
     if (kSecureLayerPrefixes.any(k.startsWith)) await prefs.remove(k);
   }
@@ -277,7 +293,7 @@ class FailureLedger {
 
   /// Notes a failure of [name] at this start; returns whether the way out is now earned.
   static Future<bool> failed(String name) async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await Prefs.getInstance();
     final marks = prefs.getStringList(_key(name)) ?? const <String>[];
     final now = await bootMarker();
     final next = [...marks, ?now];
@@ -286,7 +302,7 @@ class FailureLedger {
   }
 
   static Future<bool> earned(String name) async =>
-      _earned((await SharedPreferences.getInstance()).getStringList(_key(name)) ?? const [], await bootMarker());
+      _earned((await Prefs.getInstance()).getStringList(_key(name)) ?? const [], await bootMarker());
 
   /// Failures in at least two different boots of this install, none later than this boot.
   static bool _earned(List<String> marks, String? now) {
@@ -299,7 +315,7 @@ class FailureLedger {
     return boots.length >= 2;
   }
 
-  static Future<void> cleared(String name) async => (await SharedPreferences.getInstance()).remove(_key(name));
+  static Future<void> cleared(String name) async => (await Prefs.getInstance()).remove(_key(name));
 }
 
 /// Set (in SharedPreferences) at a first start of this app on a phone where nothing was kept before:
@@ -348,9 +364,16 @@ class SecureSession {
   /// upgrade failed), the person's own Resume, claim and refund still run, and write.
   static bool get degraded => state != SecureState.healthy || upgradeFailed;
 
-  /// Whether anything may be written to the secure store this session: not where it did not open, and
-  /// not from the background job.
-  static bool get canWrite => state != SecureState.unavailable && !backgroundReadOnly;
+  /// Whether anything may be written to the secure store this session: not where it did not open, not
+  /// where a read was refused without proof that it opened ([openedProven]), and not from the
+  /// background job.
+  static bool get canWrite =>
+      state != SecureState.unavailable && (state != SecureState.refused || openedProven) && !backgroundReadOnly;
+
+  /// Whether this session has positive evidence that the encrypted store opened: the phrase, the
+  /// upgrade's check value, or another value read back ([WalletRepository.load]). A refused session
+  /// without it may be the plugin's plain fallback, so nothing is written there.
+  static bool openedProven = true;
 
   /// Whether a resume may run: the person's own ([byPerson]) wherever the store can be written; an
   /// automatic one only in a session that is not degraded.
@@ -366,6 +389,7 @@ class SecureSession {
   /// before every test.
   static void reset() {
     state = SecureState.healthy;
+    openedProven = true;
     upgradeFailed = false;
     backgroundReadOnly = false;
     unreadable.clear();
@@ -404,14 +428,14 @@ class SecureMarkers {
 
   static Future<bool> says(String key) async {
     try {
-      return (await SharedPreferences.getInstance()).getBool(_name(key)) ?? false;
+      return (await Prefs.getInstance()).getBool(_name(key)) ?? false;
     } catch (_) {
       return false;
     }
   }
 
   static Future<void> set(String key, bool present) async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     if (present) {
       await p.setBool(_name(key), true);
     } else {

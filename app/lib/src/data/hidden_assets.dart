@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'prefs.dart';
 
 import 'swap_route.dart' show kBtcSentinel;
 
@@ -40,7 +40,7 @@ class HiddenAssets extends ChangeNotifier {
   Future<void> loadFor(String mnemonic) async {
     final fp = fingerprintOf(mnemonic);
     if (fp == _fp) return;
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     Set<String> s;
     try {
       final raw = p.getString(_prefix + fp);
@@ -69,7 +69,7 @@ class HiddenAssets extends ChangeNotifier {
     final changed = on ? _set.add(hex) : _set.remove(hex);
     if (!changed) return;
     try {
-      final p = await SharedPreferences.getInstance();
+      final p = await Prefs.getInstance();
       await p.setString(_prefix + fp, jsonEncode(_set.toList()));
     } catch (_) {/* best-effort persistence; the in-memory set still applies */}
     notifyListeners();

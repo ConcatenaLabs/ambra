@@ -8,6 +8,7 @@ import 'dart:io';
 import 'package:ambra/src/data/channel_move_service.dart';
 import 'package:ambra/src/data/hidden_assets.dart';
 import 'package:ambra/src/data/secure_store.dart';
+import 'package:ambra/src/data/seqln_keys.dart' show ownNodeKeyForBtc;
 import 'package:ambra/src/data/subswap_service.dart';
 import 'package:ambra/src/data/trade_slots.dart';
 import 'package:ambra/src/data/wallet_repository.dart';
@@ -130,7 +131,7 @@ void main() {
 
   test('channel moves an earlier version kept are set aside, and the cold-start drive reads none', () async {
     sim.enc[kChannelMovesKey] = jsonEncode([
-      {'id': 'move:n1', 'chain': 'btc', 'ticker': 'BTC', 'amountAtoms': '1000', 'nodeKey': 'n1', 'startedMs': 1, 'wfp': HiddenAssets.fingerprintOf(kTestPhrase)},
+      {'id': 'move:n1', 'chain': 'btc', 'ticker': 'BTC', 'amountAtoms': '1000', 'nodeKey': ownNodeKeyForBtc(kTestPhrase), 'startedMs': 1, 'wfp': HiddenAssets.fingerprintOf(kTestPhrase)},
     ]);
     await start();
     expect(sim.enc.containsKey(kChannelMovesKey), isFalse);

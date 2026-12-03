@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'prefs.dart';
 
 import '../rust/api.dart' as core;
 import 'api_client.dart';
@@ -37,7 +37,7 @@ class SpeedUpService {
   bool _running = false;
 
   Future<void> load() async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     try {
       children = Map<String, String>.from(jsonDecode(p.getString(_kChildren) ?? '{}') as Map);
     } catch (_) {
@@ -70,7 +70,7 @@ class SpeedUpService {
       final m = await WalletRepository.instance.readMnemonic();
       if (m == null) return;
       await load();
-      final p = await SharedPreferences.getInstance();
+      final p = await Prefs.getInstance();
       Map<String, dynamic> book;
       try {
         book = Map<String, dynamic>.from(jsonDecode(p.getString(_kBook) ?? '{}') as Map);

@@ -69,12 +69,19 @@ void main() {
     await t.pumpWidget(const MaterialApp(home: StorageUnavailableScreen()));
     await t.pumpAndSettle();
     expect(find.text('Restore from recovery phrase'), findsNothing);
-    // The store opened and refused the phrase itself: a restore can be written, after the warning.
+    // A read was refused with no proof that the store opened (it may be the plugin's plain fallback):
+    // nothing can be written, so no restore is offered; the way out is to restart, then set up again.
     SecureSession.state = SecureState.refused;
-    await t.pumpWidget(const MaterialApp(home: StorageUnavailableScreen(key: ValueKey('again'))));
+    WalletRepository.instance.phraseUnreadable = false;
+    await t.pumpWidget(const MaterialApp(home: StorageUnavailableScreen(key: ValueKey('refused'))));
     await t.pumpAndSettle();
     expect(find.text(StorageUnavailableScreen.title), findsOneWidget);
     expect(find.textContaining('Close Ambra and open it again'), findsOneWidget);
+    expect(find.text('Restore from recovery phrase'), findsNothing);
+    // The store is proven open and only the phrase is refused: a restore can be written, after the warning.
+    WalletRepository.instance.phraseUnreadable = true;
+    await t.pumpWidget(const MaterialApp(home: StorageUnavailableScreen(key: ValueKey('again'))));
+    await t.pumpAndSettle();
     expect(find.text('Try again'), findsNothing, reason: 'it cannot work in this session');
     expect(find.textContaining('Create'), findsNothing);
     expect(find.textContaining('new wallet'), findsNothing);
@@ -82,6 +89,7 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text(StorageUnavailableScreen.restoreBody), findsOneWidget);
     expect(StorageUnavailableScreen.restoreBody, contains('replaces the wallet on this phone'));
+    WalletRepository.instance.phraseUnreadable = false;
     SecureSession.reset();
   });
 

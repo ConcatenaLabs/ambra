@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'prefs.dart';
 
 import 'api_client.dart';
 import 'config.dart';
@@ -25,7 +25,7 @@ class RegistryService extends ChangeNotifier {
 
   Future<void> _applyCached() async {
     try {
-      final p = await SharedPreferences.getInstance();
+      final p = await Prefs.getInstance();
       final s = p.getString(_kCache);
       if (s == null) return;
       final j = jsonDecode(s) as Map<String, dynamic>;
@@ -47,7 +47,7 @@ class RegistryService extends ChangeNotifier {
       if (m.isEmpty) return;
       SeqAssets.mergeRegistry(m);
       notifyListeners();
-      final p = await SharedPreferences.getInstance();
+      final p = await Prefs.getInstance();
       final enc = <String, dynamic>{};
       m.forEach((id, l) => enc[id] = {'t': l.ticker, 'p': l.precision, 'n': l.subtitle});
       await p.setString(_kCache, jsonEncode(enc));
