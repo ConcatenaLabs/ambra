@@ -102,17 +102,6 @@ class WalletRepository extends ChangeNotifier {
     return false;
   }
 
-  /// Whether a value other than the phrase reads from the secure store: any key the registry names
-  /// ([kSecureKeysBesidesPhrase]), channel moves and the cross-chain swap among them.
-  Future<bool> _anotherValueReads() async {
-    for (final k in kSecureKeysBesidesPhrase) {
-      try {
-        if (await _storage.read(key: k) != null) return true;
-      } catch (_) {}
-    }
-    return false;
-  }
-
   /// Decides this session's secure store ([SecureSession.state]) and whether a wallet is here, before
   /// any write of the session. Never throws. The store opened this session when, in this order:
   /// 1. the phrase reads back; or the upgrade's check value reads back (only the encrypted store holds
@@ -143,9 +132,19 @@ class WalletRepository extends ChangeNotifier {
     }
     bool? opened = has ? true : null;
     var fileOnly = false;
+    // Proof that the ENCRYPTED store opened this session: the upgrade's check value, which only it holds,
+    // reads back, or the plugin's file shows the encrypted entries were returned ([StoreFile]). A value
+    // that merely reads proves nothing: a store that did not open falls back to the plugin's plain mode,
+    // whose stale values can read with their own key.
+    var encryptedOpened = false;
+    if (refused || has) {
+      try {
+        encryptedOpened = await _storage.read(key: kOneModeCheckKey) == kOneModeCheckValue;
+      } catch (_) {}
+    }
     if (opened == null && !refused) {
       try {
-        if (await _storage.read(key: kOneModeCheckKey) == kOneModeCheckValue) opened = true;
+        if (await _storage.read(key: kOneModeCheckKey) == kOneModeCheckValue) opened = encryptedOpened = true;
       } catch (_) {
         refused = true;
       }
@@ -169,7 +168,7 @@ class WalletRepository extends ChangeNotifier {
               // plugin's own move: such a start does not count toward the way out.
               fileOnly = !await walletMayExist();
             case StoreFileVerdict.opened:
-              opened = true;
+              opened = encryptedOpened = true;
             case StoreFileVerdict.unknown:
               opened = await walletMayExist() ? false : null;
           }
@@ -186,10 +185,10 @@ class WalletRepository extends ChangeNotifier {
       } catch (_) {}
     }
     // A refused read leaves open whether the store opened: a store that did not open falls back to the
-    // plugin's plain mode, whose old values can throw too. It opened when another value reads back; only
-    // then is the phrase alone lost to this session, and only then can a restore be written.
-    phraseUnreadable = refused && !has && await _anotherValueReads();
-    SecureSession.openedProven = has || opened == true || phraseUnreadable;
+    // plugin's plain mode, whose old values can throw, or read. Only proof from the encrypted store itself
+    // shows the phrase alone is lost to this session, and only then can a restore be written.
+    phraseUnreadable = refused && !has && encryptedOpened;
+    SecureSession.openedProven = encryptedOpened;
     SecureSession.state = refused
         ? SecureState.refused
         : opened == false

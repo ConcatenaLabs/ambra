@@ -7,10 +7,11 @@ import 'recover_screen.dart';
 
 /// Shown instead of the welcome screen when this phone holds a wallet (its marker says so) but the
 /// secure store cannot read the phrase in this session (the plugin's fallback lasts the engine's life,
-/// so only closing the app helps). Where a read was refused, it offers a restore that warns it replaces
-/// the wallet; where the store opened and only the phrase cannot be read, that restore is the way out,
-/// and Set up again is never offered. Never a way to create one: a wallet created now would replace
-/// the one this phone holds at its next healthy start.
+/// so only closing the app helps). Only where the encrypted store is proven open (its check value reads
+/// back) and the phrase alone cannot be read does it offer a restore, which warns it replaces the
+/// wallet, and then Set up again is never offered. A refused read without that proof offers no restore:
+/// the way out is closing the app, then Set up again. Never a way to create one: a wallet created now
+/// would replace the one this phone holds at its next healthy start.
 class StorageUnavailableScreen extends StatefulWidget {
   const StorageUnavailableScreen({super.key});
 

@@ -161,9 +161,24 @@ void main() {
     final shell = File('lib/src/screens/shell.dart').readAsStringSync();
     expect(move, contains(".where((r) => sameNodeKey(r, own, prefix: chain == 'btc' ? 'btc:' : 'seq:\$asset:') == true)"));
     expect(move, isNot(contains('recorded.contains(')));
-    expect(shell, contains(".where((r) => sameNodeKey(r.nodeKey, nodeKey, prefix: leg.chain == 'btc' ? 'btc:' : 'seq:\${leg.asset}:') == true)"));
+    expect(shell, contains('final prior = await ChannelMoveService.recordedFor(nodeKey, chain: leg.chain, asset: leg.asset);'));
     expect(shell, contains('id: prior?.id ?? ChannelMoveService.idFor(nodeKey),'));
-    expect(shell, isNot(contains('r.id == ChannelMoveService.idFor(nodeKey)')));
+  });
+
+  test('the move form finds the move recorded for a node in any spelling, by its key or by its id', () async {
+    // One the comparison reads (another case, the prefix), and one it cannot (a spelling that is not a
+    // key): the second is found by its id, which is made of the very string the LSP gave.
+    final readable = 'BTC:${bare.toUpperCase()}';
+    await ChannelMoveStore.put(ChannelMove.fromJson({...move(readable, wfp: kTestWalletFp), 'id': ChannelMoveService.idFor(readable)}));
+    expect((await ChannelMoveService.recordedFor(own, chain: 'btc'))?.nodeKey, readable);
+    final unreadable = 'btc-node/$bare';
+    await ChannelMoveStore.remove(ChannelMoveService.idFor(readable), reason: 'test');
+    await ChannelMoveStore.put(
+        ChannelMove.fromJson({...move(unreadable, wfp: kTestWalletFp), 'id': ChannelMoveService.idFor(unreadable)}));
+    expect(sameNodeKey(unreadable, own, prefix: 'btc:'), isNull);
+    expect((await ChannelMoveService.recordedFor(unreadable, chain: 'btc'))?.id, ChannelMoveService.idFor(unreadable));
+    expect(await ChannelMoveService.recordedFor(ownNodeKeyForBtc('legal winner thank year wave sausage worth useful legal winner thank yellow'), chain: 'btc'),
+        isNull, reason: 'another node is not this one');
   });
 
   test('the resumes hand the LSP the stored key as it is', () {

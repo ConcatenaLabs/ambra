@@ -364,8 +364,9 @@ class SecureSession {
   static bool get canWrite =>
       state != SecureState.unavailable && (state != SecureState.refused || openedProven) && !backgroundReadOnly;
 
-  /// Whether this session has positive evidence that the encrypted store opened: the phrase, the
-  /// upgrade's check value, or another value read back ([WalletRepository.load]). A refused session
+  /// Whether this session has positive evidence from the encrypted store itself that it opened: the
+  /// upgrade's check value, which only it holds, read back, or the plugin's file shows its entries were
+  /// returned ([WalletRepository.load]). A value that reads is no such evidence. A refused session
   /// without it may be the plugin's plain fallback, so nothing is written there.
   static bool openedProven = true;
 

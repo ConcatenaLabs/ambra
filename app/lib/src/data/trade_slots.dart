@@ -396,9 +396,9 @@ class TradeListStore {
         final id = '${json['id'] ?? ''}';
         if (id.isEmpty) throw ArgumentError('trade record has no id');
         // Where nothing may be written, that is what is said; and every record has an owner from the
-        // moment it is written: with no wallet open, none is written.
+        // moment it is written: with no wallet open, none is written, stamped or not.
         SecureSession.requireWritable(listKey);
-        if (json['wfp'] == null && SecureSession.walletFp == null) throw StateError(kNoWalletOpen);
+        if (SecureSession.walletFp == null) throw StateError(kNoWalletOpen);
         final arr = await _readArrOrEmpty();
         final i = arr.indexWhere((e) => e is Map && '${e['id'] ?? ''}' == id);
         // A stored record is changed only by the wallet it belongs to.

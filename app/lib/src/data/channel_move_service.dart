@@ -219,8 +219,8 @@ class ChannelMoveStore {
   /// Add or replace a record by its id (newest first). A stored move is replaced only by the wallet it
   /// belongs to; [sorting] is the owner stamping's own write ([stampOwners]).
   static Future<void> put(ChannelMove rec, {bool sorting = false}) async {
-    // Whose move it is, from the moment it is saved; with no wallet open, none is saved.
-    if (rec.wfp == null && SecureSession.walletFp == null) throw StateError(kNoWalletOpen);
+    // Whose move it is, from the moment it is saved; with no wallet open, none is saved, stamped or not.
+    if (SecureSession.walletFp == null) throw StateError(kNoWalletOpen);
     if (rec.wfp == null) rec = ChannelMove.fromJson({...rec.toJson(), 'wfp': SecureSession.walletFp});
     final items = await list();
     if (!sorting) await _refuseOther(items, rec.id);
@@ -267,6 +267,15 @@ class ChannelMoveService {
 
   /// The id for a move on [nodeKey]: one in flight per hosted node.
   static String idFor(String nodeKey) => 'move:$nodeKey';
+
+  /// The move already recorded for the node [nodeKey] names: found by the key ([sameNodeKey]), or by
+  /// its id, which is made of the key; so one record per node, whichever spelling it was recorded under.
+  static Future<ChannelMove?> recordedFor(String nodeKey, {required String chain, String? asset}) async =>
+      (await ChannelMoveStore.list())
+          .where((r) =>
+              sameNodeKey(r.nodeKey, nodeKey, prefix: chain == 'btc' ? 'btc:' : 'seq:$asset:') == true ||
+              r.id == idFor(nodeKey))
+          .firstOrNull;
 
   /// Attaches this device to one of its hosted nodes, and whether Lightning is deployed for this build
   /// (tests: a fake node).

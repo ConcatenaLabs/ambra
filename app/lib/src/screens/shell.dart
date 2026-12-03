@@ -71,7 +71,6 @@ import 'sites_screen.dart';
 import 'stake_screen.dart';
 import 'swap_screen.dart';
 import '../data/stored_registry.dart';
-import '../data/trade_slots.dart' show sameNodeKey;
 
 
 /// How often Balance, while in front, reads the chain again: about one block of the network.
@@ -1750,11 +1749,8 @@ class _MoveSheetState extends State<_MoveSheet> {
       final addr = await LspClient.channelDeposit(chain: leg.chain, asset: leg.asset, node: nodeKey);
       // Write first, then move coins: the move is recorded, and read back, before its deposit is sent,
       // so the channel it is owed can never be forgotten. A deposit that is never sent clears the record.
-      // The move already recorded for this node, found by the key it names ([sameNodeKey]): one record
-      // per node, whichever spelling it was recorded under.
-      final prior = (await ChannelMoveStore.list())
-          .where((r) => sameNodeKey(r.nodeKey, nodeKey, prefix: leg.chain == 'btc' ? 'btc:' : 'seq:${leg.asset}:') == true)
-          .firstOrNull;
+      // The move already recorded for this node, put back if the deposit is not built.
+      final prior = await ChannelMoveService.recordedFor(nodeKey, chain: leg.chain, asset: leg.asset);
       final rec = ChannelMove(
         id: prior?.id ?? ChannelMoveService.idFor(nodeKey),
         chain: leg.chain,

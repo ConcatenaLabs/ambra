@@ -107,6 +107,18 @@ void main() {
     await check('ambra.ln.takes', {'state': 'failed'}, (r) => LnTakeService.dismiss(LnTakeRecord.fromJson(r)));
   });
 
+  test('with no wallet open, neither writer saves a record, even one already stamped', () async {
+    SecureSession.walletFp = null;
+    final stamped = {'id': 'pre', 'wfp': HiddenAssets.fingerprintOf('legal winner thank year wave sausage worth useful legal winner thank yellow')};
+    await expectLater(TradeListStore(listKey: kSubswapsKey, legacyKey: kSubswapOldKey).upsert(stamped),
+        throwsA(predicate((e) => e is StateError && e.message == kNoWalletOpen)));
+    await expectLater(
+        ChannelMoveStore.put(ChannelMove.fromJson({...stamped, 'chain': 'btc', 'nodeKey': 'btc:x', 'startedMs': 1})),
+        throwsA(predicate((e) => e is StateError && e.message == kNoWalletOpen)));
+    expect(sim.enc.containsKey(kSubswapsKey.name), isFalse);
+    expect(sim.enc.containsKey(kChannelMovesKey.name), isFalse);
+  });
+
   test('a record whose wallet cannot be told is refused with the words that say so, never "another wallet"', () async {
     // No owner field, and no key of its kind: Ambra cannot tell whose it is.
     sim.enc['ambra.subasset.sells'] = jsonEncode([{'id': 'old', 'step': 'claiming', 'asset': 'ab' * 32}]);

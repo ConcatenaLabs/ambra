@@ -47,9 +47,11 @@ decides once, at start and before any write, whether the store opened (`WalletRe
 
 In a session where it did not open, nothing at all is written to the secure store, no resume runs,
 and the app shows "Ambra can't open its secure storage" and asks to close Ambra and open it again;
-it never offers to create a wallet. A refused read alone does not show that the store opened: a store
-that did not open falls back to the plugin's plain mode, whose old values can also fail to read. Where
-the store opened (another value in it still reads) and only the phrase cannot be read, the screen says
+it never offers to create a wallet. A refused read alone does not show that the store opened, and nor
+does a value that reads: a store that did not open falls back to the plugin's plain mode, whose old
+values can fail to read or read with their own key. Only the encrypted store itself proves it opened:
+the upgrade's check value, which only it holds, reads back, or the plugin's file shows its encrypted
+entries were returned. Where it opened and only the phrase cannot be read, the screen says
 that and offers a restore from the recovery phrase, warning that it replaces the wallet on this phone:
 the phrase the person enters is written over the one that could not be read, and every trade record
 stays where it is. Without that proof nothing is written, and the screen leads, as for a store that
@@ -61,9 +63,9 @@ again. The storage screen first asks the person to restart the phone; once the s
 in two different boots of this install (by Android's boot count, which closing the app cannot raise; a
 failure history restored from another install never counts, and a phone that gives no boot count is
 never offered it), and nothing in the store reads, it offers "Set up again from your recovery phrase".
-One limit: the site pairings are kept under a key named by the wallet's fingerprint, which only the
-phrase gives, so a phone whose only readable value is its site pairings is offered "Set up again", and
-the pairings are set aside with the store. That costs the pairings, never coins.
+One limit: a phone whose encrypted store never wrote its check value (the upgrade did not finish) has
+no proof that the store opened, so where its phrase cannot be read it is offered "Set up again", as a
+store that did not open is, and its records are set aside with the store, never deleted.
 That sets aside every trade record's file
 copy, moves the plugin's file aside (renamed, not deleted), clears everything the secure layer keeps
 outside the store, and closes the app. The next start finds a new, empty store, as on a fresh phone,

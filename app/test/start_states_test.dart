@@ -468,24 +468,30 @@ void main() {
     });
 
     // Only the phrase refused, and the only other value that reads is a channel move or the
-    // cross-chain swap: no check value, no app lock, no list with a file copy. The store opened.
+    // cross-chain swap. A value that reads proves nothing (a store that did not open falls back to
+    // plain values that can read); only the check value, which only the encrypted store holds, does.
     for (final only in [kChannelMovesKey, kCrossChainKey]) {
-      test('only the phrase refused, and $only reads beside it: never Set up again, across a boot', () async {
-        await setUpPhone(H.h0);
-        SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true});
-        sim.enc['ambra.mnemonic'] = kTestPhrase;
-        sim.enc[only.name] = only == kChannelMovesKey
-            ? jsonEncode([{'id': 'move:x', 'chain': 'btc', 'ticker': 'BTC', 'amountAtoms': '1', 'nodeKey': 'btc:x', 'startedMs': 1}])
-            : jsonEncode({'step': 'btcLocked', 'hashHex': 'aa' * 32, 'btcRefundPub': '02aa'});
-        sim.refuse.add('ambra.mnemonic');
-        for (var n = 1; n <= 3; n++) {
-          if (n == 3) boot = 'i1:b2'; // the phone restarted
-          expect(await start(), Shows.sc, reason: 'start $n');
-          expect(WalletRepository.instance.phraseUnreadable, isTrue, reason: 'start $n');
-          expect(WalletRepository.instance.canSetUpAgain, isFalse, reason: 'start $n');
-        }
-        expect(sim.enc[only.name], isNotNull, reason: 'still there, still readable');
-      });
+      for (final check in [false, true]) {
+        test('only the phrase refused, and $only reads beside it ${check ? 'with' : 'without'} the check value: '
+            '${check ? 'Restore, never Set up again' : 'no Restore; Set up again after a restart'}', () async {
+          await setUpPhone(H.h0);
+          SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true});
+          sim.enc['ambra.mnemonic'] = kTestPhrase;
+          if (check) sim.enc[kOneModeCheckKey.name] = kOneModeCheckValue;
+          sim.enc[only.name] = only == kChannelMovesKey
+              ? jsonEncode([{'id': 'move:x', 'chain': 'btc', 'ticker': 'BTC', 'amountAtoms': '1', 'nodeKey': 'btc:x', 'startedMs': 1}])
+              : jsonEncode({'step': 'btcLocked', 'hashHex': 'aa' * 32, 'btcRefundPub': '02aa'});
+          sim.refuse.add('ambra.mnemonic');
+          for (var n = 1; n <= 3; n++) {
+            if (n == 3) boot = 'i1:b2'; // the phone restarted
+            expect(await start(), Shows.sc, reason: 'start $n');
+            expect(WalletRepository.instance.phraseUnreadable, check, reason: 'start $n');
+            expect(WalletRepository.instance.canSetUpAgain, !check && n == 3, reason: 'start $n');
+            expect(SecureSession.canWrite, check, reason: 'start $n');
+          }
+          expect(sim.enc[only.name], isNotNull, reason: 'still there, still readable');
+        });
+      }
     }
 
     test('a store that fell back to plain mode, with an old plain value that cannot be read: restart, then '
