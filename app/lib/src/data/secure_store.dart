@@ -139,9 +139,6 @@ enum StoreFileVerdict {
   unknown,
 }
 
-/// What the plugin's file holds ([StoreFile.read]).
-typedef StoreReading = ({int encrypted, Set<String> plain, bool known});
-
 class StoreFile {
   StoreFile._();
 
@@ -176,7 +173,7 @@ class StoreFile {
 
   /// What one text of the plugin's file holds: its encrypted entries' count, its plain entries' keys,
   /// and whether every name in it is of a known form. Null when [xml] is not a whole preferences file.
-  static StoreReading? parse(String xml) {
+  static ({int encrypted, Set<String> plain, bool known})? parse(String xml) {
     final t = xml.trim();
     if (!(t.contains('<map>') && t.contains('</map>')) && !t.contains('<map />') && !t.contains('<map/>')) {
       return null;
@@ -205,8 +202,8 @@ class StoreFile {
   /// whole is the write it interrupted, which Android drops; a whole one counts too, as the plugin may
   /// have loaded it already. The reading holds the entries of both. Null where neither file exists, or
   /// the one Android would load cannot be read.
-  static StoreReading? read(String p) {
-    StoreReading? of(File f) => parse(f.readAsStringSync());
+  static ({int encrypted, Set<String> plain, bool known})? read(String p) {
+    ({int encrypted, Set<String> plain, bool known})? of(File f) => parse(f.readAsStringSync());
     final main = File(p), backup = File('$p.bak');
     if (backup.existsSync()) {
       final b = of(backup);
@@ -220,7 +217,7 @@ class StoreFile {
 
   /// The verdict from the file's reading ([read]; null when it could not be read) and the keys the
   /// plugin's `readAll` returned this session.
-  static StoreFileVerdict verdict(StoreReading? r, Set<String> returned) {
+  static StoreFileVerdict verdict(({int encrypted, Set<String> plain, bool known})? r, Set<String> returned) {
     if (r == null || !r.known) return StoreFileVerdict.unknown;
     // Neither the main file nor its backup holds an encrypted entry: nothing encrypted could be missed.
     if (r.encrypted == 0) return StoreFileVerdict.opened;
