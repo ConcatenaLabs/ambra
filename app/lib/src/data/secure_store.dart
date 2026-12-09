@@ -139,6 +139,9 @@ enum StoreFileVerdict {
   unknown,
 }
 
+/// What the plugin's file holds ([StoreFile.read]).
+typedef StoreReading = ({int encrypted, Set<String> plain, bool known});
+
 class StoreFile {
   StoreFile._();
 
@@ -171,14 +174,15 @@ class StoreFile {
       .replaceAll('&gt;', '>')
       .replaceAll('&amp;', '&');
 
-  /// The encrypted entries' count and the plain entries' keys, or null when [xml] is not a
-  /// preferences file whose every name is of a known form.
-  static ({int encrypted, Set<String> plain})? parse(String xml) {
+  /// What one text of the plugin's file holds: its encrypted entries' count, its plain entries' keys,
+  /// and whether every name in it is of a known form. Null when [xml] is not a whole preferences file.
+  static StoreReading? parse(String xml) {
     final t = xml.trim();
     if (!(t.contains('<map>') && t.contains('</map>')) && !t.contains('<map />') && !t.contains('<map/>')) {
       return null;
     }
     var encrypted = 0;
+    var known = true;
     final plain = <String>{};
     for (final m in _entry.allMatches(t)) {
       final name = _unescape(m.group(2)!);
@@ -188,20 +192,39 @@ class StoreFile {
       } else if (_base64.hasMatch(name) && name.length >= 16) {
         encrypted++;
       } else {
-        return null; // a name of no known form: no verdict
+        known = false; // a name of no known form
       }
     }
-    return (encrypted: encrypted, plain: plain);
+    return (encrypted: encrypted, plain: plain, known: known);
   }
 
-  /// The verdict from the file's text ([xml], null when it could not be read) and the keys the
+  /// The plugin's file, read in one place: every reader of it goes through here. Android writes the
+  /// file by first moving the old one to `.bak`, and at its next load restores from that backup
+  /// whenever one exists. So the backup always counts, and a backup that cannot be read or is not a
+  /// whole preferences file leaves the whole reading unknown. Beside a backup, a main file that is not
+  /// whole is the write it interrupted, which Android drops; a whole one counts too, as the plugin may
+  /// have loaded it already. The reading holds the entries of both. Null where neither file exists, or
+  /// the one Android would load cannot be read.
+  static StoreReading? read(String p) {
+    StoreReading? of(File f) => parse(f.readAsStringSync());
+    final main = File(p), backup = File('$p.bak');
+    if (backup.existsSync()) {
+      final b = of(backup);
+      if (b == null) return null;
+      final m = main.existsSync() ? of(main) : null;
+      if (m == null) return b;
+      return (encrypted: b.encrypted + m.encrypted, plain: {...b.plain, ...m.plain}, known: b.known && m.known);
+    }
+    return main.existsSync() ? of(main) : null;
+  }
+
+  /// The verdict from the file's reading ([read]; null when it could not be read) and the keys the
   /// plugin's `readAll` returned this session.
-  static StoreFileVerdict verdict(String? xml, Set<String> returned) {
-    if (xml == null) return StoreFileVerdict.unknown;
-    final f = parse(xml);
-    if (f == null) return StoreFileVerdict.unknown;
-    if (f.encrypted == 0) return StoreFileVerdict.opened; // nothing encrypted that could be missed
-    return returned.every(f.plain.contains) ? StoreFileVerdict.didNotOpen : StoreFileVerdict.opened;
+  static StoreFileVerdict verdict(StoreReading? r, Set<String> returned) {
+    if (r == null || !r.known) return StoreFileVerdict.unknown;
+    // Neither the main file nor its backup holds an encrypted entry: nothing encrypted could be missed.
+    if (r.encrypted == 0) return StoreFileVerdict.opened;
+    return returned.every(r.plain.contains) ? StoreFileVerdict.didNotOpen : StoreFileVerdict.opened;
   }
 
   /// Reads the file and decides. Call once at start, after the plugin's first read and before any
@@ -216,66 +239,39 @@ class StoreFile {
     try {
       final p = await path();
       if (p == null) return StoreFileVerdict.unknown;
-      final f = File(p);
-      if (!f.existsSync()) return StoreFileVerdict.unknown;
-      var xml = f.readAsStringSync();
-      final first = parse(xml);
+      final first = read(p);
       if (first != null && first.plain.isNotEmpty) {
         await Future<void>.delayed(settle);
-        if (!f.existsSync()) return StoreFileVerdict.unknown;
-        xml = f.readAsStringSync();
-        final second = parse(xml);
+        final second = read(p);
         if (second == null || second.encrypted != first.encrypted || !_sameSet(second.plain, first.plain)) {
           return StoreFileVerdict.unknown; // the plugin's own move is still reaching the disk
         }
       }
-      return verdict(xml, returned);
+      return verdict(first, returned);
     } catch (_) {
       return StoreFileVerdict.unknown;
     }
   }
 
-  /// The keys the plugin's plain store holds an entry under: the names `<prefix>_<key>` in its file,
-  /// whatever else the file holds. Empty where the platform keeps no plain store ([path] is null: only
-  /// the Android plugin falls back to one). Null where the file cannot be read (missing, unreadable,
-  /// not a whole preferences file): then no value proves the encrypted store open.
-  /// Read after the plugin's first call of the session and before any write. Android writes the file
-  /// by moving the old one to `.bak` first, so both are read and their plain names joined: an older
-  /// copy holds more plain entries, never fewer, as until the app writes the plugin only removes them
-  /// (its move into the encrypted store). While plain entries are on disk, the file is read again
-  /// after [settle], so a move still reaching the disk is seen.
+  /// The keys the plugin's plain store holds an entry under: the names `<prefix>_<key>` in its file
+  /// ([read]), whatever else the file holds. Empty where the platform keeps no plain store ([path] is
+  /// null: only the Android plugin falls back to one). Null where the file cannot be read: then no
+  /// value proves the encrypted store open.
+  /// Read after the plugin's first call of the session and before any write. An older copy holds more
+  /// plain entries, never fewer, as until the app writes the plugin only removes them (its move into
+  /// the encrypted store). While plain entries are on disk, the file is read again after [settle], so a
+  /// move still reaching the disk is seen.
   static Future<Set<String>?> plainNames() async {
     try {
       final p = await path();
       if (p == null) return const {};
-      Set<String>? names() {
-        Set<String>? all;
-        for (final f in [File(p), File('$p.bak')]) {
-          if (!f.existsSync()) continue;
-          final n = _plainIn(f.readAsStringSync());
-          if (n != null) all = {...?all, ...n};
-        }
-        return all;
-      }
-
-      final first = names();
+      final first = read(p)?.plain;
       if (first == null || first.isEmpty) return first;
       await Future<void>.delayed(settle);
-      return names();
+      return read(p)?.plain;
     } catch (_) {
       return null;
     }
-  }
-
-  static Set<String>? _plainIn(String xml) {
-    final t = xml.trim();
-    if (!(t.contains('<map>') && t.contains('</map>')) && !t.contains('<map />') && !t.contains('<map/>')) {
-      return null;
-    }
-    return {
-      for (final m in _entry.allMatches(t))
-        if (_unescape(m.group(2)!).startsWith('${keyPrefix}_')) _unescape(m.group(2)!).substring(keyPrefix.length + 1),
-    };
   }
 
   static bool _sameSet(Set<String> a, Set<String> b) => a.length == b.length && a.containsAll(b);

@@ -46,8 +46,9 @@ class _Keys implements RustLibApi {
 }
 
 /// The plugin's file at a start: as the plugin left it, the same with a plain entry the plugin has
-/// already moved still on disk, missing, or cut off mid-write with no copy kept aside.
-enum _File { asLeft, lagging, missing, cut }
+/// already moved still on disk, missing, or cut off mid-write with no copy kept aside; or an empty
+/// main file beside its backup copy, which holds the store as the plugin left it, or is cut off too.
+enum _File { asLeft, lagging, missing, cut, emptyBesideBackup, emptyBesideCutBackup }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -83,6 +84,12 @@ void main() {
           if (f.existsSync()) f.deleteSync();
         case _File.cut:
           f.writeAsStringSync('<map><string name="half');
+        case _File.emptyBesideBackup:
+          f.writeAsStringSync('<map/>');
+          File('${f.path}.bak').writeAsStringSync(sim.toXml());
+        case _File.emptyBesideCutBackup:
+          f.writeAsStringSync('<map/>');
+          File('${f.path}.bak').writeAsStringSync('<map><string name="half');
       }
       return f.path;
     };
@@ -334,15 +341,17 @@ void main() {
   });
 
   for (final f in [_File.missing, _File.cut]) {
-    test('12. the plugin\'s file ${f == _File.missing ? 'missing' : 'cut, with no copy kept aside'}: restart at '
-        'every start, never Set up again; nothing written', () async {
+    for (final values in [true, false]) {
+    test('12. the plugin\'s file ${f == _File.missing ? 'missing' : 'cut, with no copy kept aside'}, '
+        '${values ? 'values read' : 'nothing reads (the store closed)'}: restart at every start, never Set up '
+        'again; nothing written', () async {
       SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true});
       sim.enc[kMnemonicKey.name] = kTestPhrase;
       sim.enc[kOneModeCheckKey.name] = kOneModeCheckValue;
       file = f;
       for (var n = 1; n <= 3; n++) {
         boot = 'i1:b$n'; // a phone restart before every start
-        await start();
+        await start(fail: !values);
         expect(offers(), 'restart', reason: 'start $n');
         expect(repo.canSetUpAgain, isFalse, reason: 'start $n');
         expect(repo.storageUnchecked, isTrue, reason: 'start $n');
@@ -351,7 +360,73 @@ void main() {
       expect(sim.log.where((l) => l.startsWith('write') || l.startsWith('delete')), isEmpty);
       expect(sim.plain, isEmpty);
     });
+    }
   }
+
+  for (final f in [_File.emptyBesideBackup, _File.emptyBesideCutBackup]) {
+    test('13. the store closed, an empty main file beside its backup ${f == _File.emptyBesideBackup ? 'holding the '
+        'encrypted phrase and a setting' : 'cut off'}: not Create; nothing written', () async {
+      // Android restores from the backup at its next load: it holds the wallet, so the empty main file
+      // says nothing about whether the store opened.
+      SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true});
+      sim.enc[kMnemonicKey.name] = kTestPhrase;
+      sim.enc[kRefCurrencyKey.name] = 'USD';
+      file = f;
+      await start(fail: true);
+      expect(offers(), isNot('Create'));
+      expect(repo.storageUnavailable, isTrue);
+      expect(SecureSession.canWrite, isFalse);
+      await expectLater(kSecureStorage.write(key: kRefCurrencyKey, value: 'EUR'), throwsA(isA<SecureStoreUnavailable>()));
+      await expectLater(repo.persistNewWallet(_other), throwsA(isA<SecureStoreUnavailable>()));
+      expect(sim.plain, isEmpty);
+      expect(sim.log.where((l) => l.startsWith('write') || l.startsWith('delete')), isEmpty);
+    });
+  }
+
+  group('the plugin\'s file and its backup, read in one place', () {
+    const p = StoreFile.keyPrefix;
+    const enc = '<string name="QUJDREVGR0hJSktMTU5PUFFSU1RVVg">v</string>';
+    String map(List<String> plain, {bool encrypted = false}) =>
+        '<map>${encrypted ? enc : ''}${[for (final k in plain) '<string name="${p}_$k">v</string>'].join()}</map>';
+    late File f;
+    setUp(() {
+      f = File('${dir.path}/FlutterSecureStorage.xml');
+      StoreFile.path = () async => f.path;
+    });
+
+    test('the backup counts where the main file says otherwise, as Android loads it', () async {
+      f.writeAsStringSync(map([]));
+      File('${f.path}.bak').writeAsStringSync(map(['ambra.refccy'], encrypted: true));
+      final r = StoreFile.read(f.path)!;
+      expect([r.encrypted, r.plain, r.known], [1, {'ambra.refccy'}, true]);
+      expect(await StoreFile.check({}), StoreFileVerdict.didNotOpen, reason: 'not "nothing encrypted"');
+      expect(await StoreFile.plainNames(), {'ambra.refccy'});
+    });
+
+    test('a backup that cannot be read leaves the file unread, whatever the main file holds', () async {
+      f.writeAsStringSync(map(['ambra.refccy'], encrypted: true));
+      File('${f.path}.bak').writeAsStringSync('<map><string name="half');
+      expect(StoreFile.read(f.path), isNull);
+      expect(await StoreFile.check({}), StoreFileVerdict.unknown);
+      expect(await StoreFile.plainNames(), isNull);
+    });
+
+    test('a main file cut beside a whole backup is the write Android drops: the backup alone', () async {
+      f.writeAsStringSync('<map><string name="half');
+      File('${f.path}.bak').writeAsStringSync(map(['ambra.mnemonic'], encrypted: true));
+      final r = StoreFile.read(f.path)!;
+      expect([r.encrypted, r.plain, r.known], [1, {'ambra.mnemonic'}, true]);
+    });
+
+    test('"nothing encrypted could be missed" only where neither file holds an entry', () async {
+      f.writeAsStringSync(map([]));
+      expect(await StoreFile.check({}), StoreFileVerdict.opened);
+      File('${f.path}.bak').writeAsStringSync(map([]));
+      expect(await StoreFile.check({}), StoreFileVerdict.opened);
+      f.writeAsStringSync(map([], encrypted: true));
+      expect(await StoreFile.check({}), StoreFileVerdict.didNotOpen);
+    });
+  });
 
   group('the plain store\'s names, from the plugin\'s file', () {
     const p = StoreFile.keyPrefix;

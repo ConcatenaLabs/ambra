@@ -23,25 +23,25 @@ void main() {
     test('encrypted entries only, and the plugin returned them: opened', () {
       final f = xml([encName('a'), encName('b')]);
       expect(StoreFile.parse(f)!.encrypted, 2);
-      expect(StoreFile.verdict(f, {'a', 'b'}), StoreFileVerdict.opened);
+      expect(StoreFile.verdict(StoreFile.parse(f), {'a', 'b'}), StoreFileVerdict.opened);
     });
     test('encrypted entries the plugin did not return: did not open', () {
-      expect(StoreFile.verdict(xml([encName('a'), encName('b')]), {}), StoreFileVerdict.didNotOpen);
+      expect(StoreFile.verdict(StoreFile.parse(xml([encName('a'), encName('b')])), {}), StoreFileVerdict.didNotOpen);
     });
     test('mixed, and the plugin returned only the plain ones: did not open', () {
       final f = xml([encName('a'), plainName('node'), plainName('ccy')]);
       expect(StoreFile.parse(f)!.plain, {'node', 'ccy'});
-      expect(StoreFile.verdict(f, {'node', 'ccy'}), StoreFileVerdict.didNotOpen);
+      expect(StoreFile.verdict(StoreFile.parse(f), {'node', 'ccy'}), StoreFileVerdict.didNotOpen);
     });
     test('mixed, and the plugin returned an encrypted one too: opened', () {
-      expect(StoreFile.verdict(xml([encName('a'), plainName('node')]), {'node', 'a'}), StoreFileVerdict.opened);
+      expect(StoreFile.verdict(StoreFile.parse(xml([encName('a'), plainName('node')])), {'node', 'a'}), StoreFileVerdict.opened);
     });
     test('plain entries only (an earlier version that never used the encrypted mode): opened', () {
-      expect(StoreFile.verdict(xml([plainName('node')], keysets: false), {'node'}), StoreFileVerdict.opened);
+      expect(StoreFile.verdict(StoreFile.parse(xml([plainName('node')], keysets: false)), {'node'}), StoreFileVerdict.opened);
     });
     test('empty: nothing encrypted could be missed', () {
-      expect(StoreFile.verdict('<map />', {}), StoreFileVerdict.opened);
-      expect(StoreFile.verdict(xml([]), {}), StoreFileVerdict.opened);
+      expect(StoreFile.verdict(StoreFile.parse('<map />'), {}), StoreFileVerdict.opened);
+      expect(StoreFile.verdict(StoreFile.parse(xml([])), {}), StoreFileVerdict.opened);
     });
     test('the cipher choice entries are not values', () {
       final f = '<map><string name="FlutterSecureSAlgorithmKey">RSA</string>'
@@ -50,9 +50,9 @@ void main() {
     });
     test('no file, not a preferences file, or a name of no known form: no verdict', () {
       expect(StoreFile.verdict(null, {}), StoreFileVerdict.unknown);
-      expect(StoreFile.verdict('<map><string name="half', {}), StoreFileVerdict.unknown);
-      expect(StoreFile.verdict('not xml at all', {}), StoreFileVerdict.unknown);
-      expect(StoreFile.verdict(xml([encName('a'), 'some.other.name']), {}), StoreFileVerdict.unknown);
+      expect(StoreFile.verdict(StoreFile.parse('<map><string name="half'), {}), StoreFileVerdict.unknown);
+      expect(StoreFile.verdict(StoreFile.parse('not xml at all'), {}), StoreFileVerdict.unknown);
+      expect(StoreFile.verdict(StoreFile.parse(xml([encName('a'), 'some.other.name'])), {}), StoreFileVerdict.unknown);
     });
     test('a file that cannot be read gives no verdict', () async {
       final dir = Directory.systemTemp.createTempSync('ambra-file-');

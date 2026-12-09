@@ -30,7 +30,7 @@ class StorageUnavailableScreen extends StatefulWidget {
       'cross-chain swap in progress and a move into Lightning in progress have no copy and do not come back. '
       'Without the recovery phrase, Ambra cannot open the old wallet again.';
   static const restartFirst = 'If this keeps happening, restart the phone, then open Ambra again.';
-  // Where values read but the plugin's file could not be read: no Set up again is offered.
+  // Where the plugin's file could not be read: no Set up again is offered.
   static const cannotCheck =
       'Ambra cannot check its storage on this start. Restart the phone and open Ambra again. If this '
       'continues, restore your wallet from its recovery phrase in Ambra on another phone.';

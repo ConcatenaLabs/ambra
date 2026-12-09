@@ -49,8 +49,9 @@ class WalletRepository extends ChangeNotifier {
   /// phone restart ([FailureLedger]); until then it says to restart the phone.
   bool canSetUpAgain = false;
 
-  /// Values read at this start but the plugin's file could not be read, so nothing could check them:
-  /// such a start never counts toward Set up again, which moves that file aside and could not here.
+  /// The storage screen shows and the plugin's file could not be read, so nothing could be checked
+  /// against it: such a start never counts toward Set up again, which moves that file aside and could
+  /// not here.
   bool storageUnchecked = false;
 
   /// A value proved the encrypted store open, and the phrase in it cannot be read. Restoring from the
@@ -216,7 +217,7 @@ class WalletRepository extends ChangeNotifier {
             ? SecureState.unavailable
             : SecureState.healthy;
     storageUnavailable = !has && (phraseUnreadable || !proven && SecureSession.state != SecureState.healthy);
-    storageUnchecked = storageUnavailable && plain == null && readSome;
+    storageUnchecked = storageUnavailable && plain == null;
     try {
       if (!storageUnavailable) {
         await FailureLedger.cleared('store');
