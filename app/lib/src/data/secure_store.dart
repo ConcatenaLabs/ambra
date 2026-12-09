@@ -106,12 +106,17 @@ class SecureStore {
   }
 
   /// The way out for one value that stays unreadable ([UnreadableLists.useSavedCopy]): the plugin's
-  /// file is copied aside first (kept), then that one entry is removed from the store.
+  /// file and its backup copy are copied aside first (kept, each under its own name), then that one
+  /// entry is removed from the store. While an earlier write is still being applied the main file can
+  /// be half written, and the value's only other copy is in the backup, which the plugin then deletes.
   Future<void> setAsideUnreadable(SecureKey key) async {
     if (!SecureSession.canWrite) throw SecureStoreUnavailable(key.name);
     final path = await StoreFile.path();
-    if (path != null && File(path).existsSync()) {
-      File(path).copySync('$path.kept-${key.name}-${utcStamp()}');
+    if (path != null) {
+      final stamp = utcStamp();
+      for (final p in [path, '$path.bak']) {
+        if (File(p).existsSync()) File(p).copySync('$p.kept-${key.name}-$stamp');
+      }
     }
     await _plugin.delete(key: key.name);
   }
@@ -258,6 +263,17 @@ class StoreFile {
   /// plain entries, never fewer, as until the app writes the plugin only removes them (its move into
   /// the encrypted store). While plain entries are on disk, the file is read again after [settle], so a
   /// move still reaching the disk is seen.
+  /// Whether the plugin's file is there at all: its main file or its backup exists. False where the
+  /// path is unknown. "Set up again" renames these files aside, so it can help only where one exists.
+  static Future<bool> exists() async {
+    try {
+      final p = await path();
+      return p != null && (File(p).existsSync() || File('$p.bak').existsSync());
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<Set<String>?> plainNames() async {
     try {
       final p = await path();

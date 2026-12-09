@@ -340,9 +340,10 @@ void main() {
     expect(SecureSession.degraded, isFalse, reason: 'automatic resumes run');
   });
 
-  for (final f in [_File.missing, _File.cut]) {
+  // A start with no file there never counts toward Set up again, which would have nothing to move.
+  for (final f in [_File.missing]) {
     for (final values in [true, false]) {
-    test('12. the plugin\'s file ${f == _File.missing ? 'missing' : 'cut, with no copy kept aside'}, '
+    test('12. the plugin\'s file missing, '
         '${values ? 'values read' : 'nothing reads (the store closed)'}: restart at every start, never Set up '
         'again; nothing written', () async {
       SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true});
@@ -382,6 +383,71 @@ void main() {
       expect(sim.log.where((l) => l.startsWith('write') || l.startsWith('delete')), isEmpty);
     });
   }
+
+  // A file that is there but is not a whole preferences file: Android loads an empty store from it, so
+  // nothing reads. It is an ordinary failed start, and Set up again can rename it aside.
+  for (final which in ['main file', 'backup alone']) {
+    test('14. the plugin\'s $which there but not whole, the marker present: restart, then Set up again from '
+        'boot 2, which renames it; the next start offers Create and Restore; nothing written before', () async {
+      SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true});
+      final f = File('${dir.path}/FlutterSecureStorage.xml');
+      final bad = File(which == 'main file' ? f.path : '${f.path}.bak')..writeAsStringSync('<map><string name="half');
+      StoreFile.path = () async => f.path;
+      await start();
+      expect(offers(), 'restart');
+      expect(repo.storageUnchecked, isFalse, reason: 'a file is there to move');
+      expect(SecureSession.canWrite, isFalse);
+      boot = 'i1:b2';
+      await start();
+      expect(offers(), 'Set up again');
+      expect(SecureSession.canWrite, isFalse);
+      expect(sim.log.where((l) => l.startsWith('write') || l.startsWith('delete')), isEmpty);
+      await repo.setUpAgain();
+      expect(bad.existsSync(), isFalse);
+      expect(dir.listSync().whereType<File>().where((x) => x.path.contains('.set-aside-')), hasLength(1));
+      boot = 'i1:b3';
+      await start();
+      expect(offers(), 'Create', reason: 'the welcome screen: Create and Restore');
+      expect(SecureSession.canWrite, isTrue);
+    });
+  }
+
+  test('15. a file not whole at boots 1 and 2, whole at boot 3, then not whole again: the count starts over',
+      () async {
+    SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true});
+    final f = File('${dir.path}/FlutterSecureStorage.xml');
+    StoreFile.path = () async => f.path;
+    final seen = <String>[];
+    for (final (n, whole) in [(1, false), (2, false), (3, true), (4, false), (5, false)]) {
+      boot = 'i1:b$n';
+      f.writeAsStringSync(whole ? '<map/>' : '<map><string name="half');
+      await start();
+      seen.add('b$n ${whole ? 'whole' : 'not whole'}: ${offers()}');
+    }
+    // The whole file holds nothing encrypted that could be missed: the start is healthy and offers the
+    // welcome screen, which clears the failure ledger; the next failures count from one again.
+    expect(seen, [
+      'b1 not whole: restart',
+      'b2 not whole: Set up again',
+      'b3 whole: Create',
+      'b4 not whole: restart',
+      'b5 not whole: Set up again',
+    ]);
+  });
+
+  test('16. setting one unreadable value aside keeps a copy of the main file and of its backup, byte for byte',
+      () async {
+    final f = File('${dir.path}/FlutterSecureStorage.xml')..writeAsStringSync('<map><string name="m">1</string></map>');
+    final b = File('${f.path}.bak')..writeAsStringSync('<map><string name="b">2</string></map>');
+    StoreFile.path = () async => f.path;
+    sim.enc[kRefCurrencyKey.name] = 'USD';
+    await kSecureStorage.setAsideUnreadable(kRefCurrencyKey);
+    final kept = dir.listSync().whereType<File>().where((x) => x.path.contains('.kept-')).toList();
+    expect(kept, hasLength(2));
+    expect(kept.singleWhere((x) => x.path.startsWith('${f.path}.kept-')).readAsBytesSync(), f.readAsBytesSync());
+    expect(kept.singleWhere((x) => x.path.startsWith('${b.path}.kept-')).readAsBytesSync(), b.readAsBytesSync());
+    expect(sim.enc.containsKey(kRefCurrencyKey.name), isFalse, reason: 'the one entry removed');
+  });
 
   group('the plugin\'s file and its backup, read in one place', () {
     const p = StoreFile.keyPrefix;
