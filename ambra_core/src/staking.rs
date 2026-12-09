@@ -883,15 +883,28 @@ pub fn authorization_coin(
         .ok_or_else(|| anyhow!("this payment does not pay the staking key for a record"))
 }
 
+/// A join's record, once something of the join was handed to the network: the record built (its
+/// transaction, the expiry signed into it, the coin it spends) and, when the network refused it or
+/// the payment before it, what the wallet says ([`JOIN_HALF`], [`EARLIER_WAITS`] or the network's
+/// reason). An error from the functions that return it means nothing was handed to the network.
+#[derive(Debug, Clone)]
+pub struct JoinTry {
+    pub record: String,
+    pub expiry: Option<u32>,
+    pub coin: KeyCoin,
+    pub refused: Option<String>,
+}
+
 /// A join funded by its own payment: build the record from the coin the signed `authorization`
 /// pays the staking address, exactly as `shape` says, then send the payment and the record, one
-/// after the other in this one action. Returns the record transaction's id.
+/// after the other in this one action.
 ///
 /// Both are built and signed before either is sent, so a join that cannot be finished sends
-/// nothing, and nothing (no other send, no coin selection) can come between them. If the payment
-/// goes out and the record is refused, the error says so at once; the payment's coin is at the
-/// staking address, in the balance like any coin, and the next join may use it.
-pub fn join_with_signed(
+/// nothing, and nothing (no other send, no coin selection) can come between them. An error means
+/// nothing was sent. Once the payment was handed to the network, the answer is a [`JoinTry`]: if
+/// the payment or the record was refused, it says so; the payment's coin, if it went out, is at
+/// the staking address, in the balance like any coin, and the next join may use it.
+pub fn try_join_with_signed(
     chain: &StakeChain,
     esplora_url: &str,
     authorization: &Transaction,
@@ -899,7 +912,7 @@ pub fn join_with_signed(
     signer: &[u8],
     fee: &StakeFee,
     shape: &JoinShape,
-) -> Result<(String, Option<u32>)> {
+) -> Result<JoinTry> {
     let coin = authorization_coin(chain, authorization, &public_bytes(controller_secret))?;
     if shape.coin.is_some() || coin.value != shape.payment {
         return Err(refusal(STEP_CHANGED));
@@ -913,18 +926,35 @@ pub fn join_with_signed(
         fee,
         shape,
     )?;
+    let expiry = statement_expiry_in(&create_hex);
+    let tried = |refused: Option<String>| JoinTry { record: create_id.to_string(), expiry, coin: coin.clone(), refused };
     let auth_hex = lwk_wollet::elements::encode::serialize_hex(authorization);
-    broadcast(esplora_url, &auth_hex)?;
-    match send_step(esplora_url, &create_hex, &create_id) {
-        Sending::Sent(id) => Ok((id, statement_expiry_in(&create_hex))),
-        Sending::Refused(_) => Err(refusal(JOIN_HALF)),
-        // It may be out: reported as sent, so the wallet keeps it waiting until it reads how it ended.
-        Sending::NotKnown(_) => Ok((create_id.to_string(), statement_expiry_in(&create_hex))),
+    if let Err(e) = broadcast(esplora_url, &auth_hex) {
+        return Ok(tried(Some(e.to_string())));
+    }
+    Ok(match send_step(esplora_url, &create_hex, &create_id) {
+        Sending::Sent(_) | Sending::NotKnown(_) => tried(None),
+        Sending::Refused(_) => tried(Some(refusal(JOIN_HALF).to_string())),
+    })
+}
+
+/// [`try_join_with_signed`], a refusal after anything was sent returned as an error.
+pub fn join_with_signed(
+    chain: &StakeChain,
+    esplora_url: &str,
+    authorization: &Transaction,
+    controller_secret: &SecretKey,
+    signer: &[u8],
+    fee: &StakeFee,
+    shape: &JoinShape,
+) -> Result<(String, Option<u32>)> {
+    let t = try_join_with_signed(chain, esplora_url, authorization, controller_secret, signer, fee, shape)?;
+    match t.refused {
+        Some(words) => Err(anyhow!("{words}")),
+        None => Ok((t.record, t.expiry)),
     }
 }
 
-/// The expiry height signed into the statement of a record transaction (`raw_hex`), or `None`
-/// when it carries none.
 pub fn statement_expiry_in(raw_hex: &str) -> Option<u32> {
     let tx: Transaction =
         lwk_wollet::elements::encode::deserialize(&Vec::<u8>::from_hex(raw_hex).ok()?).ok()?;
@@ -937,18 +967,19 @@ pub fn statement_expiry_in(raw_hex: &str) -> Option<u32> {
 pub const JOIN_HALF: &str = "The payment for this join went out, but the network refused the membership itself, so this \
 join did not happen. Nothing more was paid for it; your balance shows what you hold. You can try again.";
 
-/// A join funded by a coin already at the staking address (`shape.coin`): build its record
-/// exactly as `shape` says and send it. Returns the record transaction's id.
-pub fn join_from_coin(
+/// A join from a coin already at the staking address, exactly as `shape` says: the record made
+/// from it and sent. An error means nothing was sent; once the record was handed to the network
+/// the answer is a [`JoinTry`], with what the wallet says if the network refused it.
+pub fn try_join_from_coin(
     chain: &StakeChain,
     esplora_url: &str,
     controller_secret: &SecretKey,
     signer: &[u8],
     fee: &StakeFee,
     shape: &JoinShape,
-) -> Result<(String, Option<u32>)> {
+) -> Result<JoinTry> {
     let coin = shape.coin.clone().ok_or_else(|| refusal(STEP_CHANGED))?;
-    let (hex, _) = build_join_record(
+    let (hex, id) = build_join_record(
         chain,
         &coin,
         controller_secret,
@@ -957,12 +988,27 @@ pub fn join_from_coin(
         fee,
         shape,
     )?;
-    let bytes = Vec::<u8>::from_hex(&hex).map_err(|e| anyhow!("{e:?}"))?;
-    let id = lwk_wollet::elements::encode::deserialize::<Transaction>(&bytes).map_err(|e| anyhow!("{e:?}"))?.txid();
-    match send_step(esplora_url, &hex, &id) {
-        Sending::Sent(id) => Ok((id, statement_expiry_in(&hex))),
-        Sending::Refused(why) => Err(step_refused(&why)),
-        Sending::NotKnown(_) => Ok((id.to_string(), statement_expiry_in(&hex))),
+    let expiry = statement_expiry_in(&hex);
+    let refused = match send_step(esplora_url, &hex, &id) {
+        Sending::Sent(_) | Sending::NotKnown(_) => None,
+        Sending::Refused(why) => Some(step_refused(&why).to_string()),
+    };
+    Ok(JoinTry { record: id.to_string(), expiry, coin, refused })
+}
+
+/// [`try_join_from_coin`], a refusal returned as an error.
+pub fn join_from_coin(
+    chain: &StakeChain,
+    esplora_url: &str,
+    controller_secret: &SecretKey,
+    signer: &[u8],
+    fee: &StakeFee,
+    shape: &JoinShape,
+) -> Result<(String, Option<u32>)> {
+    let t = try_join_from_coin(chain, esplora_url, controller_secret, signer, fee, shape)?;
+    match t.refused {
+        Some(words) => Err(anyhow!("{words}")),
+        None => Ok((t.record, t.expiry)),
     }
 }
 
@@ -1961,6 +2007,76 @@ pub fn coin_spender(esplora_url: &str, txid: &str, vout: u32) -> Result<Option<S
     }
 }
 
+/// Whether `spender`, the explorer's answer for who spends the coin `coin_txid:vout`, is in a
+/// block: its transaction is read, one of its inputs must be that coin, and its status must name a
+/// block. `Ok(false)`: it spends the coin and is not in a block. Any answer failing these is an
+/// error (could not read), never an ending.
+pub fn spender_in_block(esplora_url: &str, spender: &str, coin_txid: &str, vout: u32) -> Result<bool> {
+    let resp = get(esplora_url, &format!("tx/{spender}"), 30)?;
+    if !resp.status().is_success() {
+        return Err(anyhow!("esplora /tx/{spender} returned {}", resp.status()));
+    }
+    let v: serde_json::Value = resp.json().map_err(|e| anyhow!("{e:?}"))?;
+    spender_answer_in_block(&v, coin_txid, vout)
+}
+
+/// [`spender_in_block`] from the explorer's answer for the spender's transaction.
+pub fn spender_answer_in_block(v: &serde_json::Value, coin_txid: &str, vout: u32) -> Result<bool> {
+    let spends = v
+        .get("vin")
+        .and_then(|i| i.as_array())
+        .map(|ins| {
+            ins.iter().any(|i| {
+                i.get("txid").and_then(|t| t.as_str()) == Some(coin_txid)
+                    && i.get("vout").and_then(|o| o.as_u64()) == Some(vout as u64)
+            })
+        })
+        .unwrap_or(false);
+    if !spends {
+        return Err(anyhow!("the transaction named as the spender does not spend {coin_txid}:{vout}"));
+    }
+    let status = v.get("status").ok_or_else(|| anyhow!("no status"))?;
+    match status.get("confirmed").and_then(|c| c.as_bool()) {
+        Some(false) => Ok(false),
+        Some(true) => {
+            let height = status.get("block_height").and_then(|h| h.as_u64());
+            let hash = status.get("block_hash").and_then(|h| h.as_str()).filter(|h| h.len() == 64);
+            match (height, hash) {
+                (Some(_), Some(_)) => Ok(true),
+                _ => Err(anyhow!("confirmed, but no block named")),
+            }
+        }
+        None => Err(anyhow!("no status")),
+    }
+}
+
+/// The coin a transaction spends first (`txid:vout`), as the explorer holds it, or `None` when it
+/// does not hold it.
+pub fn first_input(esplora_url: &str, txid: &str) -> Result<Option<String>> {
+    let Some(hex) = tx_hex(esplora_url, txid)? else { return Ok(None) };
+    let tx: Transaction = lwk_wollet::elements::encode::deserialize(&Vec::<u8>::from_hex(&hex).map_err(|e| anyhow!("{e:?}"))?)
+        .map_err(|e| anyhow!("{e:?}"))?;
+    Ok(tx.input.first().map(|i| format!("{}:{}", i.previous_output.txid, i.previous_output.vout)))
+}
+
+/// The most the wallet's speed-up may add to a leave that paid `paid` atoms of the Sequence token,
+/// at the node's rate for it (`rate`): the leave ([`LEAVE_VB`]) and a child of
+/// [`SPEED_UP_CHILD_VB`] at the speed-up's last rate ([`SPEED_UP_TOP_KVB`] reference atoms per 1000
+/// vbytes), less what the leave paid. The leave's review shows it, and the speed-up never pays more.
+pub fn leave_speed_up_most(rate: u64, paid: u64) -> u64 {
+    if rate == 0 {
+        return 0;
+    }
+    let reference = ((LEAVE_VB + SPEED_UP_CHILD_VB) as u128 * SPEED_UP_TOP_KVB as u128).div_ceil(1000);
+    let atoms = (reference * 100_000_000).div_ceil(rate as u128);
+    u64::try_from(atoms).unwrap_or(u64::MAX).saturating_sub(paid)
+}
+
+/// The size a speed-up child of a leave is priced at, in vbytes.
+pub const SPEED_UP_CHILD_VB: u64 = 150;
+/// The speed-up's last rate: 2,000 reference atoms per 1000 vbytes, doubled six times.
+pub const SPEED_UP_TOP_KVB: u64 = 2_000 << 6;
+
 /// A transaction as the explorer holds it, in hex, or `None` when it does not hold it.
 pub fn tx_hex(esplora_url: &str, txid: &str) -> Result<Option<String>> {
     let resp = get(esplora_url, &format!("tx/{txid}/hex"), 30)?;
@@ -2660,6 +2776,33 @@ mod tests {
         }
         assert!(!steps.contains(&send.txid()), "an ordinary send");
         assert!(!steps.contains(&base.txid()), "a confirmed ancestor");
+    }
+
+    /// A spender ends a note only when its own transaction, read, spends the note's coin and names
+    /// a block; any other answer is could not read.
+    #[test]
+    fn a_spender_is_corroborated() {
+        let coin = "aa".repeat(32);
+        let tx = |vin_txid: &str, status: serde_json::Value| {
+            serde_json::json!({ "vin": [{ "txid": vin_txid, "vout": 1 }], "status": status })
+        };
+        let block = serde_json::json!({ "confirmed": true, "block_height": 7, "block_hash": "bb".repeat(32) });
+        assert!(spender_answer_in_block(&tx(&coin, block.clone()), &coin, 1).unwrap());
+        assert!(!spender_answer_in_block(&tx(&coin, serde_json::json!({ "confirmed": false })), &coin, 1).unwrap());
+        assert!(spender_answer_in_block(&tx(&"cc".repeat(32), block.clone()), &coin, 1).is_err(), "another coin");
+        assert!(spender_answer_in_block(&tx(&coin, block), &coin, 0).is_err(), "another output");
+        assert!(spender_answer_in_block(&tx(&coin, serde_json::json!({ "confirmed": true })), &coin, 1).is_err(), "no block");
+        assert!(spender_answer_in_block(&serde_json::json!({}), &coin, 1).is_err(), "nothing");
+    }
+
+    /// The most a leave's speed-up may add: the pair at the last rate, less what the leave paid, in
+    /// the token's atoms at its rate (the same figures the app's review shows).
+    #[test]
+    fn the_most_a_speed_up_adds() {
+        assert_eq!(leave_speed_up_most(100_000_000, 470), 49_280 - 470);
+        assert_eq!(leave_speed_up_most(200_000_000, 0), 24_640);
+        assert_eq!(leave_speed_up_most(100_000_000, 60_000), 0);
+        assert_eq!(leave_speed_up_most(0, 1), 0);
     }
 
     /// A join's payment is sent as reviewed: the same coins, a fee no higher than shown; another

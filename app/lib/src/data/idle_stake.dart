@@ -438,6 +438,9 @@ Future<PoolState> readPoolStateLive(String mnemonic, List<String> probes) async 
       read: () => core.stakingState(mnemonic: mnemonic, esploraUrl: Backend.esplora, probeSigners: probes),
       status: (txid) => core.txStatus(esploraUrl: Backend.esplora, txid: txid),
       spender: (txid, vout) => core.coinSpender(esploraUrl: Backend.esplora, txid: txid, vout: vout),
+      spentInBlock: (spender, coinTxid, vout) =>
+          core.spenderInBlock(esploraUrl: Backend.esplora, spender: spender, coinTxid: coinTxid, vout: vout),
+      firstInput: (txid) => core.firstInput(esploraUrl: Backend.esplora, txid: txid),
       notes: await PrefsNoteStore.open(),
     );
 

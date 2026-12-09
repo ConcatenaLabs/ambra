@@ -200,7 +200,8 @@ Generated bindings live in `app/lib/src/rust/`; the Rust source of truth is
   no change, the amount and the fee read from the built transaction).
 - Rescue: `build_rbf_bump_tx`, `build_rbf_replace_tx` (both refuse a step with a pool:
   `staking::is_pool_step`, a transaction that creates a record, carries a statement or pays
-  the staking address), `build_cpfp_tx`, `cpfp_suggested_feerate`.
+  the staking address), `build_cpfp_tx` (with `max_fee`, a child that would pay more is not
+  built: the speed-up keeps a leave within the most its review showed), `cpfp_suggested_feerate`.
 - Assets/staking: `build_issue_tx`, `build_reissue_tx`, `build_burn_tx`,
   `staker_public_key`, `build_stake_tx` (enforces the 40,000 tSEQ minimum and a
   time-based CSV of ~15 days).
@@ -220,8 +221,14 @@ Generated bindings live in `app/lib/src/rust/`; the Rust source of truth is
   moment, at the rate the review was priced at, is not the one the confirmation showed, when
   the payment spends other coins or a higher fee than shown (`staking::payment_as_reviewed`),
   or when a fee shown no longer clears the network's minimum at the rate now
-  (`staking::fee_holds`; a rate that moved within that changes nothing); each returns the
-  record's transaction and the expiry signed into its statement. `step_fee_holds` applies the
+  (`staking::fee_holds`; a rate that moved within that changes nothing). An error from
+  `join_with_coin` or `broadcast_delegation` means nothing was handed to the network; once
+  anything was, the answer is a `JoinSent`: the record built (its transaction, the expiry
+  signed into its statement, the coin it spends) and, when the network refused it or the
+  payment before it, what the wallet says (`staking::try_join_from_coin`,
+  `try_join_with_signed`). `spender_in_block` corroborates the explorer's spender of a coin
+  (its transaction spends that coin and names a block; any other answer is could not read),
+  and `first_input` reads the coin a transaction spends first. `step_fee_holds` applies the
   same minimum to a built move or leave at Confirm. `send_step` sends a move or a leave; a
   refusal because an earlier step on the same coin still waits is said as
   `staking::EARLIER_WAITS` (`staking::step_refused`). `staking_state` reads where the key stands

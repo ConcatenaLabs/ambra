@@ -36,7 +36,7 @@ class WaitingStep {
 }
 
 class PoolState {
-  const PoolState(this.phase, {this.record, this.waiting, this.tip, this.notice = false, this.unsureUntil});
+  const PoolState(this.phase, {this.record, this.waiting, this.tip, this.notice = false, this.unsureUntil, this.wayOut = true});
   final PoolPhase phase;
 
   /// The step noted is past the last block it could be in, is not in a block, and the explorer does
@@ -45,6 +45,10 @@ class PoolState {
   /// may then be done again: it spends the same membership, so at most one can be in a block.
   final int? unsureUntil;
   bool get unsure => unsureUntil != null;
+
+  /// Whether the step noted names the coin it spends, so that spending that coin is seen to end
+  /// it: only then is a way out offered for a join this wallet cannot tell the fate of.
+  final bool wayOut;
 
   /// The membership in force (in a pool, or being left).
   final core.DelegationRecord? record;
@@ -64,14 +68,19 @@ class PoolState {
 
   /// A join this wallet cannot tell the fate of: it ends at once when the wallet's tSEQ is sent to
   /// itself, which spends the coin the join needs.
-  bool get unsureJoin => unsure && phase == PoolPhase.waiting && waiting != null && !waiting!.moves;
+  bool get unsureJoin => unsure && wayOut && phase == PoolPhase.waiting && waiting != null && !waiting!.moves;
 }
 
-/// The note: the last record (or leave) this wallet sent, and the notice that the network dropped
-/// one. Both belong to one staking key, kept beside them: another wallet's are ignored, and both are
-/// cleared when the wallet is removed ([clearNotes]).
-const kLastRecordKey = 'seq.staking.lastRecord';
+/// The notes: the steps (records, leaves) this wallet sent, and the notice that the network dropped
+/// one. Each belongs to one staking key, kept beside it: another wallet's are ignored, and all are
+/// cleared when the wallet is removed ([clearNotes]). A note the chain ended (its record in a block,
+/// or its coin spent by another transaction in a block) is kept, marked with what ended it, until
+/// the kit's ceiling, and is active again whenever a reading no longer finds that in a block.
+const kPoolNotesKey = 'seq.staking.poolNotes';
 const kPoolNoticeKey = 'seq.staking.poolNotice';
+
+/// Where a single note was kept before notes were a list: read once into the list.
+const kLastRecordKey = 'seq.staking.lastRecord';
 
 /// The furthest past the tip a record's expiry can be (the kit's ceiling,
 /// `RECORD_STATEMENT_MAX_EXPIRY_BLOCKS`): a note claiming more is taken as passed.
@@ -101,98 +110,181 @@ class MapNoteStore implements NoteStore {
   Future<void> set(String key, String? value) async => value == null ? v.remove(key) : v[key] = value;
 }
 
+/// The notes as stored, a note kept the earlier way included.
+List<Map<String, dynamic>> _notesIn(NoteStore notes) {
+  try {
+    final raw = notes.get(kPoolNotesKey);
+    if (raw != null) return [for (final n in jsonDecode(raw) as List) Map<String, dynamic>.from(n as Map)];
+    final one = notes.get(kLastRecordKey);
+    if (one != null) return [Map<String, dynamic>.from(jsonDecode(one) as Map)];
+  } catch (_) {}
+  return [];
+}
+
+Future<void> _writeNotes(NoteStore notes, List<Map<String, dynamic>> list) async {
+  await notes.set(kPoolNotesKey, list.isEmpty ? null : jsonEncode(list));
+  if (notes.get(kLastRecordKey) != null) await notes.set(kLastRecordKey, null);
+}
+
+bool _sent(Map<String, dynamic> n) => '${n['txid']}'.isNotEmpty && n['txid'] != null;
+
+/// The newest note of [key] that the chain has not ended, by its place in [list].
+int? _newestActive(List<Map<String, dynamic>> list, String key) {
+  for (var i = list.length - 1; i >= 0; i--) {
+    if (list[i]['key'] == key && list[i]['ended'] == null) return i;
+  }
+  return null;
+}
+
 /// Keep the note of a step of the staking key [key], written before it is sent: its transaction
 /// (empty while not yet known), its expiry (null for a leave, or not yet known), its kind, the
 /// coin it spends ([coin], `txid:vout`), the tip it was sent at ([at]), and the earlier steps of
 /// this wallet that spend the same coin ([prior], from [priorSteps]): whichever of them is in a
-/// block ends the note, with no notice.
+/// block ends the note, with no notice. It takes the place of the newest active note of [key]
+/// when that one was not sent yet or spends the same coin (the step it does again); otherwise it
+/// is kept beside the others.
 Future<void> noteSent(NoteStore notes,
-        {required String key,
-        required String txid,
-        int? expiry,
-        required String kind,
-        required String signer,
-        String? coin,
-        int? at,
-        List<String> prior = const []}) =>
-    notes.set(
-        kLastRecordKey,
-        jsonEncode({
-          'key': key,
-          'txid': txid,
-          'expiry': expiry,
-          'kind': kind,
-          'signer': signer,
-          'coin': coin,
-          'at': at,
-          if (prior.isNotEmpty) 'prior': prior,
-        }));
+    {required String key,
+    required String txid,
+    int? expiry,
+    required String kind,
+    required String signer,
+    String? coin,
+    int? at,
+    List<String> prior = const []}) async {
+  final list = _notesIn(notes);
+  final note = {
+    'key': key,
+    'txid': txid,
+    'expiry': expiry,
+    'kind': kind,
+    'signer': signer,
+    'coin': coin,
+    'at': at,
+    if (prior.isNotEmpty) 'prior': prior,
+  };
+  final i = _newestActive(list, key);
+  if (i != null && (!_sent(list[i]) || (coin != null && list[i]['coin'] == coin))) {
+    list[i] = note;
+  } else {
+    list.add(note);
+  }
+  await _writeNotes(notes, list);
+}
 
-/// The earlier steps of the staking key [key] that spend [coin], as the note has them: the step
-/// noted, and those it was itself done again for. Empty when the note is another coin's.
+/// The earlier steps of the staking key [key] that spend [coin], as the newest active note has
+/// them: the step noted, and those it was itself done again for. Empty when it is another coin's.
 List<String> priorSteps(NoteStore notes, {required String key, required String coin}) {
-  try {
-    final raw = notes.get(kLastRecordKey);
-    if (raw == null) return const [];
-    final n = jsonDecode(raw) as Map<String, dynamic>;
-    if (n['key'] != key || n['coin'] != coin) return const [];
-    final txid = '${n['txid']}';
-    return [
-      ...((n['prior'] as List?) ?? const []).map((e) => '$e'),
-      if (txid.isNotEmpty && txid != 'null') txid,
-    ];
-  } catch (_) {
-    return const [];
+  final list = _notesIn(notes);
+  final i = _newestActive(list, key);
+  if (i == null || list[i]['coin'] != coin) return const [];
+  final n = list[i];
+  return [
+    ...((n['prior'] as List?) ?? const []).map((e) => '$e'),
+    if (_sent(n) && n['txid'] != 'null') '${n['txid']}',
+  ];
+}
+
+/// The notes as they were before a step that the network refused (`notes.get(kPoolNotesKey)`
+/// then): the earlier step they guarded still may be out, so its note stays.
+Future<void> restoreNote(NoteStore notes, String? raw) => notes.set(kPoolNotesKey, raw);
+
+/// A step's ending, said once: the network dropped it at its expiry ([dropped]), or another
+/// transaction of this wallet spent the coin it needed ([spent]).
+enum PoolNotice { dropped, spent }
+
+/// The notice, said once: the first time after a step of the staking key [key] ended without being
+/// mined, which ending; null when there is none to say. A notice that belongs to a note's ending
+/// ([PoolNotice.spent]) is withdrawn when that ending is undone (see [readPoolState]).
+Future<PoolNotice?> takeNotice(NoteStore notes, {required String key}) async {
+  if (notes.get(kPoolNoticeKey) == key) {
+    await notes.set(kPoolNoticeKey, null);
+    return PoolNotice.dropped;
   }
+  final list = _notesIn(notes);
+  for (final n in list) {
+    if (n['key'] == key && n['notice'] == 'spent' && n['told'] != true) {
+      n['told'] = true;
+      await _writeNotes(notes, list);
+      return PoolNotice.spent;
+    }
+  }
+  return null;
 }
 
-/// The note as it was before a step that the network refused: the earlier step it guarded still
-/// may be out, so its note stays.
-Future<void> restoreNote(NoteStore notes, String? raw) => notes.set(kLastRecordKey, raw);
+/// Whether a notice that a step's coin was spent ([PoolNotice.spent]) still stands for the staking
+/// key [key], said or not: once its ending is undone it is withdrawn.
+bool spentNoticeStands(NoteStore notes, {required String key}) =>
+    _notesIn(notes).any((n) => n['key'] == key && n['notice'] == 'spent');
 
-/// The notice, said once: true the first time after the network dropped a step the staking key
-/// [key] sent.
-Future<bool> takeNotice(NoteStore notes, {required String key}) async {
-  final n = notes.get(kPoolNoticeKey) == key;
-  if (n) await notes.set(kPoolNoticeKey, null);
-  return n;
-}
+/// Whether a notice of the staking key [key] waits to be said.
+bool _noticeWaits(NoteStore notes, String key) =>
+    notes.get(kPoolNoticeKey) == key ||
+    _notesIn(notes).any((n) => n['key'] == key && n['notice'] == 'spent' && n['told'] != true);
 
-/// A step that was not sent, or that the network refused: its note goes, as it never was.
+/// A step that was never handed to the network: its note goes, as it never was. Only
+/// [forgetIfNeverSent] calls it, with the evidence.
 Future<void> forgetUnsent(NoteStore notes, {required String key}) async {
-  final raw = notes.get(kLastRecordKey);
-  if (raw == null) return;
-  try {
-    final note = jsonDecode(raw) as Map<String, dynamic>;
-    if (note['key'] == key) await notes.set(kLastRecordKey, null);
-  } catch (_) {
-    await notes.set(kLastRecordKey, null);
+  final list = _notesIn(notes);
+  final i = _newestActive(list, key);
+  if (i == null) return;
+  list.removeAt(i);
+  await _writeNotes(notes, list);
+}
+
+/// After a join that ended in an error: its note is forgotten only when the core says nothing was
+/// handed to the network ([tried] false) AND a reading shows every coin it would have spent
+/// ([coins], `txid:vout`) unspent ([spender]). In every other case the note stays and ends by the
+/// chain's facts. Whether it was forgotten.
+Future<bool> forgetIfNeverSent(NoteStore notes,
+    {required String key,
+    required bool tried,
+    required List<String> coins,
+    required Future<String?> Function(String txid, int vout) spender}) async {
+  if (tried || coins.isEmpty) return false;
+  for (final c in coins) {
+    final parts = c.split(':');
+    if (parts.length != 2) return false;
+    try {
+      if (await spender(parts[0], int.parse(parts[1])) != null) return false;
+    } catch (_) {
+      return false;
+    }
   }
+  await forgetUnsent(notes, key: key);
+  return true;
 }
 
 /// The wallet was removed: nothing of its pool steps stays.
 Future<void> clearNotes(NoteStore notes) async {
+  await notes.set(kPoolNotesKey, null);
   await notes.set(kLastRecordKey, null);
   await notes.set(kPoolNoticeKey, null);
 }
 
-/// [PoolState] from the core's reading ([read]: `core.stakingState`) and the note of the staking
+/// [PoolState] from the core's reading ([read]: `core.stakingState`) and the notes of the staking
 /// key [key], checked against the explorer ([status]: `core.txStatus`, (known, mined); [spender]:
-/// `core.coinSpender`, who spends a coin). Any lookup that fails: unknown.
+/// `core.coinSpender`, who spends a coin; [spentInBlock]: `core.spenderInBlock`, whether that
+/// spender, read and found to spend the coin, names a block; [firstInput]: `core.firstInput`, the
+/// coin a transaction spends first). Any lookup that fails: unknown.
 ///
-/// The note is written before a step is sent, so it covers a step that may be out. It keeps the
-/// record waiting, so no fresh pool step is offered, until a reading shows how it ended: mined;
-/// or, where this network's nodes drop a record at its expiry ([bindHeight] known and reached),
-/// the expiry reached; or, before that, the coin it spends spent by another transaction that is in
-/// a block. A note without its transaction or its coin, or one whose end is never read, ends at
-/// the kit's ceiling past the tip it was sent at. A leave the explorer holds reads as leaving.
-/// When a record ends without being mined, the notice is written once, by the reading that
-/// removes the note.
+/// A note is written before a step is sent, so it covers a step that may be out. It keeps the
+/// record waiting, so no fresh pool step is offered, until a reading shows how it ended: its record
+/// in a block; or its coin spent by another transaction that is in a block (read on every reading,
+/// the spender corroborated); or, where this network's nodes drop a record at its expiry
+/// ([bindHeight] known and reached), the expiry reached; at the latest, the kit's ceiling past the
+/// tip it was sent at. An ending by a block is kept and read again on every reading: a block can
+/// be replaced (every block follows a Bitcoin block), and then the note is active again exactly as
+/// it was. A leave the explorer holds reads as leaving. A record the network dropped at its expiry
+/// is said once, by the reading that removes its note. Where several notes are active, the newest
+/// one's state shows and each guards.
 Future<PoolState> readPoolState({
   required String key,
   required Future<core.StakingStateRead> Function() read,
   required Future<(bool, bool)> Function(String txid) status,
   required Future<String?> Function(String txid, int vout) spender,
+  required Future<bool> Function(String spender, String coinTxid, int vout) spentInBlock,
+  Future<String?> Function(String txid)? firstInput,
   required NoteStore notes,
   int? bindHeight = kStatementsBindHeight,
 }) async {
@@ -211,33 +303,67 @@ Future<PoolState> readPoolState({
       : r.waiting != null
           ? PoolState(PoolPhase.waiting, waiting: waitingOf(r.waiting), tip: r.tip)
           : PoolState(PoolPhase.none, tip: r.tip);
-  final raw = notes.get(kLastRecordKey);
-  Map<String, dynamic>? note;
-  try {
-    note = raw == null ? null : jsonDecode(raw) as Map<String, dynamic>;
-  } catch (_) {
-    note = null;
-  }
-  if (raw != null && note == null) await notes.set(kLastRecordKey, null);
-  if (note != null && note['key'] == key) {
+  final raw = notes.get(kPoolNotesKey) ?? notes.get(kLastRecordKey);
+  final list = _notesIn(notes);
+  if (raw != null && list.isEmpty) await _writeNotes(notes, list);
+  final drop = <int>{};
+  var changed = false;
+  var dropped = false;
+  // The newest active note's waiting step, and every active note's transaction: where the reading
+  // shows an older step of this wallet waiting, the newer one's state is shown.
+  WaitingStep? newest;
+  final active = <String>{};
+  for (var i = list.length - 1; i >= 0; i--) {
+    final note = list[i];
+    if (note['key'] != key) continue;
     final txid = '${note['txid']}';
+    final sent = txid.isNotEmpty && txid != 'null';
     final kind = '${note['kind']}';
     final expiry = (note['expiry'] as num?)?.toInt();
     final at = (note['at'] as num?)?.toInt() ?? (expiry == null ? null : expiry - 144);
+    // Past the kit's ceiling for an expiry, counted from the tip it was sent at, or claiming an
+    // expiry beyond that ceiling: it guards nothing, and an ending kept that long goes too.
+    final pastCeiling =
+        at == null || r.tip > at + kMaxExpiryBlocks || (expiry != null && expiry > at + kMaxExpiryBlocks);
+    if (pastCeiling) {
+      drop.add(i);
+      continue;
+    }
+    // A note written before its coin was named: the coin its own transaction spends first.
+    if (note['coin'] is! String && sent && firstInput != null) {
+      try {
+        final c = await firstInput(txid);
+        if (c != null) {
+          note['coin'] = c;
+          changed = true;
+        }
+      } catch (_) {/* the coin stays unknown this reading */}
+    }
     final coin = note['coin'] is String ? (note['coin'] as String).split(':') : null;
-    // Removed only by the reading that still finds this same note: one notice, never two.
-    Future<bool> remove() async {
-      if (notes.get(kLastRecordKey) != raw) return false;
-      await notes.set(kLastRecordKey, null);
-      return true;
+    final hasCoin = coin != null && coin.length == 2;
+    // An ending by a block, read again: still in a block, it stands; otherwise the note is active
+    // again exactly as it was.
+    final ended = note['ended'];
+    if (ended is Map) {
+      final by = '${ended['by']}';
+      final bool stands;
+      try {
+        stands = by == txid
+            ? (await status(txid)).$2
+            : hasCoin && await spentInBlock(by, coin[0], int.tryParse(coin[1]) ?? 0);
+      } catch (_) {
+        return const PoolState(PoolPhase.unknown);
+      }
+      if (stands) continue;
+      // Undone: the note is active again, and the notice its ending gave is withdrawn.
+      note
+        ..remove('ended')
+        ..remove('notice')
+        ..remove('told');
+      changed = true;
     }
-
-    Future<void> dropped() async {
-      if (await remove() && kind != 'leave') await notes.set(kPoolNoticeKey, key);
-    }
-
     var st = (false, false);
-    if (txid.isNotEmpty && txid != 'null') {
+    if (sent) {
       try {
         st = await status(txid);
       } catch (_) {
@@ -245,73 +371,96 @@ Future<PoolState> readPoolState({
       }
     }
     final (known, mined) = st;
-    // Past the kit's ceiling for an expiry, counted from the tip it was sent at, or claiming an
-    // expiry beyond that ceiling: it guards nothing.
-    final pastCeiling =
-        at == null || r.tip > at + kMaxExpiryBlocks || (expiry != null && expiry > at + kMaxExpiryBlocks);
     final binds = bindHeight != null && r.tip + 1 >= bindHeight && expiry != null;
     final prior = ((note['prior'] as List?) ?? const []).map((e) => '$e').toSet();
     // The coin it spends, read on every reading: once another transaction that spends it is in a
-    // block, this step can no longer go through. An explorer that does not show the step, or shows
-    // the coin unspent, may lag, so only that ends it before records expire.
+    // block (read, and found to spend it), this step can no longer go through. An explorer that
+    // does not show the step, or shows the coin unspent, may lag, so only that ends it before
+    // records expire.
     String? by;
     var otherMined = false;
-    if (!mined && !pastCeiling && coin != null && coin.length == 2) {
+    if (!mined && hasCoin) {
       try {
         by = await spender(coin[0], int.tryParse(coin[1]) ?? 0);
-        if (by != null && by != txid) otherMined = (await status(by)).$2;
+        if (by != null && by != txid) otherMined = await spentInBlock(by, coin[0], int.tryParse(coin[1]) ?? 0);
       } catch (_) {
         return const PoolState(PoolPhase.unknown);
       }
     }
     // The last block it could be in: its expiry, or for a leave (which has none) a day past the tip
     // it was sent at.
-    final last = expiry ?? (at == null ? null : at + 144);
-    // The note's record: still possible ("waits"), or ended ("gone"), or not yet read.
+    final last = expiry ?? at + 144;
     bool? waits;
     int? unsureUntil;
     if (mined) {
-      await remove();
-    } else if (pastCeiling) {
-      await remove();
+      // Mined. (A notice an earlier ending gave was withdrawn when that ending was undone.)
+      note['ended'] = {'by': txid};
+      changed = true;
     } else if (otherMined) {
-      // An earlier step of this wallet on the same coin went through: nothing was dropped.
-      if (prior.contains(by)) {
-        await remove();
-      } else {
-        await dropped();
+      // Another transaction of this wallet spent its coin: an earlier step done again went through
+      // (nothing to say), or anything else (said once: this wallet spent the coin it needed).
+      note['ended'] = {'by': by};
+      if (!prior.contains(by) && kind != 'leave') {
+        note
+          ..['notice'] = 'spent'
+          ..['told'] = false;
       }
+      changed = true;
     } else if (binds) {
       if (r.tip < expiry) {
         waits = true;
-      } else if (known) {
-        await remove();
       } else {
-        await dropped();
+        drop.add(i);
+        if (!known && kind != 'leave') dropped = true;
       }
     } else {
       waits = true;
-      if (!known && last != null && r.tip >= last) unsureUntil = at + kMaxExpiryBlocks;
+      if (!known && r.tip >= last) unsureUntil = at + kMaxExpiryBlocks;
     }
     if (waits == true) {
+      active.add(txid);
+      if (kind != 'leave' && newest == null && active.length == 1) {
+        newest = WaitingStep(txid: txid, signer: '${note['signer']}', expiry: expiry, moves: kind == 'move', unseen: !known);
+      }
       if (kind == 'leave') {
         if (state.phase == PoolPhase.none || state.phase == PoolPhase.inPool) {
-          state = PoolState(PoolPhase.leaving, record: state.record, tip: r.tip, unsureUntil: unsureUntil);
+          state = PoolState(PoolPhase.leaving, record: state.record, tip: r.tip, unsureUntil: unsureUntil, wayOut: hasCoin);
         }
       } else {
         final w = WaitingStep(txid: txid, signer: '${note['signer']}', expiry: expiry, moves: kind == 'move', unseen: !known);
         if (state.phase == PoolPhase.none) {
-          state = PoolState(PoolPhase.waiting, waiting: w, tip: r.tip, unsureUntil: unsureUntil);
+          state = PoolState(PoolPhase.waiting, waiting: w, tip: r.tip, unsureUntil: unsureUntil, wayOut: hasCoin);
         }
         if (state.phase == PoolPhase.inPool && state.waiting == null) {
-          state = PoolState(PoolPhase.inPool, record: state.record, waiting: w, tip: r.tip, unsureUntil: unsureUntil);
+          state = PoolState(PoolPhase.inPool,
+              record: state.record, waiting: w, tip: r.tip, unsureUntil: unsureUntil, wayOut: hasCoin);
         }
       }
     }
   }
-  final notice = notes.get(kPoolNoticeKey) == key;
+  final shown = state.waiting;
+  final n = newest;
+  if (state.phase == PoolPhase.waiting && n != null && shown != null && shown.txid != n.txid && active.contains(shown.txid)) {
+    state = PoolState(PoolPhase.waiting,
+        waiting: WaitingStep(
+            txid: n.txid, signer: n.signer, expiry: n.expiry, moves: n.moves, unseen: n.unseen, vout: shown.vout, value: shown.value),
+        tip: state.tip,
+        unsureUntil: state.unsureUntil,
+        wayOut: state.wayOut);
+  }
+  // Written only by the reading that still finds the notes as it read them: one notice, never two.
+  if ((changed || drop.isNotEmpty) && (notes.get(kPoolNotesKey) ?? notes.get(kLastRecordKey)) == raw) {
+    await _writeNotes(notes, [for (var i = 0; i < list.length; i++) if (!drop.contains(i)) list[i]]);
+    if (dropped) await notes.set(kPoolNoticeKey, key);
+  }
+  final notice = _noticeWaits(notes, key);
   return PoolState(state.phase,
-      record: state.record, waiting: state.waiting, tip: state.tip, notice: notice, unsureUntil: state.unsureUntil);
+      record: state.record,
+      waiting: state.waiting,
+      tip: state.tip,
+      notice: notice,
+      unsureUntil: state.unsureUntil,
+      wayOut: state.wayOut);
 }
 
 /// The record whose Sequence token counts at the staking key in the balance: the one in force, or

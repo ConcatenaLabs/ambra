@@ -157,6 +157,10 @@ class StakeWords {
   static const noticeDropped =
       'A step with a pool did not go through: the network dropped it. Nothing more was paid for it. You can try '
       'again.';
+  // Said once when another transaction of this wallet spent the coin a step needed (all of its tSEQ
+  // sent to itself, or the step done from another device).
+  static const noticeSpent =
+      'A step with a pool will not go through: this wallet spent the coin it needed. Nothing more was paid for it.';
   // A pool that would hold a third or more of all stake with this wallet's stake in it.
   static String poolLarge(String pct) => 'With your stake in it, this pool would hold $pct of all stake: a third or more.';
   static String poolLargeNow(String pct) => 'With your stake in it, this pool holds $pct of all stake: a third or more.';
@@ -331,6 +335,7 @@ class StakeWords {
         stepNotNow,
         sentNotSure,
         noticeDropped,
+        noticeSpent,
         poolLarge('35.3%'),
         poolLargeNow('35.3%'),
         ratesReading,

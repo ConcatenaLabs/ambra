@@ -245,7 +245,7 @@ class _RescueFeeSheetState extends State<_RescueFeeSheet> {
             mnemonic: m, esploraUrl: Backend.esplora, txid: widget.tx.txid, feeRateSatKvb: rate, feeAsset: feeAsset);
       } else {
         pset = await core.buildCpfpTx(
-            mnemonic: m, esploraUrl: Backend.esplora, parentTxid: widget.tx.txid, feeRateSatKvb: rate, feeAsset: feeAsset);
+            mnemonic: m, esploraUrl: Backend.esplora, parentTxid: widget.tx.txid, feeRateSatKvb: rate, feeAsset: feeAsset, maxFee: null);
       }
       final signed = await core.signPset(mnemonic: m, pset: pset);
       final txid = await core.finalizeAndBroadcast(mnemonic: m, esploraUrl: Backend.esplora, pset: signed);

@@ -1020,16 +1020,22 @@ class _PoolSectionState extends State<_PoolSection> {
     if (m != null) {
       final st = boardReadState(await readPoolStateLive(m, await _probeSigners()), boardRead: boardRead);
       if (st.phase != PoolPhase.unknown) StakeHoldings.instance.setDelegation(countedRecord(st));
-      var notice = false;
-      if (st.notice && !_noticeShown) {
-        notice = await takeNotice(await PrefsNoteStore.open(), key: await core.stakerPublicKey(mnemonic: m));
-      }
+      final key = await core.stakerPublicKey(mnemonic: m);
+      final notes = await PrefsNoteStore.open();
+      PoolNotice? notice;
+      if (st.notice && !_noticeShown) notice = await takeNotice(notes, key: key);
+      // A notice whose ending was undone (its block replaced) is withdrawn, said or not.
+      final withdrawn = _status == StakeWords.noticeSpent && !spentNoticeStands(notes, key: key);
       if (mounted) {
         setState(() {
           _state = st;
-          if (notice) {
+          if (withdrawn) {
+            _status = null;
+            _noticeShown = false;
+          }
+          if (notice != null) {
             _noticeShown = true;
-            _status = StakeWords.noticeDropped;
+            _status = notice == PoolNotice.spent ? StakeWords.noticeSpent : StakeWords.noticeDropped;
           }
         });
       }
@@ -1283,23 +1289,30 @@ class _PoolSectionState extends State<_PoolSection> {
       final coin = plan.coin;
       await noteSent(notes,
           key: key, txid: '', kind: 'join', signer: target, coin: coin == null ? null : '${coin.txid}:${coin.vout}', at: _state?.tip);
-      final core.SentRecord sent;
+      final core.JoinSent out;
       try {
-        sent = await _join(m, target, plan, now);
+        out = await _join(m, target, plan, now);
       } catch (_) {
-        // The core answers with an error only when the membership is not out: nothing was sent,
-        // or the network refused it.
-        await forgetUnsent(notes, key: key);
+        // An error from the core means nothing was handed to the network: the note goes only when a
+        // reading shows the coins the join would have spent unspent; otherwise it ends by the
+        // chain's facts.
+        await forgetIfNeverSent(notes,
+            key: key,
+            tried: false,
+            coins: coin != null ? ['${coin.txid}:${coin.vout}'] : plan.paymentCoins,
+            spender: (t, v) => core.coinSpender(esploraUrl: Backend.esplora, txid: t, vout: v));
         rethrow;
       }
-      await noteSent(await PrefsNoteStore.open(),
-          key: await core.stakerPublicKey(mnemonic: m),
-          txid: sent.txid,
-          expiry: sent.expiry,
-          kind: 'join',
-          signer: target,
-          coin: sent.spends,
-          at: _state?.tip);
+      // Handed to the network: the note names the record and its coin, whatever the answer.
+      final sent = out.record;
+      await noteSent(notes,
+          key: key, txid: sent.txid, expiry: sent.expiry, kind: 'join', signer: target, coin: sent.spends, at: _state?.tip);
+      final refused = out.refused;
+      if (refused != null) {
+        await _failed(refused);
+        await _load();
+        return false;
+      }
       _snack(plain ? StakeWords.joined(name) : 'Delegated · ${sent.txid.substring(0, 16)}…');
       await _load();
       await StakeHoldings.instance.refresh(m, force: true, readDelegation: false);
@@ -1368,7 +1381,7 @@ class _PoolSectionState extends State<_PoolSection> {
       final coin = '${d.txid}:${d.vout}';
       // A step done again keeps the earlier ones on the same membership: whichever is in a block
       // ends the note.
-      final before = notes.get(kLastRecordKey);
+      final before = notes.get(kPoolNotesKey);
       // Noted before it is sent: a step that may be out is never taken for one that is not.
       await noteSent(notes,
           key: key,
@@ -1404,7 +1417,7 @@ class _PoolSectionState extends State<_PoolSection> {
   /// A first delegation, exactly as [plan] says: from the coin at the staking address it names, or
   /// with its payment and then the record, both signed before either is sent. The core refuses a
   /// plan the chain no longer matches ([_isChanged]).
-  Future<core.SentRecord> _join(String m, String target, core.JoinPlan plan, core.FeeAsset fee) async {
+  Future<core.JoinSent> _join(String m, String target, core.JoinPlan plan, core.FeeAsset fee) async {
     final ok = await WalletRepository.instance.requirePaymentAuth();
     if (!ok) throw Exception('Authentication failed or cancelled.');
     if (plan.coin != null) {
@@ -1479,11 +1492,14 @@ class _PoolSectionState extends State<_PoolSection> {
       final key = await core.stakerPublicKey(mnemonic: m);
       final notes = await PrefsNoteStore.open();
       final coin = '${d.txid}:${d.vout}';
-      final before = notes.get(kLastRecordKey);
+      final before = notes.get(kPoolNotesKey);
+      final leaveId = await core.txIdOf(txHex: raw);
+      // The most its review showed the speed-up may add: the speed-up never pays more.
+      await SpeedUpService.instance.capFor(leaveId, leaveSpeedUpMost(rate: fee.rate, paid: paid), at: _state?.tip);
       // Noted before it is sent: a step that may be out is never taken for one that is not.
       await noteSent(notes,
           key: key,
-          txid: await core.txIdOf(txHex: raw),
+          txid: leaveId,
           kind: 'leave',
           signer: d.signer,
           coin: coin,

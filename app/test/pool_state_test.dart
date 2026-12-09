@@ -44,6 +44,7 @@ Future<PoolState> readWith(
       read: () async => r ?? (throw Exception('the explorer answered 503')),
       status: (t) async => statusFails ? throw Exception('503') : (t == spentBy ? spenderStatus : status),
       spender: (_, _) async => spenderFails ? throw Exception('503') : spentBy,
+      spentInBlock: (t, _, _) async => statusFails ? throw Exception('503') : (t == spentBy ? spenderStatus : status).$2,
       notes: notes ?? MapNoteStore(),
       bindHeight: bindHeight,
     );
@@ -144,13 +145,14 @@ void main() {
       expect(s.canJoin, isFalse);
     });
 
-    test('mined: the note is dropped, nothing said', () async {
+    test('mined: the note ends, kept with what ended it, nothing said', () async {
       final notes = MapNoteStore();
       await noteSent(notes, key: kKey, txid: 'j1', expiry: 500, kind: 'join', signer: sig('aa'));
       final s = await readWith(st(live: record(sig('aa')), tip: 101), notes: notes, status: (true, true));
       expect(s.phase, PoolPhase.inPool);
+      expect(s.waiting, isNull);
       expect(s.notice, isFalse);
-      expect(notes.get(kLastRecordKey), isNull);
+      expect((jsonDecode(notes.get(kPoolNotesKey)!) as List).single['ended'], {'by': 'j1'});
     });
 
     test('dropped by the network: one sentence, once; then a join is offered again', () async {
@@ -161,8 +163,8 @@ void main() {
       final s = await readWith(st(tip: 500), notes: notes);
       expect(s.phase, PoolPhase.none);
       expect(s.notice, isTrue);
-      expect(await takeNotice(notes, key: kKey), isTrue);
-      expect(await takeNotice(notes, key: kKey), isFalse, reason: 'said once');
+      expect(await takeNotice(notes, key: kKey), isNotNull);
+      expect(await takeNotice(notes, key: kKey), isNull, reason: 'said once');
       final again = await readWith(st(tip: 502), notes: notes);
       expect(again.notice, isFalse);
       expect(again.canJoin, isTrue);
@@ -183,7 +185,7 @@ void main() {
           notes: notes, spentBy: 'm2', spenderStatus: (true, true));
       expect(s.phase, PoolPhase.inPool);
       expect(s.notice, isFalse);
-      expect(notes.get(kLastRecordKey), isNull);
+      expect((jsonDecode(notes.get(kPoolNotesKey)!) as List).single['ended'], {'by': 'm2'});
     });
 
     test('a record the explorer holds but the other lookups missed still waits (a partial read)', () async {
@@ -201,8 +203,8 @@ void main() {
       final s = await readWith(st(tip: 100), notes: notes);
       expect(s.phase, PoolPhase.none);
       expect(s.notice, isFalse);
-      expect(await takeNotice(notes, key: kKey), isFalse);
-      expect(notes.get(kLastRecordKey), isNotNull, reason: 'the other wallet\'s');
+      expect(await takeNotice(notes, key: kKey), isNull);
+      expect(notes.get(kPoolNotesKey), isNotNull, reason: 'the other wallet\'s');
     });
 
     test('a note claiming an expiry past the kit\'s ceiling guards nothing', () async {
@@ -222,24 +224,25 @@ void main() {
           read: () async => st(tip: 501),
           status: (_) => late.future,
           spender: (_, _) async => null,
+          spentInBlock: (_, _, _) async => false,
           notes: notes,
           bindHeight: 1);
       final first = await readWith(st(tip: 501), notes: notes);
       expect(first.notice, isTrue);
-      expect(await takeNotice(notes, key: kKey), isTrue, reason: 'the screen says it');
+      expect(await takeNotice(notes, key: kKey), isNotNull, reason: 'the screen says it');
       late.complete((false, false));
       await second;
-      expect(await takeNotice(notes, key: kKey), isFalse, reason: 'said once');
+      expect(await takeNotice(notes, key: kKey), isNull, reason: 'said once');
     });
 
     test('two readings at once say the notice once', () async {
       final notes = MapNoteStore();
       await noteSent(notes, key: kKey, txid: 'j1', expiry: 500, kind: 'join', signer: sig('aa'));
       final both = await Future.wait([readWith(st(tip: 501), notes: notes), readWith(st(tip: 501), notes: notes)]);
-      expect(both.every((s) => s.notice), isTrue);
-      expect(await takeNotice(notes, key: kKey), isTrue);
+      expect(both.any((s) => s.notice), isTrue);
+      expect(await takeNotice(notes, key: kKey), isNotNull);
       // The second reading found the note already removed, so it wrote no second notice.
-      expect(await takeNotice(notes, key: kKey), isFalse);
+      expect(await takeNotice(notes, key: kKey), isNull);
       expect((await readWith(st(tip: 502), notes: notes)).notice, isFalse);
     });
 
@@ -262,9 +265,9 @@ void main() {
     test('the note holds only the last record: what kind, where to, its own expiry', () async {
       final notes = MapNoteStore();
       await noteSent(notes, key: kKey, txid: 'm1', expiry: 812, kind: 'move', signer: sig('bb'));
-      expect(jsonDecode(notes.get(kLastRecordKey)!),
-          {'key': kKey, 'txid': 'm1', 'expiry': 812, 'kind': 'move', 'signer': sig('bb'), 'coin': null, 'at': null});
-      expect(notes.v.keys, [kLastRecordKey]);
+      expect(jsonDecode(notes.get(kPoolNotesKey)!),
+          [{'key': kKey, 'txid': 'm1', 'expiry': 812, 'kind': 'move', 'signer': sig('bb'), 'coin': null, 'at': null}]);
+      expect(notes.v.keys, [kPoolNotesKey]);
     });
   });
 
@@ -293,7 +296,7 @@ void main() {
       final s = await readWith(st(tip: 900), notes: notes, bindHeight: null, spentBy: null);
       expect(s.phase, PoolPhase.waiting);
       expect(s.canJoin, isFalse, reason: 'no second payment');
-      expect(notes.get(kLastRecordKey), isNotNull);
+      expect(notes.get(kPoolNotesKey), isNotNull);
     });
 
     test('the coin spent by another transaction not yet in a block: still waiting', () async {
@@ -307,14 +310,16 @@ void main() {
       final s = await readWith(st(tip: 900), notes: notes, bindHeight: null, spentBy: 'other', spenderStatus: (true, true));
       expect(s.canJoin, isTrue);
       expect(s.notice, isTrue);
-      expect(notes.get(kLastRecordKey), isNull);
+      expect(await takeNotice(notes, key: kKey), PoolNotice.spent);
+      expect(await takeNotice(notes, key: kKey), isNull, reason: 'once');
+      expect((jsonDecode(notes.get(kPoolNotesKey)!) as List).single['ended'], {'by': 'other'});
     });
 
     test('the coin cannot be read: could not read', () async {
       final notes = await sent();
       final s = await readWith(st(tip: 900), notes: notes, bindHeight: null, spenderFails: true);
       expect(s.phase, PoolPhase.unknown);
-      expect(notes.get(kLastRecordKey), isNotNull);
+      expect(notes.get(kPoolNotesKey), isNotNull);
     });
 
     test('a note written before its send, its transaction not yet known: guarded until the ceiling', () async {
@@ -326,11 +331,11 @@ void main() {
     test('a step not sent, or refused by the network: its note goes as if never written', () async {
       final notes = await sent(txid: '');
       await forgetUnsent(notes, key: kKey);
-      expect(notes.get(kLastRecordKey), isNull);
+      expect(notes.get(kPoolNotesKey), isNull);
       final other = MapNoteStore();
       await noteSent(other, key: sig('77'), txid: '', kind: 'join', signer: sig('aa'), at: 1);
       await forgetUnsent(other, key: kKey);
-      expect(other.get(kLastRecordKey), isNotNull, reason: 'another wallet\'s note stays');
+      expect(other.get(kPoolNotesKey), isNotNull, reason: 'another wallet\'s note stays');
     });
 
     test('where records expire, the expiry still ends it', () async {

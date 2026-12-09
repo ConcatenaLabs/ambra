@@ -107,6 +107,12 @@
 //! wallet's tSEQ to itself ends a join it cannot tell the fate of; a move or a
 //! leave done again goes through once, in either order.
 //!
+//! `an_ending_is_undone_by_a_replaced_block`, `a_leave_speed_up_stays_within_its_review` and
+//! `a_join_refused_after_its_payment_says_so` run on the same three chains: an ending by a block
+//! is undone when the block is replaced (recorded as tapes for the app's note reading); a leave's
+//! speed-up never pays more than its review showed; a join refused after its payment went out
+//! says so rather than failing.
+//!
 //! `max_drains_the_coins_behind_the_figure`: Max of the Sequence token drains
 //! exactly the coins behind the Send screen's figure, with no change and nothing
 //! blinded: several coins, one, right after the wallet's own send, a confidential
@@ -316,6 +322,22 @@ fn node_has_the_rule() -> bool {
     String::from_utf8_lossy(&help.stdout).contains("-posstakeauthheight=")
 }
 
+/// Every file under `dir`.
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = vec![];
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                out.extend(walk(&p));
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
 impl Node {
     fn start(name: &str, chain_args: Vec<String>) -> Node {
         let exe = std::env::var("SEQUENTIAD_EXEC")
@@ -396,12 +418,47 @@ impl Node {
                 match try_rpc(self.port, "generateposblock", json!([w])) {
                     Ok(r) => return r,
                     Err(e) if e.contains("not a registered staker for the current slot") => {}
-                    Err(e) => panic!("generateposblock: {e}"),
+                    Err(e) => {
+                        // The node's own reason, from its log, beside the RPC's.
+                        let mut why = String::new();
+                        for entry in walk(&self.dir) {
+                            if entry.ends_with("debug.log") {
+                                let log = std::fs::read_to_string(&entry).unwrap_or_default();
+                                let lines: Vec<&str> = log.lines().collect();
+                                why = lines[lines.len().saturating_sub(12)..].join("\n");
+                            }
+                        }
+                        panic!("generateposblock: {e}\n{why}")
+                    }
                 }
             }
             std::thread::sleep(Duration::from_millis(500));
         }
         panic!("no key of {} leads a slot", wifs.split('|').count());
+    }
+
+    /// Produce a block that replaces one this node invalidated: the node signs no rival at that
+    /// height until one round has passed without a certificate for the block it signed, so the
+    /// request is made again until that round is over.
+    fn produce_rival(&self, staker_wif: &str) -> Vec<Txid> {
+        for _ in 0..120 {
+            match try_rpc(self.port, "generateposblock", json!([staker_wif])) {
+                Err(e) if e.contains("signs no other block there") || e.contains("not a registered staker for the current slot") => {
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                Err(e) => panic!("generateposblock: {e}"),
+                Ok(r) => {
+                    let hash = r["hash"].as_str().unwrap().to_string();
+                    return self.rpc("getblock", json!([hash, 1]))["tx"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|t| Txid::from_str(t.as_str().unwrap()).unwrap())
+                        .collect();
+                }
+            }
+        }
+        panic!("no rival block within a minute")
     }
 
     /// Produce one block as the chain's staker, from the mempool. Returns the
@@ -689,7 +746,9 @@ fn chain_txs(port: u16) -> Vec<(Json, Option<u32>)> {
         let hash = try_rpc(port, "getblockhash", json!([h])).unwrap();
         let block = try_rpc(port, "getblock", json!([hash, 2])).unwrap();
         for tx in block["tx"].as_array().unwrap() {
-            out.push((tx.clone(), Some(h as u32)));
+            let mut tx = tx.clone();
+            tx["blockhash"] = hash.clone();
+            out.push((tx, Some(h as u32)));
         }
     }
     for txid in try_rpc(port, "getrawmempool", json!([]))
@@ -721,6 +780,15 @@ fn status(height: Option<u32>) -> Json {
     }
 }
 
+/// [`status`] of a transaction, naming its block as the real explorer does.
+fn status_of(tx: &Json, height: Option<u32>) -> Json {
+    let mut s = status(height);
+    if height.is_some() && tx["blockhash"].is_string() {
+        s["block_hash"] = tx["blockhash"].clone();
+    }
+    s
+}
+
 /// A node transaction in Esplora's shape: the fields Ambra reads.
 fn esplora_tx(tx: &Json, height: Option<u32>) -> Json {
     let vout: Vec<Json> = tx["vout"]
@@ -738,7 +806,7 @@ fn esplora_tx(tx: &Json, height: Option<u32>) -> Json {
             e
         })
         .collect();
-    json!({"txid": tx["txid"], "vout": vout, "status": status(height)})
+    json!({"txid": tx["txid"], "vout": vout, "status": status_of(tx, height)})
 }
 
 /// Script hashes whose `/utxo` lookup answers 503 on the explorer of the node at
@@ -828,8 +896,12 @@ fn route(port: u16, method: &str, path: &str, body: &str) -> (&'static str, Stri
         }
         // As the real explorer answers it: "unconfirmed" for a transaction it does not hold.
         ("GET", ["tx", txid, "status"]) => {
-            let h = chain_txs(port).iter().find(|(t, _)| t["txid"].as_str() == Some(txid)).and_then(|(_, h)| *h);
-            ("200 OK", status(h).to_string())
+            let found = chain_txs(port).into_iter().find(|(t, _)| t["txid"].as_str() == Some(txid));
+            let s = match &found {
+                Some((t, h)) => status_of(t, *h),
+                None => status(None),
+            };
+            ("200 OK", s.to_string())
         }
         ("GET", ["tx", txid, "outspend", vout]) => {
             let vout: u32 = vout.parse().unwrap();
@@ -3079,8 +3151,8 @@ fn the_way_out_ends_a_join() {
 
 /// A move done again (the earlier one past its last block, its fate not known): the new move spends
 /// the same membership, so at most one is in a block, in either order. The earlier one still with
-/// the network: the one done again is refused as a conflict (the wallet then says the earlier one
-/// waits). The earlier one gone: the one done again goes through. The one done again with the
+/// the network and the new one paying no more: the new one is refused as a conflict (the wallet
+/// then says the earlier one waits); one paying more would replace it. The earlier one gone: the one done again goes through. The one done again with the
 /// network and the earlier one mined: the earlier holds, the other is gone. In each, the coin reads
 /// as spent by the one in a block. A leave done again behaves the same.
 #[test]
@@ -3167,6 +3239,259 @@ fn a_step_done_again_goes_through_once() {
         assert_eq!(spent_by(&rec), l1_id.to_string());
         assert_eq!(node.delegation_of(&staker), None);
         println!("{rule}: done again in each order, one went through each time: {m1_id}, {m4_id}, {m5_id}, {l1_id}");
+    }
+}
+
+/// One phase of a reading as the explorer answered it, for the app's note reading to replay
+/// (`app/test/tapes/`): the core's reading, and what the explorer says of each transaction and of
+/// the note's coin.
+fn tape_phase(ambra: &mut Ambra, esplora: &KitEsplora, probes: &[&[u8]], name: &str, txids: &[&str], coin: (&str, u32)) -> Json {
+    ambra.wollet = esplora.scanned(ambra.chain.network);
+    let r = read_state(ambra, probes);
+    let status: serde_json::Map<String, Json> = txids
+        .iter()
+        .map(|t| {
+            let (k, m) = staking::tx_status(&ambra.esplora, t).unwrap();
+            (t.to_string(), json!([k, m]))
+        })
+        .collect();
+    let by = staking::coin_spender(&ambra.esplora, coin.0, coin.1).unwrap();
+    let in_block = by.as_ref().map(|b| match staking::spender_in_block(&ambra.esplora, b, coin.0, coin.1) {
+        Ok(v) => json!(v),
+        Err(_) => json!("error"),
+    });
+    json!({
+        "phase": name,
+        "read": {
+            "tip": r.tip,
+            "live": r.live.as_ref().map(|l| json!({ "txid": l.txid, "vout": l.vout, "value": l.value, "signer": l.signer, "confirmed": l.confirmed })),
+            "waiting": r.waiting.as_ref().map(|w| json!({ "txid": w.txid, "signer": w.signer, "expiry": w.expiry, "moves": w.moves, "vout": w.vout, "value": w.value })),
+        },
+        "status": status,
+        "spender": by,
+        "inBlock": in_block,
+    })
+}
+
+/// Write a tape when `STAKE_RECORDS_TAPES` names a folder.
+fn write_tape(name: &str, tape: &Json) {
+    if let Ok(dir) = std::env::var("STAKE_RECORDS_TAPES") {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(Path::new(&dir).join(format!("{name}.json")), serde_json::to_string_pretty(tape).unwrap()).unwrap();
+    }
+}
+
+/// An ending by a block is undone when that block is replaced. A join's record mined, then its
+/// block replaced: the record is back in the mempool and reads as waiting, then is mined again. A
+/// join's coin spent by another transaction in a block (all of the wallet's tSEQ sent to itself),
+/// then that block replaced: the spender is back in the mempool, read as spending the coin and in
+/// no block; the record then takes its place and is mined. The spender is corroborated: read, it
+/// spends the coin and names a block, or not; named for another coin, it is could not read. Each
+/// phase is recorded for the app's reading of its note.
+#[test]
+fn an_ending_is_undone_by_a_replaced_block() {
+    for (i, (rule, extra)) in rule_configs().into_iter().enumerate() {
+        let (producer_sk, producer_pub) = random_key();
+        let producer = wif(&producer_sk);
+        // A second producer makes the replacing blocks: a member never signs two blocks at one
+        // height.
+        let (other_sk, other_pub) = random_key();
+        let other_producer = wif(&other_sk);
+        let mut extra = extra.clone();
+        extra.push(format!("-staker={}:{}", other_pub.to_hex(), COIN));
+        let mut node = Node::start(&format!("ambra_replaced_block_{i}"), chain_args(&producer_pub, &extra));
+        let mut ambra = Ambra::new(&node, 1, String::new());
+        fund(&mut node, &mut ambra, &producer);
+        bond(&node, &mut ambra, &producer);
+        let esplora = KitEsplora::start(&node);
+        let net = ambra.chain.network;
+        let staker = ambra.staker.clone();
+
+        // A: the record mined, its block replaced, mined again.
+        let (_, pool) = random_key();
+        ambra.wollet = esplora.scanned(net);
+        let shape = staking::plan_join(&ambra.key_coins(), &ambra.fee);
+        let pay = ambra.pay_as_the_app(shape.payment);
+        let at = node.tip();
+        let t = staking::try_join_with_signed(&ambra.chain, &ambra.esplora, &pay, &ambra.staker_secret, &pool, &ambra.fee, &shape)
+            .unwrap();
+        assert!(t.refused.is_none());
+        let coin = (t.coin.txid.to_string(), t.coin.vout);
+        let rec = t.record.clone();
+        let mined_block = node.produce(&producer);
+        assert!(mined_block.iter().any(|x| x.to_string() == rec));
+        let txids = [rec.as_str()];
+        let mut phases = vec![tape_phase(&mut ambra, &esplora, &[&pool], "mined", &txids, (&coin.0, coin.1))];
+        let best = node.rpc("getbestblockhash", json!([])).as_str().unwrap().to_string();
+        node.rpc("invalidateblock", json!([best]));
+        assert_eq!(staking::tx_status(&ambra.esplora, &rec).unwrap(), (true, false), "{rule}: back in the mempool");
+        phases.push(tape_phase(&mut ambra, &esplora, &[&pool], "replaced", &txids, (&coin.0, coin.1)));
+        let again = node.produce_rival(&other_producer);
+        assert!(again.iter().any(|x| x.to_string() == rec), "{rule}: mined again");
+        phases.push(tape_phase(&mut ambra, &esplora, &[&pool], "mined_again", &txids, (&coin.0, coin.1)));
+        assert_eq!(node.delegation_of(&staker), Some(pool.to_hex()));
+        write_tape(
+            &format!("replaced_record_{i}"),
+            &json!({ "rule": rule, "note": { "txid": rec, "expiry": t.expiry, "kind": "join", "signer": pool.to_hex(), "coin": format!("{}:{}", coin.0, coin.1), "at": at }, "phases": phases }),
+        );
+        println!("{rule}: record {rec} mined, its block replaced (back in the mempool), mined again");
+
+        // B: leave, then a join whose coin the wallet's own send spends in a block; that block
+        // replaced; the record mined instead.
+        spend(&node, &ambra, &producer, None, "leave");
+        let (_, pool2) = random_key();
+        ambra.wollet = esplora.scanned(net);
+        let shape = staking::plan_join(&ambra.key_coins(), &ambra.fee);
+        let shape = if shape.coin.is_some() {
+            // The leave returned a coin that makes a membership: use a payment all the same.
+            staking::plan_join(&[], &ambra.fee)
+        } else {
+            shape
+        };
+        let pay = ambra.pay_as_the_app(shape.payment);
+        let pay_id = node.send(&hex_of(&pay));
+        assert!(node.produce(&producer).contains(&pay_id));
+        ambra.applied(&pay);
+        let kc = staking::authorization_coin(&ambra.chain, &pay, &staker).unwrap();
+        let at = node.tip();
+        let (record_hex, record_id) =
+            staking::build_join_record(&ambra.chain, &kc, &ambra.staker_secret, &pool2, at, &ambra.fee, &shape).unwrap();
+        let expiry = staking::statement_expiry_in(&record_hex);
+        let coin = (kc.txid.to_string(), kc.vout);
+        let own = ambra.wollet.address(Some(0)).unwrap().address().to_unconfidential();
+        let drain = max_once(&node, &mut ambra, &esplora, &own, &format!("{rule}: the way out"));
+        let drain_id = drain.txid().to_string();
+        assert!(node.produce(&producer).contains(&drain.txid()));
+        let rec2 = record_id.to_string();
+        let txids = [rec2.as_str(), drain_id.as_str()];
+        assert!(staking::spender_in_block(&ambra.esplora, &drain_id, &coin.0, coin.1).unwrap(), "{rule}: corroborated");
+        let other = pay.input[0].previous_output;
+        assert!(
+            staking::spender_in_block(&ambra.esplora, &drain_id, &other.txid.to_string(), other.vout + 7).is_err(),
+            "{rule}: named for a coin it does not spend: could not read"
+        );
+        let mut phases = vec![tape_phase(&mut ambra, &esplora, &[&pool2], "spent", &txids, (&coin.0, coin.1))];
+        let best = node.rpc("getbestblockhash", json!([])).as_str().unwrap().to_string();
+        node.rpc("invalidateblock", json!([best]));
+        assert!(!staking::spender_in_block(&ambra.esplora, &drain_id, &coin.0, coin.1).unwrap(), "{rule}: in no block now");
+        phases.push(tape_phase(&mut ambra, &esplora, &[&pool2], "replaced", &txids, (&coin.0, coin.1)));
+        // Another block takes the record instead of the send.
+        node.rpc("prioritisetransaction", json!([drain_id, 0, -100_000_000]));
+        assert_eq!(node.send(&record_hex), record_id);
+        let block = node.produce_rival(&other_producer);
+        assert!(block.contains(&record_id) && !block.contains(&drain.txid()), "{rule}: the record mined");
+        phases.push(tape_phase(&mut ambra, &esplora, &[&pool2], "record_mined", &txids, (&coin.0, coin.1)));
+        assert_eq!(node.delegation_of(&staker), Some(pool2.to_hex()));
+        write_tape(
+            &format!("replaced_spender_{i}"),
+            &json!({ "rule": rule, "note": { "txid": rec2, "expiry": expiry, "kind": "join", "signer": pool2.to_hex(), "coin": format!("{}:{}", coin.0, coin.1), "at": at }, "phases": phases }),
+        );
+        println!("{rule}: coin spent by {drain_id} in a block, that block replaced, then record {rec2} mined");
+    }
+}
+
+/// A leave's speed-up stays within the most its review showed, priced in the Sequence token at
+/// the node's rate for it. Above par (the token worth ten reference units) and below it, a child at
+/// the speed-up's last rate is built within that figure and mined with the leave. A child that
+/// would pay more than what is left of the figure (here, a figure one atom short of what it
+/// needs) is not built.
+#[test]
+fn a_leave_speed_up_stays_within_its_review() {
+    for (i, (rule, extra)) in rule_configs().into_iter().enumerate() {
+        for rate in [1_000_000_000u64, 10_000_000u64] {
+            let (producer_sk, producer_pub) = random_key();
+            let producer = wif(&producer_sk);
+            let mut node = Node::start(&format!("ambra_speed_up_{i}_{rate}"), chain_args(&producer_pub, &extra));
+            let mut ambra = Ambra::new(&node, 1, String::new());
+            fund(&mut node, &mut ambra, &producer);
+            ambra.set_sequence_rate(&node, rate);
+            bond(&node, &mut ambra, &producer);
+            let esplora = KitEsplora::start(&node);
+            let net = ambra.chain.network;
+            let (_, pool) = random_key();
+            join(&node, &mut ambra, &producer, &pool);
+            let rec = ambra.find(&[&pool]).unwrap();
+            let (raw, leave_id) = staking::spend_delegation(
+                &ambra.chain,
+                &ambra.esplora,
+                &rec,
+                &ambra.staker_secret,
+                None,
+                ambra.address_spk(7),
+                &ambra.fee,
+            )
+            .unwrap();
+            node.send(&raw);
+            let paid = fee_paid(&decode(&raw));
+            let most = staking::leave_speed_up_most(rate, paid);
+            ambra.wollet = esplora.scanned(net);
+            let target = staking::SPEED_UP_TOP_KVB as f32;
+            let child_rate = ambra.wollet.cpfp_suggested_feerate(leave_id, target).unwrap();
+            let fee = ambra_core::api::FeeAsset { asset_id: ambra.asset().to_string(), rate };
+            let capped = ambra_core::api::cpfp_child(&ambra.wollet, leave_id, child_rate, Some(&fee), Some(most));
+            let free = ambra_core::api::cpfp_child(&ambra.wollet, leave_id, child_rate, Some(&fee), None).unwrap();
+            let free_tx = {
+                let p = lwk_wollet::elements::pset::PartiallySignedTransaction::from_str(&free).unwrap();
+                p.extract_tx().unwrap()
+            };
+            let free_fee = fee_paid(&free_tx);
+            println!(
+                "{rule}, rate {rate}: leave paid {paid}, review's most {most}; child at the last rate: {} input(s), fee {free_fee}",
+                free_tx.input.len()
+            );
+            assert!(
+                ambra_core::api::cpfp_child(&ambra.wollet, leave_id, child_rate, Some(&fee), Some(free_fee - 1)).is_err(),
+                "{rule}: more than what is left of the figure: not built"
+            );
+            {
+                let pset = capped.expect("built within the figure");
+                let mut p = lwk_wollet::elements::pset::PartiallySignedTransaction::from_str(&pset).unwrap();
+                ambra.signer.sign(&mut p).unwrap();
+                let child = ambra.wollet.finalize(&mut p).unwrap();
+                assert!(fee_paid(&child) <= most, "{rule}: within the figure");
+                let child_id = node.send(&hex_of(&child));
+                let block = node.produce(&producer);
+                assert!(block.contains(&leave_id) && block.contains(&child_id), "{rule}: mined together");
+            }
+        }
+    }
+}
+
+/// A join whose record the network refuses after its payment went out returns what was handed to
+/// the network, not an error: the record built and the refusal, so its note stays. A join refused
+/// before anything was sent returns an error, and nothing is in the mempool.
+#[test]
+fn a_join_refused_after_its_payment_says_so() {
+    for (i, (rule, extra)) in rule_configs().into_iter().enumerate() {
+        let (producer_sk, producer_pub) = random_key();
+        let producer = wif(&producer_sk);
+        let mut node = Node::start(&format!("ambra_join_refused_{i}"), chain_args(&producer_pub, &extra));
+        let mut ambra = Ambra::new(&node, 1, String::new());
+        fund(&mut node, &mut ambra, &producer);
+        bond(&node, &mut ambra, &producer);
+        let esplora = KitEsplora::start(&node);
+        ambra.wollet = esplora.scanned(ambra.chain.network);
+        let (_, pool_p) = random_key();
+        let (_, pool_q) = random_key();
+        let shape = staking::plan_join(&ambra.key_coins(), &ambra.fee);
+        let pay = ambra.pay_as_the_app(shape.payment);
+        // Refused before anything was sent: an error, and nothing in the mempool.
+        let mut wrong = shape.clone();
+        wrong.payment += 1;
+        assert!(staking::try_join_with_signed(&ambra.chain, &ambra.esplora, &pay, &ambra.staker_secret, &pool_p, &ambra.fee, &wrong).is_err());
+        assert!(node.rpc("getrawmempool", json!([])).as_array().unwrap().is_empty(), "{rule}: nothing sent");
+        // The first record goes out; a second record on the same payment is refused after the
+        // payment was handed over again: an answer, not an error.
+        let first = staking::try_join_with_signed(&ambra.chain, &ambra.esplora, &pay, &ambra.staker_secret, &pool_p, &ambra.fee, &shape)
+            .unwrap();
+        assert!(first.refused.is_none());
+        let second = staking::try_join_with_signed(&ambra.chain, &ambra.esplora, &pay, &ambra.staker_secret, &pool_q, &ambra.fee, &shape)
+            .expect("an answer: something was handed to the network");
+        let words = second.refused.clone().expect("refused");
+        println!("{rule}: the second record {} refused after the payment: {words}", second.record);
+        assert_ne!(second.record, first.record);
+        assert_eq!((second.coin.txid, second.coin.vout), (first.coin.txid, first.coin.vout), "the same coin, kept by its note");
+        assert!(node.produce(&producer).iter().any(|t| t.to_string() == first.record));
     }
 }
 

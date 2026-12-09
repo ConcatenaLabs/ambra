@@ -1,0 +1,79 @@
+{
+  "note": {
+    "at": 6,
+    "coin": "2957634ca1f17c03a5316396a0cd21cfab6183e2401bdf519f105eb1c4bbf3df:0",
+    "expiry": 150,
+    "kind": "join",
+    "signer": "023e1dc9e57f5eb4e5d6620e43a796aed14e93b33e747f95db0e191fcd976c3023",
+    "txid": "882c2c606a0b3a5b040c38268d72a58764d5a97ddf1c016b15e63b49b24f2fc9"
+  },
+  "phases": [
+    {
+      "inBlock": true,
+      "phase": "spent",
+      "read": {
+        "live": null,
+        "tip": 7,
+        "waiting": null
+      },
+      "spender": "21bb23ba0c1c31037fb54196ba7d7689ecd809a403dc4741956fc89e107d63d9",
+      "status": {
+        "21bb23ba0c1c31037fb54196ba7d7689ecd809a403dc4741956fc89e107d63d9": [
+          true,
+          true
+        ],
+        "882c2c606a0b3a5b040c38268d72a58764d5a97ddf1c016b15e63b49b24f2fc9": [
+          false,
+          false
+        ]
+      }
+    },
+    {
+      "inBlock": false,
+      "phase": "replaced",
+      "read": {
+        "live": null,
+        "tip": 6,
+        "waiting": null
+      },
+      "spender": "21bb23ba0c1c31037fb54196ba7d7689ecd809a403dc4741956fc89e107d63d9",
+      "status": {
+        "21bb23ba0c1c31037fb54196ba7d7689ecd809a403dc4741956fc89e107d63d9": [
+          true,
+          false
+        ],
+        "882c2c606a0b3a5b040c38268d72a58764d5a97ddf1c016b15e63b49b24f2fc9": [
+          false,
+          false
+        ]
+      }
+    },
+    {
+      "inBlock": true,
+      "phase": "record_mined",
+      "read": {
+        "live": {
+          "confirmed": true,
+          "signer": "023e1dc9e57f5eb4e5d6620e43a796aed14e93b33e747f95db0e191fcd976c3023",
+          "txid": "882c2c606a0b3a5b040c38268d72a58764d5a97ddf1c016b15e63b49b24f2fc9",
+          "value": 100000,
+          "vout": 0
+        },
+        "tip": 7,
+        "waiting": null
+      },
+      "spender": "882c2c606a0b3a5b040c38268d72a58764d5a97ddf1c016b15e63b49b24f2fc9",
+      "status": {
+        "21bb23ba0c1c31037fb54196ba7d7689ecd809a403dc4741956fc89e107d63d9": [
+          false,
+          false
+        ],
+        "882c2c606a0b3a5b040c38268d72a58764d5a97ddf1c016b15e63b49b24f2fc9": [
+          true,
+          true
+        ]
+      }
+    }
+  ],
+  "rule": "no rule"
+}

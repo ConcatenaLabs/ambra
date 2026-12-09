@@ -1,5 +1,6 @@
 // A pool step goes out as its review showed it, or not at all; a step whose fate this wallet cannot
 // tell has a way out; a step done again ends on whichever of them is in a block.
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:ambra/src/data/pool_state.dart';
@@ -29,9 +30,14 @@ Future<PoolState> readWith(core.StakingStateRead r,
       read: () async => r,
       status: (t) async => known.containsKey(t) ? (true, known[t]!) : (false, false),
       spender: (_, _) async => spentBy,
+      spentInBlock: (t, _, _) async => known[t] == true,
       notes: notes,
       bindHeight: bindHeight,
     );
+
+/// The notes the chain has not ended.
+List<dynamic> activeNotes(MapNoteStore notes) =>
+    [for (final n in (jsonDecode(notes.get(kPoolNotesKey) ?? '[]') as List)) if ((n as Map)['ended'] == null) n];
 
 void main() {
   group('the join\'s review shows its payment\'s fee as an amount', () {
@@ -214,7 +220,7 @@ void main() {
       expect(s.waiting, isNull);
       expect(s.notice, isFalse);
       expect(poolStepsOffered(s), (join: false, move: true, leave: true));
-      expect(notes.get(kLastRecordKey), isNull);
+      expect(activeNotes(notes), isEmpty);
     });
 
     test('the one done again in a block: the same', () async {
@@ -222,7 +228,7 @@ void main() {
       final s = await readWith(st(live: record(sig('bb'), txid: 'm2'), tip: 560), notes: notes, known: {'m2': true});
       expect(s.waiting, isNull);
       expect(s.notice, isFalse);
-      expect(notes.get(kLastRecordKey), isNull);
+      expect(activeNotes(notes), isEmpty);
     });
 
     test('the coin is read on every reading, also where the rule binds and before the expiry', () async {
@@ -243,10 +249,10 @@ void main() {
     test('refused by the network: the earlier note is put back as it was', () async {
       final notes = MapNoteStore();
       await noteSent(notes, key: kKey, txid: 'm1', expiry: 500, kind: 'move', signer: sig('bb'), coin: coin, at: 356);
-      final before = notes.get(kLastRecordKey);
+      final before = notes.get(kPoolNotesKey);
       await noteSent(notes, key: kKey, txid: 'm2', kind: 'move', signer: sig('bb'), coin: coin, at: 556);
       await restoreNote(notes, before);
-      expect(notes.get(kLastRecordKey), before);
+      expect(notes.get(kPoolNotesKey), before);
     });
 
     test('another coin\'s note is not an earlier step of this one', () async {

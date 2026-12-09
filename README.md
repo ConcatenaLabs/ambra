@@ -953,14 +953,21 @@ module that implements it.
   move of this key waiting for the network, in no pool, or could not read. A pool board that
   does not answer makes "in no pool" read as could not read, with no Join. Join is offered
   only in no pool, and Move and Leave only in a pool with nothing of this key waiting;
-  taking a stake back and returning it are offered in every state. The phone keeps one
-  note for its staking key: the last record it sent, written before it is sent, with the coin
-  that record spends. A reading that does not show the record mined still counts it as
-  waiting until it is seen mined, or the coin it spends is spent by another transaction in a
-  block (read on every reading), or, where this network's nodes drop records at their
-  statement's expiry, that expiry is reached; at the latest, at the kit's ceiling for an
-  expiry. When it ended unmined, the Stake screen says so once. A step the network refused,
-  or that was never sent, leaves the note as it was before it.
+  taking a stake back and returning it are offered in every state. The phone keeps a note
+  for each step its staking key sends, written before it is sent, with the coin that step
+  spends. A reading that does not show the record mined still counts it as waiting until it
+  is seen mined, or the coin it spends is spent by another transaction in a block (read on
+  every reading; the spender's own transaction is read, must spend that coin and must name a
+  block), or, where this network's nodes drop records at their statement's expiry, that
+  expiry is reached; at the latest, at the kit's ceiling for an expiry. An ending by a block
+  is kept until that ceiling and read again on every reading: a block can be replaced, since
+  every block follows a Bitcoin block, and then the note waits again exactly as before, and a
+  notice its ending gave is withdrawn. When a step ended unmined, the Stake screen says so
+  once: that the network dropped it, or that this wallet spent the coin it needed. A step the
+  network refused leaves the notes as they were before it. A join that ended in an error
+  forgets its note only when nothing of it was handed to the network and the coins it would
+  have spent read unspent; otherwise its note ends by the chain's facts. Where several notes
+  wait, the newest one's state shows, and each guards.
 - Where records do not expire, a step past the last block it could be in (its expiry; for a
   leave, a day after it was sent), not in a block and not shown by the explorer, is one the
   wallet cannot tell the fate of: the Stake screen says so, with the date pool steps wait
@@ -968,10 +975,13 @@ module that implements it.
   myself**: the Send tab opens with Max of tSEQ to the wallet's own address in the clear and
   its ordinary review, and once that payment is in a block the join can no longer go
   through. The same button sits under the sentence that some of a join's tSEQ is in
-  confidential coins. A move or a leave can be done again: it spends the same membership,
-  so at most one goes through. The note then keeps the earlier step too, and whichever is in
-  a block ends it without a notice; if the network still has the earlier one, the new one
-  is refused and the screen says the earlier step is still waiting. Removing the wallet removes the note. While a reading fails, the membership last read still counts in the
+  confidential coins; it is not offered for a step whose note does not name its coin, which
+  then waits until that date. A move or a leave can be done again: it spends the same
+  membership, so at most one goes through. A leave has no expiry, so its redo stays offered
+  where records expire too. The note then keeps the earlier step too, and whichever is in a
+  block ends it without a notice. If the network still has the earlier step, it may take the
+  new one in its place (one paying more replaces it) or refuse it; only on a refusal does the
+  screen say the earlier step is still waiting. Removing the wallet removes the note. While a reading fails, the membership last read still counts in the
   balance, for ten minutes at most. A waiting record is shown with a time only where this network's nodes drop
   a record at its statement's expiry, from that expiry itself; the testnet promises no time.
 - Joining or moving to a pool creates a record that carries the staking key's signed
@@ -1007,7 +1017,9 @@ module that implements it.
   wallet says so and the join waits for it; when it is held in confidential coins, it says
   so and offers to send all of it to the wallet itself. Rescue never replaces or speeds up a
   transaction of a step with a pool, nor anything it spends that is not yet in a block; a
-  leave may be sped up, and its review says the most the wallet may add. A fee shown is
+  leave may be sped up, and its review says the most the wallet may add: that figure is
+  handed to the speed-up, priced in tSEQ at the node's rate for it, and a child whose fee
+  would exceed what is left of it is not built (the leave then waits). A fee shown is
   paid while it still clears the network's minimum at the rate at Confirm; a rate that moved
   within that changes nothing. The pool's share is read again at Confirm: a pool that now
   holds a third or more of all stake, where the review did not say so, stops the step. If

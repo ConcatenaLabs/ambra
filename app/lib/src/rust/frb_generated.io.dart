@@ -180,6 +180,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   JoinPlan dco_decode_join_plan(dynamic raw);
 
   @protected
+  JoinSent dco_decode_join_sent(dynamic raw);
+
+  @protected
   List<String> dco_decode_list_String(dynamic raw);
 
   @protected
@@ -500,6 +503,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   JoinPlan sse_decode_join_plan(SseDeserializer deserializer);
+
+  @protected
+  JoinSent sse_decode_join_sent(SseDeserializer deserializer);
 
   @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
@@ -886,6 +892,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_join_plan(JoinPlan self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_join_sent(JoinSent self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);

@@ -2105,20 +2105,54 @@ pub fn build_rbf_replace_tx(
 }
 
 /// CPFP: a child that spends the parent's unconfirmed wallet output and pays a
-/// high fee (in any accepted asset) to lift the {parent, child} package.
+/// high fee (in any accepted asset) to lift the {parent, child} package. With
+/// `max_fee`, a child whose fee (in the fee asset's atoms) would be more is not
+/// built.
 pub fn build_cpfp_tx(
     mnemonic: String,
     esplora_url: String,
     parent_txid: String,
     fee_rate_sat_kvb: f32,
     fee_asset: Option<FeeAsset>,
+    max_fee: Option<u64>,
 ) -> Result<String> {
     with_synced_wollet(&mnemonic, &esplora_url, |wollet| {
         let id = Txid::from_str(&parent_txid).map_err(rerr)?;
         refuse_speed_up(&mnemonic, wollet, &id)?;
-        let b = wollet.cpfp_of(id).map_err(rerr)?;
-        apply_fee_and_finish(b, wollet, Some(fee_rate_sat_kvb), fee_asset.as_ref())
+        cpfp_child(wollet, id, fee_rate_sat_kvb, fee_asset.as_ref(), max_fee)
     })
+}
+
+/// [`build_cpfp_tx`] from a wallet already read: the child built, or refused when its fee would
+/// be more than `max_fee`.
+#[flutter_rust_bridge::frb(ignore)]
+pub fn cpfp_child(
+    wollet: &lwk_wollet::Wollet,
+    parent: Txid,
+    fee_rate_sat_kvb: f32,
+    fee_asset: Option<&FeeAsset>,
+    max_fee: Option<u64>,
+) -> Result<String> {
+    let b = wollet.cpfp_of(parent).map_err(rerr)?;
+    let pset = apply_fee_and_finish(b, wollet, Some(fee_rate_sat_kvb), fee_asset)?;
+    if let Some(most) = max_fee {
+        let fee: u64 = pset_fee(pset.clone())?.atoms.parse().map_err(rerr)?;
+        if fee > most {
+            return Err(err(format!("the child would pay {fee}, more than the {most} left to it")));
+        }
+    }
+    Ok(pset)
+}
+
+/// Whether the explorer's spender of a coin is in a block, corroborated
+/// ([`crate::staking::spender_in_block`]); an error is could not read.
+pub fn spender_in_block(esplora_url: String, spender: String, coin_txid: String, vout: u32) -> Result<bool> {
+    crate::staking::spender_in_block(&esplora_url, &spender, &coin_txid, vout)
+}
+
+/// The coin a transaction spends first, `txid:vout` ([`crate::staking::first_input`]).
+pub fn first_input(esplora_url: String, txid: String) -> Result<Option<String>> {
+    crate::staking::first_input(&esplora_url, &txid)
 }
 
 /// A conservative child fee rate (sat/kvb) that lifts the {parent, child}
@@ -2631,7 +2665,7 @@ pub fn join_with_coin(
     signer_pubkey: String,
     fee: FeeAsset,
     plan: JoinPlan,
-) -> Result<SentRecord> {
+) -> Result<JoinSent> {
     let shape = shape_of(&plan)?;
     if shape.coin.is_none() {
         return Err(crate::staking::refusal(crate::staking::STEP_CHANGED));
@@ -2640,7 +2674,7 @@ pub fn join_with_coin(
     // The record is checked against the network's minimum now, for the size it is built at.
     let stake_fee = crate::staking::floor_at(fee.rate)?;
     let (secret, signer) = controller_and_signer(&mnemonic, &signer_pubkey)?;
-    let id = crate::staking::join_from_coin(
+    let tried = crate::staking::try_join_from_coin(
         &crate::staking::StakeChain::testnet(),
         &esplora_url,
         &secret,
@@ -2649,10 +2683,27 @@ pub fn join_with_coin(
         &shape,
     );
     clear_scan_marks();
-    let coin = shape.coin.clone().expect("checked above");
-    let sent = id.map(|(txid, expiry)| SentRecord { txid, expiry, spends: format!("{}:{}", coin.txid, coin.vout) })?;
-    view_sent(&mnemonic, &esplora_url, vec![], &[sent.txid.clone()]);
+    let sent = join_sent(tried?);
+    if sent.refused.is_none() {
+        view_sent(&mnemonic, &esplora_url, vec![], &[sent.record.txid.clone()]);
+    }
     Ok(sent)
+}
+
+/// A join handed to the network ([`crate::staking::JoinTry`]): the record built, and what the
+/// wallet says when the network refused it or the payment before it. A join call that returns an
+/// error handed nothing to the network.
+#[derive(Debug, Clone)]
+pub struct JoinSent {
+    pub record: SentRecord,
+    pub refused: Option<String>,
+}
+
+fn join_sent(t: crate::staking::JoinTry) -> JoinSent {
+    JoinSent {
+        record: SentRecord { txid: t.record, expiry: t.expiry, spends: format!("{}:{}", t.coin.txid, t.coin.vout) },
+        refused: t.refused,
+    }
 }
 
 /// Join a pool, step one, when its review said a payment funds it: an unsigned PSET in which this
@@ -2703,7 +2754,7 @@ pub fn broadcast_delegation(
     signer_pubkey: String,
     fee: FeeAsset,
     plan: JoinPlan,
-) -> Result<SentRecord> {
+) -> Result<JoinSent> {
     let shape = shape_of(&plan)?;
     crate::staking::fee_holds(plan.create_fee, crate::staking::CREATE_VB, fee.rate)?;
     // The record is checked against the network's minimum now, for the size it is built at.
@@ -2724,12 +2775,7 @@ pub fn broadcast_delegation(
         }
         crate::staking::fee_holds(paid, crate::staking::vsize_of(&hex)?, fee.rate)?;
     }
-    let coin = crate::staking::authorization_coin(
-        &crate::staking::StakeChain::testnet(),
-        &authorization,
-        &crate::staking::public_bytes(&secret),
-    )?;
-    let sent = crate::staking::join_with_signed(
+    let tried = crate::staking::try_join_with_signed(
         &crate::staking::StakeChain::testnet(),
         &esplora_url,
         &authorization,
@@ -2741,8 +2787,11 @@ pub fn broadcast_delegation(
     // Whether or not the record went out, the payment may have: the next scan reads the wallet
     // afresh.
     clear_scan_marks();
-    let sent = sent.map(|(txid, expiry)| SentRecord { txid, expiry, spends: format!("{}:{}", coin.txid, coin.vout) })?;
-    view_sent(&mnemonic, &esplora_url, vec![authorization], &[sent.txid.clone()]);
+    let sent = join_sent(tried?);
+    // Applied to the view only when both went out; otherwise the next scan reads what did.
+    if sent.refused.is_none() {
+        view_sent(&mnemonic, &esplora_url, vec![authorization], &[sent.record.txid.clone()]);
+    }
     Ok(sent)
 }
 

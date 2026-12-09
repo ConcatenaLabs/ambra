@@ -6,8 +6,9 @@
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_fee_and_finish`, `base64_encode`, `btc_params`, `checked_wollet`, `clear_scan_marks`, `controller_and_signer`, `covenant_display_ids`, `ct_str`, `ct_u64`, `derive_maker_payout`, `derive_maker_secret`, `enclave_prevout_to_txout`, `enclave_prevouts_to_txouts`, `enclave_sighash_inner`, `err`, `esplora_client`, `fetch_utxo`, `find_own_stakes`, `forget_scan`, `fresh_unblinded_spk`, `hexbytes`, `hexstr_bytes`, `join_payment`, `last_scan`, `maker_identity_priv`, `mark_scanned`, `openamp_keypair`, `order_from_terms`, `own_stake`, `parse_openamp_tx`, `policy_native_rate`, `priv32`, `record_coins`, `recoverable_signature`, `refuse_pool_step`, `refuse_speed_up`, `rerr`, `rev_hex`, `reviewed_fee`, `same_plan`, `scan_into`, `scanned_recently`, `select_taker_inputs`, `seq_addr_params`, `sequence_fee`, `shape_of`, `synced_now`, `thresholds_at`, `tohex`, `view_sent`, `with_synced_wollet`, `wollet_cache`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
+// These functions are ignored because they are not marked as `pub`: `apply_fee_and_finish`, `base64_encode`, `btc_params`, `checked_wollet`, `clear_scan_marks`, `coins_of`, `controller_and_signer`, `covenant_display_ids`, `ct_str`, `ct_u64`, `derive_maker_payout`, `derive_maker_secret`, `enclave_prevout_to_txout`, `enclave_prevouts_to_txouts`, `enclave_sighash_inner`, `err`, `esplora_client`, `fetch_utxo`, `find_own_stakes`, `forget_scan`, `fresh_unblinded_spk`, `hexbytes`, `hexstr_bytes`, `join_payment`, `join_sent`, `last_scan`, `maker_identity_priv`, `mark_scanned`, `openamp_keypair`, `order_from_terms`, `own_stake`, `parse_openamp_tx`, `policy_native_rate`, `priv32`, `record_coins`, `recoverable_signature`, `refuse_pool_step`, `refuse_speed_up`, `rerr`, `rev_hex`, `reviewed_fee`, `same_plan`, `scan_into`, `scanned_recently`, `select_taker_inputs`, `seq_addr_params`, `sequence_fee`, `shape_of`, `synced_now`, `thresholds_at`, `tohex`, `view_sent`, `with_synced_wollet`, `wollet_cache`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
+// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `cpfp_child`
 
 /// The active Sequentia network's identifier, e.g. `"sequentia-testnet"`.
 String networkName() => RustLib.instance.api.crateApiNetworkName();
@@ -724,20 +725,45 @@ Future<String> buildRbfReplaceTx({
 );
 
 /// CPFP: a child that spends the parent's unconfirmed wallet output and pays a
-/// high fee (in any accepted asset) to lift the {parent, child} package.
+/// high fee (in any accepted asset) to lift the {parent, child} package. With
+/// `max_fee`, a child whose fee (in the fee asset's atoms) would be more is not
+/// built.
 Future<String> buildCpfpTx({
   required String mnemonic,
   required String esploraUrl,
   required String parentTxid,
   required double feeRateSatKvb,
   FeeAsset? feeAsset,
+  BigInt? maxFee,
 }) => RustLib.instance.api.crateApiBuildCpfpTx(
   mnemonic: mnemonic,
   esploraUrl: esploraUrl,
   parentTxid: parentTxid,
   feeRateSatKvb: feeRateSatKvb,
   feeAsset: feeAsset,
+  maxFee: maxFee,
 );
+
+/// Whether the explorer's spender of a coin is in a block, corroborated
+/// ([`crate::staking::spender_in_block`]); an error is could not read.
+Future<bool> spenderInBlock({
+  required String esploraUrl,
+  required String spender,
+  required String coinTxid,
+  required int vout,
+}) => RustLib.instance.api.crateApiSpenderInBlock(
+  esploraUrl: esploraUrl,
+  spender: spender,
+  coinTxid: coinTxid,
+  vout: vout,
+);
+
+/// The coin a transaction spends first, `txid:vout` ([`crate::staking::first_input`]).
+Future<String?> firstInput({
+  required String esploraUrl,
+  required String txid,
+}) =>
+    RustLib.instance.api.crateApiFirstInput(esploraUrl: esploraUrl, txid: txid);
 
 /// A conservative child fee rate (sat/kvb) that lifts the {parent, child}
 /// package to `target_feerate`.
@@ -905,7 +931,7 @@ Future<int?> stakeTxExpiry({required String txHex}) =>
 /// Join a pool from a coin already at the staking address, exactly as `plan` (its review) says:
 /// the same coin, still spendable and holding the same amount, at the same rate. Returns the record
 /// transaction's id. `fee` is the node's rate for the Sequence token now.
-Future<SentRecord> joinWithCoin({
+Future<JoinSent> joinWithCoin({
   required String mnemonic,
   required String esploraUrl,
   required String signerPubkey,
@@ -950,7 +976,7 @@ Future<String> buildDelegateTx({
 /// `plan` says, and send both, the payment first, in this one action. Returns the record
 /// transaction's id. If the payment goes out and the record is refused, the refusal says so
 /// ([`crate::staking::JOIN_HALF`]); the payment's coin is in the balance.
-Future<SentRecord> broadcastDelegation({
+Future<JoinSent> broadcastDelegation({
   required String mnemonic,
   required String esploraUrl,
   required String pset,
@@ -2065,6 +2091,27 @@ class JoinPlan {
           createFee == other.createFee &&
           rate == other.rate &&
           thresholds == other.thresholds;
+}
+
+/// A join handed to the network ([`crate::staking::JoinTry`]): the record built, and what the
+/// wallet says when the network refused it or the payment before it. A join call that returns an
+/// error handed nothing to the network.
+class JoinSent {
+  final SentRecord record;
+  final String? refused;
+
+  const JoinSent({required this.record, this.refused});
+
+  @override
+  int get hashCode => record.hashCode ^ refused.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is JoinSent &&
+          runtimeType == other.runtimeType &&
+          record == other.record &&
+          refused == other.refused;
 }
 
 /// An ownership proof over a round-bound message: ECDSA/SHA-256, DER, with the coin's own key.
