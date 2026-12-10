@@ -1,0 +1,91 @@
+// Ambra's own secret store on Android: values sealed in the app's process under one data key, which a
+// keystore key wraps. Every Flutter engine of the app registers it (the screen's and the background
+// job's), and they share one lock and one opened store, so a value is never torn between them.
+//
+// A write returns once the value is on the disk (written, synced, read back, renamed over the old one,
+// the directory synced), so a returned write survives a kill and a power cut. A read gives the value,
+// nothing, or one of the errors below, told apart.
+
+import 'package:flutter/services.dart';
+
+/// Why a call did not give a value.
+enum SecretStoreError {
+  /// No store has been built on this phone.
+  noStore,
+
+  /// The keystore gives no key, the unwrap fails, the check value does not open, or a file does not read.
+  unavailable,
+
+  /// The value's file exists and does not open under a key whose check value does.
+  damaged,
+
+  /// A write or a delete over a value that read as damaged or unavailable in this process.
+  refused,
+
+  /// The import is running; try again later. Never "no wallet".
+  notReady,
+
+  /// Anything else (a name over 100 bytes, a disk error).
+  failed,
+}
+
+class SecretStoreException implements Exception {
+  const SecretStoreException(this.error, this.message);
+  final SecretStoreError error;
+  final String message;
+  @override
+  String toString() => 'SecretStoreException(${error.name}): $message';
+}
+
+/// The store's directories by kind: `secure`, `staging`, `aside`, each with its numbers ascending.
+typedef StoreLayout = Map<String, List<int>>;
+
+abstract final class SecretStore {
+  static const _channel = MethodChannel('ambra/secret_store');
+
+  static Future<T?> _call<T>(String method, [Map<String, Object?>? args]) async {
+    try {
+      return await _channel.invokeMethod<T>(method, args);
+    } on PlatformException catch (e) {
+      final error = switch (e.code) {
+        'no_store' => SecretStoreError.noStore,
+        'unavailable' => SecretStoreError.unavailable,
+        'damaged' => SecretStoreError.damaged,
+        'refused' => SecretStoreError.refused,
+        'not_ready' => SecretStoreError.notReady,
+        _ => SecretStoreError.failed,
+      };
+      throw SecretStoreException(error, e.message ?? e.code);
+    }
+  }
+
+  /// The directories that exist.
+  static Future<StoreLayout> layout() async {
+    final m = await _call<Map<Object?, Object?>>('layout') ?? const {};
+    return {for (final e in m.entries) '${e.key}': [for (final n in (e.value as List? ?? const [])) n as int]};
+  }
+
+  /// Opens the current store (the highest `secure.<n>`).
+  static Future<void> open() => _call<void>('open');
+
+  /// Builds a new store: as `staging.<n>`, renamed to `secure.<n>` once its key and check value are
+  /// written. Refused while a current store exists.
+  static Future<void> build() => _call<void>('build');
+
+  /// The value under [name], or null when there is none.
+  static Future<String?> read(String name) => _call<String>('read', {'name': name});
+
+  /// Writes [value] under [name]; returns once it is on the disk.
+  static Future<void> write(String name, String value) => _call<void>('write', {'name': name, 'value': value});
+
+  static Future<void> delete(String name) => _call<void>('delete', {'name': name});
+
+  /// The names the current store holds.
+  static Future<List<String>> names() async => [...?(await _call<List<Object?>>('names'))?.cast<String>()];
+
+  /// Renames a damaged value aside (nothing is deleted); only on the person's explicit act.
+  static Future<void> setValueAside(String name) => _call<void>('setValueAside', {'name': name});
+
+  /// Set up again's first step: the current store becomes `aside.<n>`; returns `n`.
+  static Future<int> setStoreAside() async => (await _call<int>('setStoreAside'))!;
+}

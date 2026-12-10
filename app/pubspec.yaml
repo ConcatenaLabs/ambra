@@ -42,6 +42,9 @@ dependencies:
   flutter_rust_bridge: 2.12.0
   # Non-custodial key storage + app lock.
   flutter_secure_storage: ^9.2.4
+  # Ambra's own secret store on Android (packages/ambra_secret_store).
+  ambra_secret_store:
+    path: packages/ambra_secret_store
   local_auth: ^2.3.0
   # Sidecar HTTP (faucet, registry, prices) + receive QR.
   http: ^1.2.2
