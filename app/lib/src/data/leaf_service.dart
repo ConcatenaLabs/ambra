@@ -240,7 +240,14 @@ class LeafService extends ChangeNotifier {
         joined = false;
       }
     }
-    operator = await savedOperator();
+    try {
+      operator = await savedOperator();
+    } on StoreUnreadable catch (e) {
+      // Never "no operator": the leaf wallet waits until its settings read, and says why.
+      lastError = LeafRefusal('store', 'The leaf wallet\'s settings could not be read (${e.why}). Nothing is changed until they read.');
+      notifyListeners();
+      return;
+    }
     await _loadClaims();
     await _homeKept();
     debugPrint('[leaves] start: ${joined ? 'a leaf wallet is held' : 'none held yet'}');
@@ -2728,14 +2735,21 @@ Future<Map<String, dynamic>> leafBackgroundPass(MethodChannel host) async {
   // On Android the job's engine holds a read-only handle on the store. Not ready (the import runs), no
   // store yet, a store that does not open, a phrase that waits for the person's pick: each is "try again
   // later", never "no wallet", which would end the schedule (ambra#301).
+  // A store with no current phrase that still keeps one (a pick to make, a kept phrase, an unread part) is
+  // a wallet that can come back: the job keeps its schedule then, hourly.
   final String? m;
+  var mayComeBack = false;
   try {
     if (Platform.isAndroid) {
       final reader = await SecretStoreReader.declare();
-      if ((await reader.names()).any((n) => n.startsWith(ImportNames.choicePrefix))) {
-        return {'ok': false, 'wake_in': 3600, 'summary': 'a recovery phrase waits to be picked'};
-      }
       m = await reader.read(StoreNames.phrase);
+      if (m == null) {
+        final names = await reader.names();
+        mayComeBack = names.any((n) => ImportNames.mayHoldPhrase(n) || n == ImportNames.unread);
+        if (names.any((n) => n.startsWith(ImportNames.choicePrefix))) {
+          return {'ok': false, 'wake_in': 3600, 'summary': 'a recovery phrase waits to be picked'};
+        }
+      }
     } else {
       m = await WalletRepository.instance.readMnemonic();
     }
@@ -2744,6 +2758,7 @@ Future<Map<String, dynamic>> leafBackgroundPass(MethodChannel host) async {
   } on StoreUnreadable catch (e) {
     return {'ok': false, 'wake_in': 3600, 'summary': 'storage not ready (${e.why})'};
   }
+  if (m == null && mayComeBack) return {'ok': false, 'wake_in': 3600, 'summary': 'no current phrase; one is kept on this phone'};
   if (m == null) return {'ok': true, 'wake_in': null, 'summary': 'no wallet'};
   final dir = await LeafService.dataDir();
   // Care rides along when it is due, on the clock the app keeps too.

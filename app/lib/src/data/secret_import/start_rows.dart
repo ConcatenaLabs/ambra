@@ -118,9 +118,10 @@ StartRow startRow(StartFacts f) {
   if (!committed) {
     // 3. The plugin's files read: the import.
     if (f.plugin == PluginFiles.parses && !f.importFails) return const StartRow(3, {Act.import});
-    // 4. They are present and none parses, or the import failed as a whole.
+    // 4. They are present and none parses, or the import failed as a whole. Restore keeps the files' bytes in
+    // a new store first (as Continue without it does), so it loses nothing.
     if (f.plugin != PluginFiles.none) {
-      return StartRow(4, {Act.tryAgain, Act.showPhraseFromOldStorage, if (f.failedTwoBoots) Act.continueWithout});
+      return StartRow(4, {Act.tryAgain, Act.showPhraseFromOldStorage, Act.restore, if (f.failedTwoBoots) Act.continueWithout});
     }
     // 5, 6. Neither plugin file exists: a store is built.
     if (f.marker) return const StartRow(5, {Act.buildStore});

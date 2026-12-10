@@ -35,6 +35,10 @@ abstract class AppStore {
 
   Future<void> delete(String name);
 
+  /// A value that did not read is renamed aside (kept, never deleted), so the person's new choice can be
+  /// written under its name: only on the person's explicit act. Nothing happens where nothing is there.
+  Future<void> setAside(String name);
+
   /// The store every part of the app uses (tests replace it).
   static AppStore instance = Platform.isAndroid ? SecretStoreAppStore() : PluginAppStore();
 }
@@ -57,6 +61,15 @@ class SecretStoreAppStore implements AppStore {
 
   @override
   Future<void> delete(String name) => _guard(name, () => SecretStore.delete(name));
+
+  @override
+  Future<void> setAside(String name) async {
+    try {
+      await SecretStore.setValueAside(name);
+    } on SecretStoreException catch (e) {
+      if (e.error != SecretStoreError.failed) rethrow; // "failed": nothing there to set aside
+    }
+  }
 }
 
 /// iOS and the host: flutter_secure_storage, each store with exactly the options it had, so the keychain
@@ -87,4 +100,8 @@ class PluginAppStore implements AppStore {
 
   @override
   Future<void> delete(String name) => _for(name).delete(key: name);
+
+  /// The keychain refuses nothing it could not read: a write replaces it.
+  @override
+  Future<void> setAside(String name) async {}
 }

@@ -4,6 +4,7 @@
 // can only be kept); Dismiss hides a card and keeps its bytes until the wallet is removed.
 
 import 'dart:convert';
+import 'dart:io' show Platform;
 
 import 'package:ambra_secret_store/ambra_secret_store.dart';
 import 'package:flutter/material.dart';
@@ -13,6 +14,7 @@ import '../data/placed_orders.dart';
 import '../data/secret_import/secret_start.dart';
 import '../data/secret_import/value_rule.dart';
 import '../data/trade_slots.dart';
+import '../data/wallet_repository.dart';
 import '../data/xchain_swap_service.dart';
 import '../theme/theme.dart';
 import '../widgets/widgets.dart';
@@ -32,12 +34,75 @@ Future<Map<(String, String), List<FoundRecord>>> foundCards() async {
   final names = await SecretStore.names();
   final dismissed = {for (final x in jsonDecode(await SecretStore.read(_dismissed) ?? '[]') as List) '$x'};
   final out = <(String, String), List<FoundRecord>>{};
-  for (final n in names.where((n) => n.startsWith(ImportNames.foundPrefix) && !dismissed.contains(n))) {
+  for (final n in names.where((n) => n.startsWith(ImportNames.foundPrefix) && n != _dismissed && !dismissed.contains(n))) {
     final m = jsonDecode((await SecretStore.read(n))!) as Map;
     final r = FoundRecord(n, '${m['store']}', m['id'] as String?, '${m['from']}', '${m['value']}');
     (out[(r.store, r.id ?? n)] ??= []).add(r);
   }
   return out;
+}
+
+bool _recordStore(String store) => StoreNames.tradeLists.containsKey(store) || StoreNames.unseenRecordStores.contains(store);
+
+/// Records that are live in Ambra and of which an earlier copy is kept (a version kept beside): one card
+/// each, which says so and offers no Resume for the copy.
+Future<Map<(String, String), List<FoundRecord>>> liveWithCopies() async {
+  final names = await SecretStore.names();
+  final dismissed = {for (final x in jsonDecode(await SecretStore.read(_dismissed) ?? '[]') as List) '$x'};
+  final out = <(String, String), List<FoundRecord>>{};
+  for (final n in names.where((n) => n.startsWith(ImportNames.keptPrefix) && !n.startsWith(ImportNames.keptPhrasePrefix) && !dismissed.contains(n))) {
+    try {
+      final m = jsonDecode((await SecretStore.read(n))!) as Map;
+      final store = '${m['store']}', id = m['id'];
+      if (id == null || !_recordStore(store)) continue;
+      if (!await _isLive(store, '$id')) continue;
+      (out[(store, '$id')] ??= []).add(FoundRecord(n, store, '$id', '${m['from']}', '${m['value']}'));
+    } catch (_) {}
+  }
+  return out;
+}
+
+/// Whether part of the earlier storage stays unread in the store (it is tried again at every start).
+Future<bool> partNotRead() async => (await SecretStore.names()).contains(ImportNames.unread);
+
+/// The line shown while part of the earlier storage does not read, with a way to try again.
+class PartNotReadLine extends StatefulWidget {
+  const PartNotReadLine({super.key, this.top = 0});
+  final double top;
+  @override
+  State<PartNotReadLine> createState() => _PartNotReadLineState();
+}
+
+class _PartNotReadLineState extends State<PartNotReadLine> {
+  bool _show = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!Platform.isAndroid) return;
+    partNotRead().then((v) {
+      if (mounted) setState(() => _show = v);
+    }, onError: (_) {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_show) return const SizedBox.shrink();
+    return Padding(
+      padding: EdgeInsets.only(top: widget.top),
+      child: AmbraCard(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const Text(
+            'Part of Ambra\'s earlier storage on this phone could not be read. It stays on this phone, and Ambra '
+            'tries again each time it opens.',
+            style: AmbraText.body,
+          ),
+          const SizedBox(height: 10),
+          SecondaryButton(label: 'Try again now', onPressed: () => WalletRepository.instance.restart()),
+        ]),
+      ),
+    );
+  }
 }
 
 const _dismissed = 'found.dismissed';
@@ -86,6 +151,7 @@ class FoundAgainScreen extends StatefulWidget {
 
 class _FoundAgainScreenState extends State<FoundAgainScreen> {
   Map<(String, String), List<FoundRecord>>? _cards;
+  Map<(String, String), List<FoundRecord>> _live = const {};
   String? _error;
 
   @override
@@ -97,7 +163,13 @@ class _FoundAgainScreenState extends State<FoundAgainScreen> {
   Future<void> _load() async {
     try {
       final c = await foundCards();
-      if (mounted) setState(() => _cards = c);
+      final l = await liveWithCopies();
+      if (mounted) {
+        setState(() {
+          _cards = c;
+          _live = l;
+        });
+      }
     } catch (e) {
       if (mounted) setState(() => _error = 'What Ambra found on this phone cannot be read right now.');
     }
@@ -146,7 +218,26 @@ class _FoundAgainScreenState extends State<FoundAgainScreen> {
               style: AmbraText.muted),
           const SizedBox(height: 16),
           if (_error != null) Text(_error!, style: const TextStyle(color: AmbraColors.red)),
-          if (cards != null && cards.isEmpty) const Text('Nothing is waiting here.', style: AmbraText.muted),
+          const PartNotReadLine(),
+          if (cards != null && cards.isEmpty && _live.isEmpty) const Text('Nothing is waiting here.', style: AmbraText.muted),
+          for (final e in _live.entries)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: AmbraCard(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  Text('${e.key.$1} · ${e.key.$2}', style: AmbraText.body),
+                  const SizedBox(height: 8),
+                  Text(
+                    e.value.length == 1
+                        ? 'Ambra drives this trade. An earlier copy of it is kept on this phone.'
+                        : 'Ambra drives this trade. ${e.value.length} earlier copies of it are kept on this phone.',
+                    style: AmbraText.sub,
+                  ),
+                  const SizedBox(height: 8),
+                  GhostButton(label: 'Hide', onPressed: () => _dismissCard(e.value)),
+                ]),
+              ),
+            ),
           for (final e in (cards ?? const {}).entries)
             Padding(
               padding: const EdgeInsets.only(bottom: 12),

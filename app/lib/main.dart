@@ -14,8 +14,6 @@ import 'src/data/problem_report.dart' show ErrorLog;
 import 'src/data/price_service.dart';
 import 'src/data/registry_service.dart';
 import 'src/data/site_service.dart';
-import 'src/data/secret_import/secret_start.dart';
-import 'src/data/secret_import/start_rows.dart';
 import 'src/data/wallet_repository.dart';
 import 'src/rust/api.dart' as core;
 import 'src/rust/frb_generated.dart';
@@ -51,13 +49,8 @@ Future<void> main() async {
   } catch (_) {}
   // Android: the store is settled before anything reads it (the one import of the earlier storage, a
   // fresh phone's first store). A start that cannot settle shows the storage screen, never an empty wallet.
-  try {
-    await WalletRepository.instance.prepareStore();
-  } catch (e) {
-    ErrorLog.instance.note(e);
-    WalletRepository.instance.start = StartOutcome(
-        const StartRow(8, {Act.restart}), const StartFacts(secure: true, store: StoreState.unavailable));
-  }
+  // prepareStore never throws: a start that fails is row 8, counted in the failure ledger (secret_start.dart).
+  await WalletRepository.instance.prepareStore();
   await NodeConfig.instance.load(); // apply a saved custom node before any fetch
   await WalletRepository.instance.load();
   await PriceService.instance.load();

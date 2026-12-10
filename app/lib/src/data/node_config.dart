@@ -46,12 +46,18 @@ class NodeConfig extends ChangeNotifier {
     core.setAuthHeader(value: h ?? '');
   }
 
-  /// Apply any saved custom node and credentials at startup (call before
-  /// PriceService.load()).
-  /// The saved node settings could not be read: the default node is used meanwhile, the node screen says
-  /// so, and nothing is written over the saved settings until the person sets a node again.
+  /// The saved node settings could not be read. Ambra then connects to NO node (the person may have chosen
+  /// their own to keep their addresses from the public one), says so, and writes nothing over them until
+  /// the person chooses: the default node for now ([useDefaultForNow], nothing written), or a node set again.
   bool unreadable = false;
 
+  /// The person chose the default node for this session while the saved settings do not read.
+  bool defaultForNow = false;
+
+  /// Where no request reaches: the `.invalid` name never resolves.
+  static const noNode = 'https://node-settings-unreadable.invalid';
+
+  /// Apply any saved custom node and credentials at startup (call before PriceService.load()).
   Future<void> load() async {
     try {
       final saved = await AppStore.instance.read(_key);
@@ -65,11 +71,34 @@ class NodeConfig extends ChangeNotifier {
       unreadable = false;
     } on StoreUnreadable {
       unreadable = true;
+      defaultForNow = false;
+      Backend.origin = noNode;
+      _token = _user = _pass = '';
     }
     _applyAuth();
   }
 
+  /// The default node, for this session only, while the saved settings do not read: nothing is written.
+  void useDefaultForNow() {
+    defaultForNow = true;
+    Backend.origin = Backend.defaultOrigin;
+    _token = _user = _pass = '';
+    _applyAuth();
+    notifyListeners();
+  }
+
+  /// A new choice over saved settings that did not read: those are kept aside first, never deleted.
+  Future<void> _setAsideUnreadable() async {
+    if (!unreadable) return;
+    for (final n in [_key, _kToken, _kUser, _kPass]) {
+      await AppStore.instance.setAside(n);
+    }
+    unreadable = false;
+    defaultForNow = false;
+  }
+
   Future<void> setOrigin(String origin, {String token = '', String user = '', String pass = ''}) async {
+    await _setAsideUnreadable();
     Backend.origin = origin; // normalized by the setter
     _token = token;
     _user = user;
@@ -83,6 +112,7 @@ class NodeConfig extends ChangeNotifier {
   }
 
   Future<void> resetToDefault() async {
+    await _setAsideUnreadable();
     Backend.origin = Backend.defaultOrigin;
     _token = '';
     _user = '';

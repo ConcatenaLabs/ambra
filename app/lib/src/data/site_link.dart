@@ -215,8 +215,13 @@ class SiteLink extends ChangeNotifier {
   /// The saved pairings could not be read this session: no save is made over them.
   bool unreadable = false;
 
+  /// The saved pairings have been read this session: before that, nothing is saved over them (a pairing
+  /// made before the start has read them would write a one-site list over the stored ones).
+  bool loaded = false;
+
   Future<void> _save() async {
     if (unreadable) throw StateError('the saved site pairings cannot be read; nothing is saved over them');
+    if (!loaded) throw StateError('the saved site pairings are not read yet; try again in a moment');
     await store.save(sites);
   }
   bool running = false;
@@ -231,6 +236,7 @@ class SiteLink extends ChangeNotifier {
     try {
       sites = await store.load();
       unreadable = false;
+      loaded = true;
     } catch (_) {
       // The pairings are there and cannot be read: nothing listens, and nothing is saved over them.
       unreadable = true;

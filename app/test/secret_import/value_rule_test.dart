@@ -31,23 +31,27 @@ class _Store {
 Map<String, void Function(ReleasedPhone)> _moves() => {
       'encrypted call': (p) => p.encryptedCall(),
       'encrypted call killed during its move': (p) => p.encryptedCallKilled(),
+      'master key lost': (p) => p.loseMasterKey(),
     };
 
+/// One trade list's operations; the generator runs every one of the six lists.
+_Store _list(String l) => _Store('a trade list ($l)', {
+      'upsert a': (p) => p.upsert(l, 'a'),
+      'upsert b': (p) => p.upsert(l, 'b'),
+      'upsert a, killed between R and the plain file': (p) => p.upsert(l, 'a', kill: 'between'),
+      'upsert a, R lost and the plain file written': (p) => p.upsert(l, 'a', kill: 'rLost'),
+      'remove a': (p) => p.removeById(l, 'a'),
+      'remove a, killed between the two writes or deletes': (p) => p.removeById(l, 'a', kill: 'between'),
+      'remove a, R lost and the plain file done': (p) => p.removeById(l, 'a', kill: 'rLost'),
+      'read all': (p) => p.readAll(l),
+      'read all, killed after adopting into the list': (p) => p.readAll(l, killAfter: 'list'),
+      'read all, killed inside the adoption\'s list write': (p) => p.readAll(l, killAfter: 'between'),
+      'legacy record c': (p) => p.legacyWrite(l, 'c'),
+      ..._moves(),
+    });
+
 final _stores = <_Store>[
-  _Store('a trade list (ambra.subswaps)', {
-    'upsert a': (p) => p.upsert(_subswaps, 'a'),
-    'upsert b': (p) => p.upsert(_subswaps, 'b'),
-    'upsert a, killed between R and the plain file': (p) => p.upsert(_subswaps, 'a', kill: 'between'),
-    'upsert a, R lost and the plain file written': (p) => p.upsert(_subswaps, 'a', kill: 'rLost'),
-    'remove a': (p) => p.removeById(_subswaps, 'a'),
-    'remove a, killed between the two writes or deletes': (p) => p.removeById(_subswaps, 'a', kill: 'between'),
-    'remove a, R lost and the plain file done': (p) => p.removeById(_subswaps, 'a', kill: 'rLost'),
-    'read all': (p) => p.readAll(_subswaps),
-    'read all, killed after adopting into the list': (p) => p.readAll(_subswaps, killAfter: 'list'),
-    'read all, killed inside the adoption\'s list write': (p) => p.readAll(_subswaps, killAfter: 'between'),
-    'legacy record c': (p) => p.legacyWrite(_subswaps, 'c'),
-    ..._moves(),
-  }),
+  for (final l in Released.lists.keys) _list(l),
   _Store('placed orders', {
     'put a': (p) => p.put(StoreNames.placedOrders, 'a'),
     'put b': (p) => p.put(StoreNames.placedOrders, 'b'),
@@ -107,6 +111,7 @@ final _stores = <_Store>[
   }),
   _Store('the leaf wallet', {
     'set up': (p) => p.leafSetup('one'),
+    'set up two': (p) => p.leafSetup('two'),
     'set up again, killed after the operator': (p) => p.leafSetup('two', killed: true),
     'set up in a fallback session': (p) => p.leafSetup('three', fallback: true),
     ..._moves(),
@@ -285,6 +290,74 @@ void main() {
       expect(out.notices, contains(Notice.partNotRead));
     });
 
+    // ---- a phone whose encrypted part does not open: every released start is a fallback ---------------
+    test('master key lost: the channel move, the placed order, the cross-chain record and the currency are live', () {
+      final p = ReleasedPhone()
+        ..createWallet(kPhraseA)
+        ..loseMasterKey()
+        ..createWallet(kPhraseB) // the person, in the fallback, creates again: R
+        ..put('ambra.ln.channelMoves', 'm1')
+        ..put('ambra.dex.placed', 'o1')
+        ..saveCrossChain('h1')
+        ..setRefCurrency('EUR');
+      final out = _import(p);
+      _holds(p, out);
+      expect(out.current['ambra.mnemonic'], kPhraseB);
+      expect(out.liveIds('ambra.ln.channelMoves'), {'m1'});
+      expect(out.liveIds('ambra.dex.placed'), {'o1:0'});
+      expect(out.liveIds('ambra.xchain.active'), {'h1'});
+      expect(out.current['ambra.refccy'], 'EUR');
+      expect(out.foundAgain, isEmpty);
+      expect(out.unread.where((u) => u.mayBePhrase), isNotEmpty, reason: 'phrase A stays, unread');
+    });
+
+    test('master key lost: a trade whose readable list is newer than its plain file goes live at the newer step', () {
+      final p = ReleasedPhone()
+        ..createWallet(kPhraseA)
+        ..loseMasterKey()
+        ..upsert(_subswaps, 'a')
+        ..upsert(_subswaps, 'a', kill: 'between'); // R holds v=2, the plain file v=1
+      final out = _import(p);
+      _holds(p, out);
+      expect(out.liveRecords(_subswaps).single['v'], 2);
+      expect(out.keptBeside.where((k) => k.store == _subswaps).single.value, contains('"v":1'));
+    });
+
+    test('master key lost: a legacy single record is adopted, as the fallback start adopts it', () {
+      final p = ReleasedPhone()
+        ..createWallet(kPhraseA)
+        ..loseMasterKey()
+        ..legacyWrite('ambra.ln.takes', 'c')
+        ..upsert('ambra.ln.takes', 'a');
+      final out = _import(p);
+      _holds(p, out);
+      expect(out.liveIds('ambra.ln.takes'), {'c', 'a'});
+    });
+
+    test('a wallet created and removed in fallback sessions is gone: no phrase opens', () {
+      final p = ReleasedPhone()
+        ..createWallet(kPhraseB, fallback: true)
+        ..leafSetup('one', fallback: true)
+        ..deleteWallet(fallback: true);
+      final out = _import(p);
+      _holds(p, out);
+      expect(out.current['ambra.mnemonic'], isNull);
+      expect(out.phrases, isEmpty);
+      expect(out.current['ambra.leaves.node_password'], 'pw-one');
+    });
+
+    test('a master key lost before the encrypted part was ever made changes nothing', () {
+      final p = ReleasedPhone()
+        ..setRefCurrency('EUR')
+        ..loseMasterKey()
+        ..createWallet(kPhraseA);
+      expect(p.broken, isFalse);
+      final out = _import(p);
+      _holds(p, out);
+      expect(out.current['ambra.mnemonic'], kPhraseA);
+      expect(out.current['ambra.refccy'], isNull, reason: 'a healthy start shows the default');
+    });
+
     test('a name the rule does not know, and a plain file that does not decode, are kept beside as they are', () {
       final out = applyValueRule(ImportSources(e: {'ambra.something.else': 'x'}, m: {_subswaps: '[{"id":"a"'}));
       expect(out.keptBeside.map((k) => k.value).toSet(), {'x', '[{"id":"a"'});
@@ -293,9 +366,11 @@ void main() {
   });
 
   var total = 0;
+  final kinds = <String, int>{};
   tearDownAll(() {
     // ignore: avoid_print
-    print('GENERATOR TOTAL: $total sequences');
+    print('GENERATOR TOTAL: $total sequences; by the kind of the next start: '
+        '${kinds.entries.map((e) => '${e.key} ${e.value}').join(', ')}');
   });
   group('every sequence of up to five operations, one store at a time', () {
     for (final store in _stores) {
@@ -311,6 +386,10 @@ void main() {
           expect(f, isEmpty, reason: '${seq.join(' > ')}\n${f.join('\n')}');
           count++;
           total++;
+          final kind = p.broken
+              ? 'fallback at every start (master key lost)'
+              : (seq.any((o) => o.contains('fallback')) ? 'healthy, after a fallback session' : 'healthy');
+          kinds[kind] = (kinds[kind] ?? 0) + 1;
         }
         // ignore: avoid_print
         print('GENERATOR ${store.name}: $count sequences, the oracle and every property hold');

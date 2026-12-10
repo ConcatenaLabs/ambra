@@ -2,12 +2,12 @@
 // §6, rows 4, 8, 9, 10 and 12). Every screen has a way forward, and none offers to create a wallet without
 // first saying a phrase may still be kept on this phone.
 
-import 'dart:convert';
 
 import 'package:ambra_secret_store/ambra_secret_store.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../data/secret_import/phrase_acts.dart';
 import '../data/secret_import/phrase_check.dart';
 import '../data/secret_import/secret_start.dart';
 import '../data/secret_import/start_rows.dart';
@@ -16,6 +16,7 @@ import '../data/wallet_repository.dart';
 import '../rust/api.dart' as core;
 import '../theme/theme.dart';
 import '../widgets/widgets.dart';
+import 'kept_phrases_screen.dart';
 import 'onboarding.dart';
 import 'recover_screen.dart';
 
@@ -55,6 +56,9 @@ class _StorageScreenState extends State<StorageScreen> {
   }
 
   Future<void> _restore() => _run(() async {
+        // Row 4: the earlier storage's files are first kept whole in a new store (as Continue without it
+        // does), so restoring loses nothing they hold.
+        if (_row.number == 4) await SecretStart.runSafely(continueWithout: true);
         await _setDamagedAside();
         if (mounted) await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const RecoverScreen()));
       });
@@ -81,19 +85,11 @@ class _StorageScreenState extends State<StorageScreen> {
     });
   }
 
-  /// A phrase kept beside, used as the wallet's phrase (it stays kept as well).
+  /// The phrases kept on this phone, behind the device credential: one of them opened as the wallet.
   Future<void> _useKept() => _run(() async {
-        final names = await SecretStore.names();
-        for (final n in names.where((n) => n.startsWith(ImportNames.keptPhrasePrefix))) {
-          final raw = await SecretStore.read(n);
-          final phrase = raw == null ? null : '${(jsonDecode(raw) as Map)['value']}';
-          if (phrase != null && isValidPhrase(phrase)) {
-            await _setDamagedAside();
-            await _repo.persistNewWallet(phrase);
-            return;
-          }
-        }
-        throw StateError('no kept phrase reads');
+        if (!await _repo.authenticate(reason: 'Show the recovery phrases kept on this phone')) return;
+        await _setDamagedAside();
+        if (mounted) await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const KeptPhrasesScreen(walletOpen: false)));
       });
 
   /// Shows a phrase from the earlier storage, read the import's own way, behind the device credential.
@@ -139,7 +135,7 @@ class _StorageScreenState extends State<StorageScreen> {
     final a = _row.acts;
     return [
       if (a.contains(Act.restore)) PrimaryButton(label: 'Restore from my recovery phrase', onPressed: _busy ? null : _restore),
-      if (a.contains(Act.useKeptPhrase)) SecondaryButton(label: 'Use the kept phrase', onPressed: _busy ? null : _useKept),
+      if (a.contains(Act.useKeptPhrase)) SecondaryButton(label: 'Use a phrase kept on this phone', onPressed: _busy ? null : _useKept),
       if (a.contains(Act.tryAgain) || a.contains(Act.retryUnread))
         SecondaryButton(label: 'Try again', onPressed: _busy ? null : () => _run(() => _repo.restart())),
       if (a.contains(Act.showPhraseFromOldStorage)) SecondaryButton(label: 'Show my recovery phrase', onPressed: _busy ? null : _showOldPhrase),
@@ -152,9 +148,14 @@ class _StorageScreenState extends State<StorageScreen> {
   }
 
   String get _sentence => switch (_row.number) {
-        4 => 'Ambra could not read its storage. Your wallet is still on this phone.',
-        8 => 'Ambra cannot open its storage on this phone. If this phone received Ambra from another phone, '
-            'its storage cannot be read here: restore your wallet from its recovery phrase.',
+        4 => 'Ambra could not read its earlier storage. Whatever it holds stays on this phone: try again, or '
+            'restore your wallet from its recovery phrase.',
+        8 when _row.acts.contains(Act.setUpAgain) => 'Ambra still cannot open its storage after a phone restart. '
+            'Set up again keeps that storage aside, untouched, and starts a new one; you then restore your wallet '
+            'from its recovery phrase, or open a phrase still kept on this phone.',
+        8 => 'Ambra cannot open its storage on this phone. Restart Ambra. If it still cannot open after you '
+            'restart your phone, Set up again appears here. If this phone received Ambra from another phone, '
+            'its storage cannot be read here: restart the phone, then Set up again.',
         9 => 'A recovery phrase may still be kept on this phone.',
         10 => 'The wallet that was on this phone is no longer in its storage.',
         _ => 'Ambra needs you to choose how to go on.',
@@ -204,10 +205,19 @@ class _PickScreen extends StatefulWidget {
 class _PickScreenState extends State<_PickScreen> {
   final Map<String, String> _address = {};
   bool _busy = false;
+  String? _error;
+
+  /// Trades with funds in flight: only the wallet used last opens (null while being read).
+  List<String>? _inFlight;
 
   @override
   void initState() {
     super.initState();
+    PhraseActs.inFlight().then((f) {
+      if (mounted) setState(() => _inFlight = f);
+    }, onError: (_) {
+      if (mounted) setState(() => _inFlight = const ['Trades that could not be read']);
+    });
     for (final c in widget.choices) {
       core.receiveAddress(mnemonic: c.phrase).then((a) {
         if (mounted) setState(() => _address[c.phrase] = a);
@@ -218,15 +228,13 @@ class _PickScreenState extends State<_PickScreen> {
   Future<void> _pick(PhraseChoice chosen) async {
     setState(() => _busy = true);
     try {
-      // The chosen phrase is written; every other one is kept beside, for good; then the choices go.
-      var n = 1;
-      for (final c in widget.choices.where((c) => c.phrase != chosen.phrase)) {
-        await SecretStore.write('${ImportNames.keptPhrasePrefix}${n++}', jsonEncode({'store': StoreNames.phrase, 'value': c.phrase, 'from': c.from.name}));
-      }
-      await WalletRepository.instance.persistNewWallet(chosen.phrase);
-      for (final name in (await SecretStore.names()).where((x) => x.startsWith(ImportNames.choicePrefix))) {
-        await SecretStore.delete(name);
-      }
+      // One commit: the chosen phrase current, every other kept on this phone, the choices gone.
+      await PhraseActs.pick(chosen, widget.choices);
+      await WalletRepository.instance.restart();
+    } on FundsInFlight catch (f) {
+      if (mounted) setState(() => _inFlight = f.records);
+    } catch (e) {
+      if (mounted) setState(() => _error = 'That did not work: $e');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -243,7 +251,15 @@ class _PickScreenState extends State<_PickScreen> {
                 const SizedBox(height: 28),
                 const Text('Two wallets were found on this phone.', style: AmbraText.title),
                 const SizedBox(height: 8),
-                const Text('Choose the one to open. The other stays kept on this phone.', style: AmbraText.muted),
+                Text(
+                  (_inFlight ?? const []).isEmpty
+                      ? 'Choose the one to open. The other stays kept on this phone, and you can open it later. '
+                          'Trades in progress continue with the wallet that is open.'
+                      : 'Trades in progress continue with the wallet used last, so that one opens now. The other '
+                          'stays kept on this phone: you can open it once they are finished.',
+                  style: AmbraText.muted,
+                ),
+                if (_error != null) ...[const SizedBox(height: 8), Text(_error!, style: const TextStyle(color: AmbraColors.red))],
                 const SizedBox(height: 20),
                 for (final c in widget.choices)
                   Padding(
@@ -251,9 +267,15 @@ class _PickScreenState extends State<_PickScreen> {
                     child: AmbraCard(
                       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                         Text(_address[c.phrase] ?? '…', style: AmbraText.mono),
-                        if (c.usedLast) ...[const SizedBox(height: 6), const Text('Used last on this phone', style: AmbraText.muted)],
+                        const SizedBox(height: 6),
+                        Text(c.usedLast ? 'Used last on this phone' : 'Not used last', style: AmbraText.muted),
                         const SizedBox(height: 10),
-                        PrimaryButton(label: 'Open this wallet', onPressed: _busy ? null : () => _pick(c)),
+                        if (_inFlight == null)
+                          const SizedBox.shrink()
+                        else if (c.usedLast || _inFlight!.isEmpty)
+                          PrimaryButton(label: 'Open this wallet', onPressed: _busy ? null : () => _pick(c))
+                        else
+                          const Text('Kept on this phone', style: AmbraText.sub),
                       ]),
                     ),
                   ),

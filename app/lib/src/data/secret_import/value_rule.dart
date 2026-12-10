@@ -6,8 +6,8 @@
 // the six trade lists' plain files (M). It is pure: no storage, no plugin, no Flutter, so every state the
 // released app can leave behind can be run through it in a test.
 //
-// ONE RULE: the import makes live exactly what the released app's own next healthy start would have made
-// live, from the same files, by the released code's own read order. Never more, never less. Everything else
+// ONE RULE: the import makes live exactly what the released app's own next start would have made live,
+// from the same files, by the released code's own read order, for the kind of start that phone has. Never more, never less. Everything else
 // is kept: FOUND AGAIN where that start would have shown nothing, KEPT BESIDE where it is another version of
 // something live. Nothing is dropped. The one exception is two different phrases: nothing opens until the
 // person picks.
@@ -19,6 +19,14 @@
 // else E's; the reference currency, placed orders, channel moves, the cross-chain record, the older reverse
 // records and the receipts read nothing; each trade list adopts its plain file, when that is a list with
 // entries (data/trade_slots.dart:226-257), and a legacy single record is not adopted (its key was moved).
+//
+// A phone whose encrypted part has entries that do not open (its master key lost or invalidated) has no
+// healthy start: every start of the released app is a fallback session (flutter_secure_storage 9.2.4,
+// FlutterSecureStorage.java:172-176: the encrypted part fails to open, the session uses the readable names
+// for every store and moves nothing). That start reads every store as R holds it: the reference currency,
+// placed orders, channel moves, the cross-chain and reverse records and the receipts included; and each
+// trade list first adopts its legacy single record from R, then takes R's list when R holds anything, else
+// the plain file.
 
 import 'dart:convert';
 
@@ -76,7 +84,7 @@ class UnreadEntry {
 
 /// What the import read: E and R decrypted (name to value), M by list name, and what did not read.
 class ImportSources {
-  ImportSources({Map<String, String>? e, Map<String, String>? r, Map<String, String>? m, List<UnreadEntry>? unread})
+  ImportSources({Map<String, String>? e, Map<String, String>? r, Map<String, String>? m, List<UnreadEntry>? unread, this.espOpens = true})
       : e = e ?? {},
         r = r ?? {},
         m = m ?? {},
@@ -85,6 +93,10 @@ class ImportSources {
   final Map<String, String> r;
   final Map<String, String> m;
   final List<UnreadEntry> unread;
+
+  /// Whether the encrypted part opens: false when it has entries and does not (the released app's starts
+  /// are then fallback sessions).
+  final bool espOpens;
 }
 
 /// One record or value kept but not live, under a name of its own.
@@ -228,23 +240,35 @@ ImportResult applyValueRule(ImportSources s) {
   }
   known.addAll([StoreNames.phrase, ...StoreNames.afterMoveValues]);
 
-  // After the move: the reference currency reads nothing (the default currency); both copies kept.
+  // The reference currency. A healthy start reads it after the move: nothing (the default currency), both
+  // copies kept. A fallback start reads R's.
+  final fallback = !s.espOpens;
+  if (fallback && s.r[StoreNames.refCurrency] != null) out.current[StoreNames.refCurrency] = s.r[StoreNames.refCurrency]!;
   for (final (src, map) in [(Source.readable, s.r), (Source.encrypted, s.e)]) {
     final v = map[StoreNames.refCurrency];
-    if (v != null) _beside(out, StoreNames.refCurrency, StoreNames.refCurrency, v, src);
+    if (v != null && out.current[StoreNames.refCurrency] != v) _beside(out, StoreNames.refCurrency, StoreNames.refCurrency, v, src);
   }
   known.add(StoreNames.refCurrency);
 
-  // The six trade lists: the plain file adopted; every other copy kept.
+  // The six trade lists: what the start's read of each takes is live; every other copy kept.
   for (final e in StoreNames.tradeLists.entries) {
-    _tradeList(s, out, e.key, e.value);
+    fallback ? _tradeListFallback(s, out, e.key, e.value) : _tradeList(s, out, e.key, e.value);
     known.addAll([e.key, e.value]);
   }
 
-  // Read after the move with nothing to adopt: nothing live; every record found again.
+  // The other record stores. A healthy start reads them after the move: nothing live, every record found
+  // again. A fallback start reads each as R holds it: live when it decodes.
   for (final name in StoreNames.unseenRecordStores) {
-    _sortOthers(out, name, const {}, [
-      if (s.r[name] != null) (s.r[name]!, Source.readable),
+    final r = s.r[name];
+    final live = <String, Map<String, dynamic>>{};
+    if (fallback && r != null && _decodes(r)) {
+      out.current[name] = r;
+      for (final x in decodeRecords(r)) {
+        live[recordId(name, x)] = x;
+      }
+    }
+    _sortOthers(out, name, live, [
+      if (r != null && !(fallback && _decodes(r))) (r, Source.readable),
       if (s.e[name] != null) (s.e[name]!, Source.encrypted),
     ]);
     known.add(name);
@@ -329,6 +353,51 @@ void _sortOthers(ImportResult out, String store, Map<String, Map<String, dynamic
         _beside(out, store, store, _canon(rec), from, id: id);
       }
     }
+  }
+}
+
+/// A trade list at a fallback start (R/trade_slots.dart:259-331): the legacy single record in R is adopted
+/// first, prepended when its id is not in the list; the list is R's when R holds anything, else the plain
+/// file when that is a list with entries. A list in R that does not decode is not adopted by the released
+/// code either (it reports it as damaged): nothing live, everything kept.
+void _tradeListFallback(ImportSources s, ImportResult out, String list, String legacy) {
+  final r = s.r[list], m = s.m[list];
+  final rHolds = r != null && r.isNotEmpty;
+  final base = rHolds ? r : (_adoptable(m) ? m : null);
+  final baseOk = base == null || _isList(base);
+  Map<String, dynamic>? leg;
+  final lr = s.r[legacy];
+  if (lr != null && lr.isNotEmpty) {
+    try {
+      final d = jsonDecode(lr);
+      if (d is Map) leg = d.cast<String, dynamic>();
+    } catch (_) {}
+  }
+  final liveRaw = <String>[];
+  if (baseOk) {
+    final arr = base == null ? <dynamic>[] : jsonDecode(base) as List<dynamic>;
+    if (leg != null && !arr.any((x) => x is Map && '${x['id'] ?? ''}' == '${leg!['id'] ?? ''}')) arr.insert(0, leg);
+    if (arr.isNotEmpty) {
+      final v = (leg != null && arr.first == leg) ? jsonEncode(arr) : base!;
+      out.current[list] = v;
+      liveRaw.add(v);
+    }
+  }
+  final live = {for (final x in liveRaw.isEmpty ? const <Map<String, dynamic>>[] : decodeRecords(liveRaw.single)) recordId(list, x): x};
+  _sortOthers(out, list, live, [
+    if (m != null && m.isNotEmpty && !(baseOk && base == m)) (m, Source.plainFile),
+    if (r != null && r.isNotEmpty && !(baseOk && base == r)) (r, Source.readable),
+    if (s.e[list] != null) (s.e[list]!, Source.encrypted),
+    if (lr != null && lr.isNotEmpty) (lr, Source.readable),
+    if (s.e[legacy] != null) (s.e[legacy]!, Source.encrypted),
+  ]);
+}
+
+bool _isList(String raw) {
+  try {
+    return jsonDecode(raw) is List;
+  } catch (_) {
+    return false;
   }
 }
 

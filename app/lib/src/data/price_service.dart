@@ -43,6 +43,8 @@ class PriceService extends ChangeNotifier {
   }
 
   Future<void> setRef(String r) async {
+    // The person's new choice over a saved one that did not read: that one is kept aside, never deleted.
+    if (refUnreadable) await AppStore.instance.setAside(_kRef);
     _ref = r;
     await AppStore.instance.write(_kRef, r);
     notifyListeners();

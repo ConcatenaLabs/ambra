@@ -560,24 +560,17 @@ class SubswapStore {
 
   /// Whether an orphaned reverse-rail record is present and awaiting manual recovery. The UI reads
   /// this to raise a banner; see [orphanedLegacyReverseDigest] for what to show.
+  /// A read that fails throws: never "no record" (the caller says it could not be read).
   static Future<bool> hasOrphanedLegacyReverse() async {
-    try {
-      final raw = await AppStore.instance.read(_legacyReverseOrphanKey);
-      return raw != null && raw.isNotEmpty;
-    } catch (_) {
-      return false;
-    }
+    final raw = await AppStore.instance.read(_legacyReverseOrphanKey);
+    return raw != null && raw.isNotEmpty;
   }
 
-  /// A secret-free digest of the preserved record, for the recovery surface.
+  /// A secret-free digest of the preserved record, for the recovery surface. A read that fails throws.
   static Future<String?> orphanedLegacyReverseDigest() async {
-    try {
-      final raw = await AppStore.instance.read(_legacyReverseOrphanKey);
-      if (raw == null || raw.isEmpty) return null;
-      return _legacyReverseDigest(raw);
-    } catch (_) {
-      return null;
-    }
+    final raw = await AppStore.instance.read(_legacyReverseOrphanKey);
+    if (raw == null || raw.isEmpty) return null;
+    return _legacyReverseDigest(raw);
   }
 
   /// Discard the preserved record. ONLY ever called from the recovery surface, after the user has

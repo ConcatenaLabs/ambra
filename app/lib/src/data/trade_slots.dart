@@ -256,10 +256,13 @@ class TradeListStore {
     storeLog('ADOPT-FROM-MIRROR for "$listKey": secure storage yielded '
         '${secureErr != null ? 'a read error' : 'no entries'} but the mirror holds ${_entryCount(m)} '
         'record(s) - serving the mirror copy and writing it back to secure storage');
-    try {
-      await AppStore.instance.write(listKey, m);
-    } catch (e) {
-      storeLog('write-back to secure storage failed for "$listKey" (mirror copy still served): $e');
+    // Written back only over NOTHING: a value that is there and did not read is never written over.
+    if (secureErr == null) {
+      try {
+        await AppStore.instance.write(listKey, m);
+      } catch (e) {
+        storeLog('write-back to secure storage failed for "$listKey" (mirror copy still served): $e');
+      }
     }
     return m;
   }
@@ -454,19 +457,28 @@ class TradeListStore {
 /// counted too). Pure-LN takes commit nothing client-side, so they do not occupy a slot.
 ///
 /// Counting is a UX bound, not the fund-safety line — with per-record ids a new record can never
-/// clobber a live one — so a transiently unreadable store counts 0 here (the per-kind guards, e.g.
-/// SubswapStore's fail-safe machinery, still gate their own rail).
+/// clobber a live one. A store that cannot be read is never counted as none: [refusalIfFull] then
+/// refuses a new trade until it reads.
 class TradeSlots {
   TradeSlots._();
 
+  /// Whether the last count met a store that could not be read: the count is then not known, and no new
+  /// trade starts on it.
+  static bool lastCountUnread = false;
+
   static Future<int> inFlightCount() async {
     var n = 0;
+    var unread = false;
     try {
       n += (await SubBuyStore.loadAll()).where((r) => r.inFlight).length;
-    } catch (_) {}
+    } catch (_) {
+      unread = true;
+    }
     try {
       n += (await SubSellStore.loadAll()).where((r) => r.inFlight).length;
-    } catch (_) {}
+    } catch (_) {
+      unread = true;
+    }
     try {
       n += SubswapStore.primed
           ? SubswapStore.activeCount
@@ -477,10 +489,15 @@ class TradeSlots {
     }
     try {
       n += (await XrSwapStore.inFlightWithFunds()).length;
-    } catch (_) {}
+    } catch (_) {
+      unread = true;
+    }
     try {
       n += (await LspBridgeStore.inFlightWithFunds()).length;
-    } catch (_) {}
+    } catch (_) {
+      unread = true;
+    }
+    lastCountUnread = unread;
     return n;
   }
 
@@ -488,6 +505,10 @@ class TradeSlots {
   /// composer's in-flight cards.
   static Future<String?> refusalIfFull() async {
     final n = await inFlightCount();
+    if (lastCountUnread) {
+      return 'Your trades in progress could not all be read just now, so no new trade starts until they can. '
+          'Try again in a moment.';
+    }
     if (n < kMaxConcurrentTrades) return null;
     return 'You already have $n trades in progress · see the in-flight cards above. '
         'Finish or reclaim one before starting another.';

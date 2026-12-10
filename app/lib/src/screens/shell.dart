@@ -53,6 +53,8 @@ import '../data/subasset_sell_service.dart';
 import '../data/subswap_service.dart';
 import '../data/wallet_cache.dart';
 import '../data/wallet_repository.dart';
+import '../data/secret_import/phrase_acts.dart';
+import '../data/wallet_switch.dart';
 import '../theme/theme.dart';
 import '../widgets/ln_cards.dart';
 import 'contracts_screen.dart';
@@ -70,6 +72,7 @@ import 'mix_screen.dart';
 import 'sites_screen.dart';
 import 'stake_screen.dart';
 import 'swap_screen.dart';
+import 'kept_phrases_screen.dart';
 
 
 /// How often Balance, while in front, reads the chain again: about one block of the network.
@@ -123,7 +126,7 @@ class _ShellState extends State<Shell> {
     if (m != null) await DevMode.instance.loadFor(m);
     _onMode();
     // The sites this wallet is connected to reach it while the wallet is open.
-    unawaited(AmbraSites.instance.start());
+    unawaited(AmbraSites.instance.start().catchError((Object _) {/* the sites screen says the pairings did not read */}));
   }
 
   @override
@@ -582,6 +585,18 @@ class _BalanceTabState extends State<BalanceTab> {
             Text(PriceService.instance.ref,
                 style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: AmbraColors.amber2)),
           ]),
+          if (PriceService.instance.refUnreadable)
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text('Your chosen currency could not be read, so values are shown in US dollars until it can be.',
+                  style: AmbraText.sub),
+            ),
+          if (NodeConfig.instance.unreadable && !NodeConfig.instance.defaultForNow)
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text('Your node settings could not be read, so Ambra connects to no node. Choose one under More, Node.',
+                  style: TextStyle(color: AmbraColors.red)),
+            ),
           if (balances != null && total == null)
             const Padding(
               padding: EdgeInsets.only(top: 6),
@@ -3134,6 +3149,16 @@ class MoreTab extends StatelessWidget {
     if (!ok) return;
     final m = await repo.readMnemonic();
     if (m == null || !context.mounted) return;
+    // Android: the other recovery phrases kept on this phone, under this one, behind the same credential.
+    var kept = 0;
+    if (Platform.isAndroid) {
+      try {
+        kept = (await PhraseActs.kept()).length;
+      } catch (_) {
+        kept = -1; // they cannot be read now: the entry still shows, and its screen says so
+      }
+    }
+    if (!context.mounted) return;
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: AmbraColors.panel,
@@ -3147,6 +3172,14 @@ class MoreTab extends StatelessWidget {
           AmbraCard(child: MnemonicWordGrid(words: m.split(' '))),
           const SizedBox(height: 16),
           const WarnCallout('Never share these words. Anyone with them controls your funds.'),
+          if (kept != 0) ...[
+            const SizedBox(height: 16),
+            SecondaryButton(
+              label: kept > 0 ? 'Recovery phrases kept on this phone ($kept)' : 'Recovery phrases kept on this phone',
+              icon: Icons.key_outlined,
+              onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const KeptPhrasesScreen(walletOpen: true))),
+            ),
+          ],
         ]),
       ),
     );
@@ -3195,6 +3228,15 @@ class MoreTab extends StatelessWidget {
   }
 
   Future<void> _remove(BuildContext context) async {
+    var kept = 0;
+    if (Platform.isAndroid) {
+      try {
+        kept = (await PhraseActs.kept()).length;
+      } catch (_) {
+        kept = -1;
+      }
+    }
+    if (!context.mounted) return;
     final confirm = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
@@ -3202,9 +3244,13 @@ class MoreTab extends StatelessWidget {
         title: const Text('Remove wallet?', style: AmbraText.title),
         content: Text(
           Platform.isAndroid
-              ? 'This deletes the recovery phrase from this device. It also deletes Ambra\'s older storage on '
-                  'this phone, which may still hold a recovery phrase. Have your recovery phrase written down: '
-                  'you can only restore your wallet with it.'
+              ? 'This deletes this wallet\'s recovery phrase from this device. Have it written down: you can '
+                  'only restore this wallet with it.${switch (kept) {
+                  0 => '',
+                  1 => '\n\nThe one other recovery phrase kept on this phone stays; Ambra shows it when it opens.',
+                  -1 => '\n\nThe other recovery phrases kept on this phone stay.',
+                  _ => '\n\nThe $kept other recovery phrases kept on this phone stay; Ambra shows them when it opens.',
+                }}'
               : 'This deletes the recovery phrase from this device. You can only restore '
                   'it if you have your 12 words backed up.',
           style: AmbraText.muted,
@@ -3222,13 +3268,8 @@ class MoreTab extends StatelessWidget {
       // The leaf wallet and the Bitcoin ark wallet of this phrase close, and what was read
       // of them is forgotten, before the phrase goes: the next wallet shows and spends only
       // its own.
-      await LeafService.instance.forget();
-      ArkBtcService.instance.stop();
-      PaymentNameService.instance.stop();
+      await forgetOpenWallet();
       await WalletRepository.instance.removeWallet();
-      await WalletCache.clear();
-      StakeHoldings.instance.clear();
-      await LeafService.forgetCare();
     }
   }
 
@@ -3421,6 +3462,7 @@ class MoreTab extends StatelessWidget {
                 icon: Icons.inventory_2_outlined,
                 onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const FoundAgainScreen())),
               ),
+              const PartNotReadLine(top: 10),
             ],
             const SizedBox(height: 10),
             DangerButton(label: 'Remove wallet', onPressed: () => _remove(context)),

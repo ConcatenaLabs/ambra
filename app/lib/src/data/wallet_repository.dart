@@ -1,10 +1,10 @@
 import 'dart:io' show Platform;
 
-import 'package:ambra_secret_store/ambra_secret_store.dart';
 import 'package:flutter/foundation.dart';
 import 'package:local_auth/local_auth.dart';
 
 import 'app_store.dart';
+import 'secret_import/phrase_acts.dart';
 import 'secret_import/secret_start.dart';
 import 'secret_import/start_rows.dart';
 
@@ -27,6 +27,9 @@ class WalletRepository extends ChangeNotifier {
   bool unlocked = false;
   bool lockEnabled = false; // opt-in app lock (off by default)
 
+  /// The app-lock setting could not be read: the lock stays on, and the lock screen says why.
+  bool lockUnreadable = false;
+
   /// Android: what the store's start found and decided (design §6). Null elsewhere.
   StartOutcome? start;
 
@@ -34,7 +37,7 @@ class WalletRepository extends ChangeNotifier {
   /// storage, a fresh phone's first store. Call first, before the node settings or prices load.
   Future<void> prepareStore({bool continueWithout = false}) async {
     if (!Platform.isAndroid) return;
-    start = await SecretStart.run(continueWithout: continueWithout);
+    start = await SecretStart.runSafely(continueWithout: continueWithout);
     debugPrint('[store] start: row ${start!.row.number} ${start!.row.acts.map((a) => a.name).join(',')}');
   }
 
@@ -45,12 +48,20 @@ class WalletRepository extends ChangeNotifier {
     if (Platform.isAndroid) {
       hasWallet = start?.row.number == 13;
     } else {
-      hasWallet = (await AppStore.instance.read(_kMnemonic)) != null;
+      try {
+        hasWallet = (await AppStore.instance.read(_kMnemonic)) != null;
+      } on StoreUnreadable {
+        // Never "no wallet" (that would offer Create over a phrase the keychain holds): the storage screen.
+        start = StartOutcome(const StartRow(8, {Act.restart}), const StartFacts(secure: true, store: StoreState.unavailable));
+        hasWallet = false;
+      }
     }
+    lockUnreadable = false;
     try {
       lockEnabled = hasWallet && (await AppStore.instance.read(_kLockEnabled)) == '1';
     } on StoreUnreadable {
       lockEnabled = hasWallet; // a lock setting that cannot be read leaves the lock on
+      lockUnreadable = hasWallet;
     }
     // Locked on cold start only if a wallet exists AND the user opted into the
     // app lock; otherwise the wallet opens directly.
@@ -59,16 +70,29 @@ class WalletRepository extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Runs the store's start again (Try again, a pick made, a phrase restored) and reloads.
+  /// Runs the store's start again (Try again, a pick made, a phrase restored) and reloads. Never leaves the
+  /// spinner up: a start that fails is the storage screen's row 8.
   Future<void> restart({bool continueWithout = false}) async {
     loading = true;
+    hasWallet = false;
     notifyListeners();
-    await prepareStore(continueWithout: continueWithout);
-    await load();
+    try {
+      await prepareStore(continueWithout: continueWithout);
+      await load();
+    } catch (e) {
+      debugPrint('[store] restart failed: $e');
+      start = StartOutcome(const StartRow(8, {Act.restart}), const StartFacts(secure: true, store: StoreState.unavailable), importError: '$e');
+      hasWallet = false;
+      unlocked = false;
+      loading = false;
+      notifyListeners();
+    }
   }
 
   /// Enable/disable the app lock. Disabling opens the wallet immediately.
   Future<void> setLockEnabled(bool on) async {
+    if (lockUnreadable) await AppStore.instance.setAside(_kLockEnabled);
+    lockUnreadable = false;
     lockEnabled = on;
     await AppStore.instance.write(_kLockEnabled, on ? '1' : '0');
     if (!on) unlocked = true;
@@ -91,12 +115,11 @@ class WalletRepository extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Removing the wallet. On Android it is the only thing that deletes the earlier storage's files, which
-  /// may still hold a phrase; the screen says so before the person confirms.
+  /// Removing the wallet: its current phrase and lock setting. On Android every phrase kept on this phone
+  /// stays (the screen says how many), and the next start shows them.
   Future<void> removeWallet() async {
     if (Platform.isAndroid) {
-      await SecretStore.removeWallet();
-      await WalletMarker.clear();
+      await PhraseActs.removeWallet();
     } else {
       await AppStore.instance.delete(_kMnemonic);
       await AppStore.instance.delete(_kLockEnabled);

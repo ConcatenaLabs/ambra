@@ -67,7 +67,11 @@ class _SitesScreenState extends State<SitesScreen> {
             const SizedBox(height: 24),
             const SectionLabel(SiteLinkWords.paired),
             const SizedBox(height: 8),
-            if (link.sites.isEmpty) const Text(SiteLinkWords.none, style: AmbraText.sub),
+            if (link.unreadable)
+              const Text('Your paired sites could not be read just now. They stay on this phone; nothing is changed.',
+                  style: TextStyle(color: AmbraColors.red))
+            else if (link.sites.isEmpty)
+              const Text(SiteLinkWords.none, style: AmbraText.sub),
             for (final s in link.sites)
               AmbraCard(
                 key: Key('site-${s.clientPubkey.substring(0, 8)}'),

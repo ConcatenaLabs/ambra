@@ -1,10 +1,11 @@
 // properties.dart: what the value rule is judged by, for every state the model of the released app leaves.
 //
-// THE ORACLE: the import's live set equals what the released app's own next healthy start would make live
-// (ReleasedPhone.nextStart), store by store: node settings, the phrase, the app lock, the leaf values, the
-// site keys, the reference currency (none), every trade list's records, and nothing of the stores that
-// start does not show. The one exception: two different valid phrases wait for the person's pick, the
-// readable one marked as the one used last.
+// THE ORACLE: the import's live set equals what the released app's own next start would make live
+// (ReleasedPhone.nextStart, healthy or fallback as that phone's start is), store by store: node settings, the
+// phrase, the app lock, the leaf values, the site keys, the reference currency, every trade list's records,
+// and every other record store's records. The one exception: two different valid phrases wait for the
+// person's pick, the readable one marked as the one used last. The store names are the model's own
+// (Released, spelled from the released code), never the rule's.
 //
 // And beside it:
 // 1. Nothing the phone still held is lost: every record and value in E, R or a plain file is in the
@@ -21,8 +22,8 @@ import 'released_phone.dart';
 
 /// The stores that hold records, each with the names its records can come from.
 final recordStores = <String, List<String>>{
-  for (final e in StoreNames.tradeLists.entries) e.key: [e.key, e.value],
-  for (final s in StoreNames.unseenRecordStores) s: [s],
+  for (final e in Released.lists.entries) e.key: [e.key, e.value],
+  for (final s in Released.recordStores) s: [s],
 };
 
 String _canon(Map<String, dynamic> r) => jsonEncode(r);
@@ -42,33 +43,35 @@ List<String> propertyFailures(ReleasedPhone phone, ImportResult out) {
   final start = phone.nextStart();
 
   // ---- the oracle ---------------------------------------------------------------------------------
-  final node = {for (final n in StoreNames.nodeGroup) if (out.current[n] != null) n: out.current[n]!};
+  final node = {for (final n in Released.node) if (out.current[n] != null) n: out.current[n]!};
   if (jsonEncode(node) != jsonEncode(start.node)) fails.add('O node settings ${jsonEncode(node)} != the released start\'s ${jsonEncode(start.node)}');
 
-  final e = phone.e[StoreNames.phrase], r = phone.r[StoreNames.phrase];
+  final e = phone.broken ? null : phone.e[Released.phrase], r = phone.r[Released.phrase];
   final validE = e != null && isValidPhrase(e) ? e.trim() : null, validR = r != null && isValidPhrase(r) ? r.trim() : null;
   if (validE != null && validR != null && validE != validR) {
-    if (out.current[StoreNames.phrase] != null) fails.add('O a phrase opened while two wait for the pick');
+    if (out.current[Released.phrase] != null) fails.add('O a phrase opened while two wait for the pick');
     final last = out.phraseChoices.where((c) => c.usedLast).map((c) => c.phrase).toList();
     if (out.phraseChoices.length != 2 || last.length != 1 || last.single != validR) fails.add('O the pick does not offer both, the readable one as used last');
   } else {
-    final want = start.espValues[StoreNames.phrase];
+    final want = start.espValues[Released.phrase];
     final wantValid = want != null && isValidPhrase(want) ? want.trim() : null;
-    if (out.current[StoreNames.phrase] != wantValid) fails.add('O phrase ${out.current[StoreNames.phrase]} != the released start\'s $wantValid');
+    if (out.current[Released.phrase] != wantValid) fails.add('O phrase ${out.current[Released.phrase]} != the released start\'s $wantValid');
   }
 
   final espNames = {
-    ...StoreNames.afterMoveValues,
-    ...{...phone.e.keys, ...phone.r.keys}.where((k) => k.startsWith(StoreNames.sitesPrefix)),
+    ...Released.espSingles.where((n) => n != Released.phrase),
+    ...{...phone.e.keys, ...phone.r.keys}.where((k) => k.startsWith(Released.sitesPrefix)),
   };
   for (final n in espNames) {
     if (out.current[n] != start.espValues[n]) fails.add('O $n ${out.current[n]} != the released start\'s ${start.espValues[n]}');
   }
-  if (out.current.containsKey(StoreNames.refCurrency)) fails.add('O a reference currency live where the released start shows the default');
+  if (out.current[Released.refCurrency] != start.refCurrency) {
+    fails.add('O reference currency ${out.current[Released.refCurrency]} != the released start\'s ${start.refCurrency}');
+  }
 
   for (final store in recordStores.keys) {
     final live = {for (final x in out.liveRecords(store)) _canon(x)};
-    final want = start.lists[store] ?? const <String>{};
+    final want = start.lists[store] ?? start.records[store] ?? const <String>{};
     for (final x in live.difference(want)) {
       fails.add('O live but not by the released start: $store ${recordId(store, jsonDecode(x) as Map<String, dynamic>)}');
     }
@@ -89,6 +92,10 @@ List<String> propertyFailures(ReleasedPhone phone, ImportResult out) {
     for (final u in out.unread) u.raw,
   };
   for (final (name, value, src) in held) {
+    if (phone.broken && src == Source.encrypted) {
+      if (!out.unread.any((u) => u.raw == value)) fails.add('1 lost: $name from the encrypted part, which does not open');
+      continue;
+    }
     final store = recordStores.entries.where((e) => e.value.contains(name)).map((e) => e.key).firstOrNull;
     if (store != null && _decodes(value)) {
       final kept = {
@@ -113,7 +120,7 @@ List<String> propertyFailures(ReleasedPhone phone, ImportResult out) {
   }
 
   // ---- 3. the phrase is never dropped -------------------------------------------------------------
-  for (final p in [e, r]) {
+  for (final p in [if (phone.broken) phone.e[Released.phrase] else e, r]) {
     if (p == null || p.isEmpty) continue;
     if (!out.phrases.contains(p.trim()) && !out.unread.any((u) => u.raw == p)) fails.add('3 a phrase was dropped');
   }

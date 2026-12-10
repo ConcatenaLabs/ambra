@@ -111,15 +111,35 @@ abstract final class SecretStore {
   /// What the earlier storage plugin left (read-only): `present`, `source`, `values` (name, esp, value),
   /// `unread` (name, stored, esp, raw, mayBePhrase, why), `mirrors` (list to text), `files` (name to size
   /// and hash). Throws [SecretStoreError.failed] with "import_failed" when a file is there and none parses.
-  static Future<Map<String, Object?>> readPluginFiles() async =>
-      (await _call<Map<Object?, Object?>>('readPluginFiles'))!.map((k, v) => MapEntry('$k', v));
+  /// `espOpens`: false when the encrypted part has entries and does not open here (the released app's
+  /// starts are then fallback sessions). [fromStore]: read the copies of the files the current store keeps
+  /// (`import.file.*`) instead of the files on the phone.
+  static Future<Map<String, Object?>> readPluginFiles({bool fromStore = false}) async =>
+      (await _call<Map<Object?, Object?>>('readPluginFiles', {'fromStore': fromStore}))!.map((k, v) => MapEntry('$k', v));
 
-  /// The import's commit: a new store built through staging with [values], `import.done` = [done] last.
+  /// How many of the released app's storage files are on the phone (its preference files and backups, the
+  /// plain trade files).
+  static Future<int> pluginFileCount() async => (await _call<int>('pluginFileCount')) ?? 0;
+
+  /// Several writes and deletes as ONE commit: after a kill, either all of them or none.
+  static Future<void> commit({Map<String, String> writes = const {}, List<String> deletes = const []}) =>
+      _call<void>('commit', {'writes': writes, 'deletes': deletes});
+
+  /// The values of a lower `secure.*` or an `aside.*` store ([dir], as `startFacts` lists it); null when it
+  /// does not open.
+  static Future<Map<String, String>?> readOtherStore(String dir) async {
+    final m = await _call<Map<Object?, Object?>>('readOtherStore', {'dir': dir});
+    return m?.map((k, v) => MapEntry('$k', '$v'));
+  }
+
+  /// The import's commit: a new store built through staging with a copy of every file of the released app's
+  /// storage (`import.file.<file>`), then [values], `import.done` = [done] last.
   static Future<void> importCommit(Map<String, String> values, String done) =>
       _call<void>('importCommit', {'values': values, 'done': done});
 
-  /// Removing the wallet: the earlier plugin's files and the plain trade files, every aside store, every
-  /// kept phrase and the unread part, then the phrase and the lock setting, in that order.
+  /// Removing the wallet: the current phrase and its lock setting, in one commit; then the released app's
+  /// files, only where the store holds exactly their bytes. Kept phrases, the unread part and aside stores
+  /// stay.
   static Future<void> removeWallet() => _call<void>('removeWallet');
 
   /// Every value and every value set aside in the current store.

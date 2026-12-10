@@ -21,9 +21,16 @@ abstract final class ImportNames {
   static const keptPrefix = 'kept.';
   static const foundPrefix = 'found.';
   static const keptPhrasePrefix = 'kept.phrase.';
+  static const filePrefix = 'import.file.';
+  static const notices = 'import.notices';
+  static const absorbedPrefix = 'absorbed.';
 
   /// Whether a value of this name may hold a phrase (a choice, a phrase kept beside).
   static bool mayHoldPhrase(String n) => n.startsWith(choicePrefix) || n.startsWith(keptPhrasePrefix);
+
+  /// The names of the store's own book-keeping: never a record or a value of the app.
+  static bool bookKeeping(String n) =>
+      n.startsWith('import.') || n.startsWith(keptPrefix) || n.startsWith(foundPrefix) || n.startsWith(choicePrefix) || n.startsWith(absorbedPrefix);
 }
 
 /// The wallet marker (W): set when a phrase's write has returned; cleared only by Removing the wallet. It
@@ -93,6 +100,7 @@ class StartOutcome {
 /// The values the import writes, from the rule's result.
 Map<String, String> importValues(ImportResult r) {
   final out = <String, String>{...r.current};
+  if (r.notices.isNotEmpty) out[ImportNames.notices] = jsonEncode([for (final n in r.notices) n.name]);
   for (final k in [...r.keptBeside, ...r.foundAgain]) {
     out[k.name] = jsonEncode({'store': k.store, 'id': k.id, 'from': k.from.name, 'value': k.value});
   }
@@ -116,6 +124,7 @@ ImportSources sourcesFrom(Map<String, Object?> read) {
     ((m['esp'] == true) ? e : r)['${m['name']}'] = '${m['value']}';
   }
   return ImportSources(
+    espOpens: read['espOpens'] != false,
     e: e,
     r: r,
     m: {for (final x in ((read['mirrors'] as Map?) ?? const {}).entries) '${x.key}': '${x.value}'},
@@ -127,13 +136,39 @@ ImportSources sourcesFrom(Map<String, Object?> read) {
 }
 
 abstract final class SecretStart {
-  /// The screen's start. [continueWithout]: the person chose Continue without it on row 4.
+  /// The screen's start, never throwing: a start that throws is row 8, counted in the failure ledger like a
+  /// store that does not open, so a failure that repeats after a phone restart offers Set up again.
+  static Future<StartOutcome> runSafely({bool continueWithout = false}) async {
+    try {
+      return await run(continueWithout: continueWithout);
+    } catch (e) {
+      debugPrint('[store] the start failed: $e');
+      final two = await _ledger('store');
+      return StartOutcome(
+        StartRow(8, {Act.restart, if (two) Act.setUpAgain}),
+        const StartFacts(secure: true, store: StoreState.unavailable),
+        importError: '$e',
+      );
+    }
+  }
+
+  static Future<bool> _ledger(String name) async {
+    try {
+      return await FailureLedger.failed(name);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// The screen's start. [continueWithout]: the person chose Continue without it (or Restore) on row 4.
   static Future<StartOutcome> run({bool continueWithout = false}) async {
     await SecretStore.recoverAtStart();
     String? importError;
     var importFailed = false;
     var retried = false;
-    for (var pass = 0; pass < 6; pass++) {
+    var absorbedOthers = false;
+    var row4Noted = false;
+    for (var pass = 0; pass < 8; pass++) {
       final read = await _facts(importFailed: importFailed);
       final row = startRow(read.facts);
       debugPrint('[store] pass $pass: row ${row.number}');
@@ -164,14 +199,27 @@ abstract final class SecretStart {
         return StartOutcome(startRow(_with(read.facts, store: StoreState.unavailableTwoBoots)), read.facts);
       }
       if (row.number != 8) await FailureLedger.cleared('store');
+      // Another store that opens (a lower secure.* or an aside.*) and holds what the current one lacks: its
+      // phrases kept, its records found again, its values kept beside; nothing of it deleted (design §5.1).
+      if (!absorbedOthers && read.current != null && row.number != 12) {
+        absorbedOthers = true;
+        if (await _absorbOthers(read.others)) continue;
+      }
       // Rows 9 and 13: the unread part is tried again, and plugin files no store has absorbed are read
       // again; what now reads comes in as from a second phone (design §5.1, §5.10).
       if ((row.number == 9 || row.number == 13) && !retried && (read.facts.unread || (read.facts.plugin != PluginFiles.none && !read.facts.pluginAbsorbed))) {
         retried = true;
         if (await _absorbLate(unread: read.facts.unread)) continue;
       }
-      if (row.number == 4 && await FailureLedger.seenInTwoBoots('import')) {
-        return StartOutcome(startRow(_with(read.facts, failedTwoBoots: true)), read.facts, importError: importError);
+      // Row 4: a file that does not parse is a failure of the import as much as one that throws.
+      if (row.number == 4) {
+        var two = await FailureLedger.seenInTwoBoots('import');
+        if (!row4Noted && !importFailed) {
+          row4Noted = true;
+          two = await _ledger('import') || two;
+        }
+        if (two) return StartOutcome(startRow(_with(read.facts, failedTwoBoots: true)), read.facts, importError: importError ?? 'the earlier storage does not parse');
+        return StartOutcome(row, read.facts, importError: importError ?? 'the earlier storage does not parse');
       }
       return StartOutcome(row, read.facts, choices: read.choices, importError: importError);
     }
@@ -203,52 +251,189 @@ abstract final class SecretStart {
     if (result.phraseCurrent) await WalletMarker.set();
   }
 
-  /// Brings in what the earlier storage holds as from a second phone: every value found again or kept
-  /// beside, a phrase kept beside, nothing live. Returns whether anything changed.
+  /// Brings in what the earlier storage holds as from a second phone, in ONE commit: a record of a store
+  /// with no live copy of it is found again (listed, Resume and Hide); another version of a live record is
+  /// kept beside; a leaf value with no live copy becomes live; a phrase is kept (Use the kept phrase, or the
+  /// list of kept phrases); every other value is kept beside. Returns whether anything changed. [unread]: the
+  /// part that did not read is tried again, from the copies of the files the store keeps.
   static Future<bool> _absorbLate({required bool unread}) async {
     final Map<String, Object?> plugin;
     try {
-      plugin = await SecretStore.readPluginFiles();
+      final onPhone = await SecretStore.pluginFileCount() > 0;
+      final names = await SecretStore.names();
+      final kept = names.any((n) => n.startsWith(ImportNames.filePrefix));
+      plugin = await SecretStore.readPluginFiles(fromStore: kept && (unread || !onPhone));
     } on SecretStoreException {
-      return false; // still does not read: kept unread, tried again at the next start
+      return false; // still does not read: kept, tried again at the next start
     }
     if (plugin['present'] != true) return false;
     final result = applyValueRule(sourcesFrom(plugin));
     if (unread && result.unread.isNotEmpty) return false; // a part still does not read
+    final names = (await SecretStore.names()).toSet();
     final stamp = DateTime.now().toUtc().millisecondsSinceEpoch;
-    final names = await SecretStore.names();
-    String fresh(String n) => names.contains(n) ? 'late.$stamp.$n' : n;
-    for (final e in importValues(result).entries) {
-      if (e.key == StoreNames.phrase || e.key.startsWith(ImportNames.choicePrefix)) continue;
-      if (result.current.containsKey(e.key)) {
-        // A value the first import would have made live: kept beside here.
-        await SecretStore.write('kept.late.$stamp.${e.key}', jsonEncode({'store': e.key, 'value': e.value, 'from': 'late'}));
-      } else {
-        await SecretStore.write(fresh(e.key), e.value);
+    final writes = <String, String>{};
+    final present = <String, String?>{};
+    Future<String?> live(String n) async => present.containsKey(n) ? present[n] : (present[n] = await SecretStore.read(n));
+    var i = 0;
+    String fresh(String kind, String store) => '$kind.late$stamp.${++i}.$store';
+
+    // The phrases: every one kept, unless it is the current phrase or one already kept.
+    final current = await live(StoreNames.phrase);
+    final known = <String>{if (current != null) current.trim()};
+    for (final n in names.where((n) => n.startsWith(ImportNames.keptPhrasePrefix))) {
+      try {
+        known.add('${(jsonDecode((await live(n))!) as Map)['value']}'.trim());
+      } catch (_) {}
+    }
+    for (final p in result.phrases) {
+      if (known.add(p.trim())) {
+        writes['${ImportNames.keptPhrasePrefix}late$stamp.${++i}'] = jsonEncode({'store': StoreNames.phrase, 'value': p, 'from': 'late', 'at': DateTime.now().toUtc().toIso8601String()});
       }
     }
-    var n = 1;
-    for (final p in result.phrases) {
-      await SecretStore.write('${ImportNames.keptPhrasePrefix}late.$stamp.${n++}', jsonEncode({'store': StoreNames.phrase, 'value': p, 'from': 'late'}));
+    // Every record the rule found, live or not: found again, or kept beside a live copy that differs.
+    final records = <(String, Map<String, dynamic>, String)>[];
+    for (final store in [...StoreNames.tradeLists.keys, ...StoreNames.unseenRecordStores]) {
+      for (final rec in result.liveRecords(store)) {
+        records.add((store, rec, 'late'));
+      }
     }
-    if (unread) await SecretStore.delete(ImportNames.unread);
-    if (!names.contains(ImportNames.done)) await SecretStore.write(ImportNames.done, jsonEncode({'files': plugin['files'], 'late': true}));
+    for (final k in [...result.foundAgain, ...result.keptBeside]) {
+      if (k.id == null) continue;
+      try {
+        records.add((k.store, (jsonDecode(k.value) as Map).cast<String, dynamic>(), k.from.name));
+      } catch (_) {}
+    }
+    final liveNow = <String, Map<String, String>>{};
+    for (final store in {for (final (st, _, _) in records) st}) {
+      final raw = await live(store);
+      liveNow[store] = {for (final x in raw == null ? const <Map<String, dynamic>>[] : decodeRecords(raw)) recordId(store, x): jsonEncode(x)};
+    }
+    final seen = <String>{};
+    for (final (store, rec, from) in records) {
+      final v = jsonEncode(rec);
+      if (!seen.add('$store|$v')) continue;
+      final id = recordId(store, rec);
+      final l = liveNow[store]![id];
+      if (l == v) continue;
+      final kind = l == null ? ImportNames.foundPrefix.replaceAll('.', '') : 'kept';
+      writes[fresh(kind, store)] = jsonEncode({'store': store, 'id': id, 'from': from, 'value': v});
+    }
+    // The single values: a leaf value with no live copy becomes live; every other value kept beside.
+    for (final e in result.current.entries) {
+      final n = e.key;
+      if (n == StoreNames.phrase || StoreNames.tradeLists.containsKey(n) || StoreNames.unseenRecordStores.contains(n)) continue;
+      final now = await live(n);
+      if (now == e.value) continue;
+      if (now == null && (n == StoreNames.leafOperator || n == StoreNames.leafPassword)) {
+        writes[n] = e.value;
+      } else {
+        writes[fresh('kept', n)] = jsonEncode({'store': n, 'from': 'late', 'value': e.value});
+      }
+    }
+    for (final k in result.keptBeside.where((k) => k.id == null && k.store != StoreNames.phrase)) {
+      writes[fresh('kept', k.store)] = jsonEncode({'store': k.store, 'from': k.from.name, 'value': k.value});
+    }
+    if (result.unread.isNotEmpty) {
+      writes[ImportNames.unread] = jsonEncode([
+        for (final u in result.unread) {'stored': u.storedName, 'raw': u.raw, 'mayBePhrase': u.mayBePhrase, 'why': u.reason},
+      ]);
+    }
+    if (!names.contains(ImportNames.done)) writes[ImportNames.done] = jsonEncode({'files': plugin['files'], 'late': true});
+    final deletes = [if (unread && result.unread.isEmpty && names.contains(ImportNames.unread)) ImportNames.unread];
+    if (writes.isEmpty && deletes.isEmpty) return false;
+    await SecretStore.commit(writes: writes, deletes: deletes);
+    debugPrint('[store] read later: ${writes.length} value(s) brought in');
     return true;
   }
 
-  /// Continue without it: a store with the plugin's files recorded as unread, whole.
+  /// Other stores that open (a lower `secure.*`, an `aside.*`) are brought into the current one once, in ONE
+  /// commit: their phrases kept, their records found again (or kept beside a live copy), every other value
+  /// kept beside; `absorbed.<dir>` marks it done. Nothing in them is deleted. Returns whether anything changed.
+  static Future<bool> _absorbOthers(List<Map<String, Object?>> others) async {
+    final names = (await SecretStore.names()).toSet();
+    final writes = <String, String>{};
+    var i = 0;
+    final current = await SecretStore.read(StoreNames.phrase);
+    final known = <String>{if (current != null) current.trim()};
+    for (final n in names.where((n) => n.startsWith(ImportNames.keptPhrasePrefix))) {
+      try {
+        known.add('${(jsonDecode((await SecretStore.read(n))!) as Map)['value']}'.trim());
+      } catch (_) {}
+    }
+    for (final o in others.where((o) => o['opens'] == true)) {
+      final dir = '${o['dir']}';
+      final mark = '${ImportNames.absorbedPrefix}$dir';
+      if (names.contains(mark)) continue;
+      final values = await SecretStore.readOtherStore(dir);
+      if (values == null) continue;
+      String fresh(String kind, String store) => '$kind.$dir.${++i}.$store';
+      for (final e in values.entries) {
+        final n = e.key, v = e.value;
+        String? phrase;
+        if (n == StoreNames.phrase) {
+          phrase = v;
+        } else if (n.startsWith(ImportNames.keptPhrasePrefix) || n.startsWith(ImportNames.choicePrefix)) {
+          try {
+            final m = jsonDecode(v) as Map;
+            phrase = '${m['value'] ?? m['phrase']}';
+          } catch (_) {}
+        }
+        if (phrase != null) {
+          if (isValidPhrase(phrase) && known.add(phrase.trim())) {
+            writes['${ImportNames.keptPhrasePrefix}$dir.${++i}'] = jsonEncode({'store': StoreNames.phrase, 'value': phrase.trim(), 'from': dir, 'at': DateTime.now().toUtc().toIso8601String()});
+          } else if (!isValidPhrase(phrase)) {
+            writes[fresh('kept', n)] = jsonEncode({'store': n, 'from': dir, 'value': v});
+          }
+          continue;
+        }
+        if ((n == ImportNames.unread || n.startsWith(ImportNames.filePrefix)) && !names.contains(n)) {
+          writes[n] = v; // the part that did not read, and the earlier files' copies: still tried again here
+          continue;
+        }
+        if ((n.startsWith(ImportNames.foundPrefix) && n != 'found.dismissed') || n.startsWith(ImportNames.keptPrefix)) {
+          writes['${n.startsWith(ImportNames.foundPrefix) ? 'found' : 'kept'}.$dir.${++i}.${n.split('.').last}'] = v;
+          continue;
+        }
+        if (ImportNames.bookKeeping(n)) {
+          writes['kept.$dir.${++i}.$n'] = jsonEncode({'store': n, 'from': dir, 'value': v});
+          continue;
+        }
+        if (StoreNames.tradeLists.containsKey(n) || StoreNames.unseenRecordStores.contains(n)) {
+          final now = await SecretStore.read(n);
+          final liveIds = {for (final x in now == null ? const <Map<String, dynamic>>[] : decodeRecords(now)) recordId(n, x): jsonEncode(x)};
+          for (final rec in decodeRecords(v)) {
+            final id = recordId(n, rec), j = jsonEncode(rec);
+            if (liveIds[id] == j) continue;
+            writes[fresh(liveIds[id] == null ? 'found' : 'kept', n)] = jsonEncode({'store': n, 'id': id, 'from': dir, 'value': j});
+          }
+          continue;
+        }
+        if (await SecretStore.read(n) != v) writes[fresh('kept', n)] = jsonEncode({'store': n, 'from': dir, 'value': v});
+      }
+      writes[mark] = DateTime.now().toUtc().toIso8601String();
+    }
+    if (writes.isEmpty) return false;
+    await SecretStore.commit(writes: writes);
+    debugPrint('[store] another store brought in: ${writes.length} value(s)');
+    return true;
+  }
+
+  /// Continue without it (and Restore, on row 4): a store holding the earlier storage's files whole, every
+  /// one of them (the import keeps their bytes as `import.file.*`), recorded as unread; tried again at every
+  /// start from those copies, so nothing they hold is lost even when the files themselves go.
   static Future<void> _commitUnread(Map<String, Object?>? plugin) async {
     await SecretStore.importCommit(
       {
         ImportNames.unread: jsonEncode([
-          {'stored': 'FlutterSecureStorage.xml', 'raw': '', 'mayBePhrase': true, 'why': 'the file does not parse'},
+          {'stored': 'the earlier storage\'s files', 'raw': '', 'kept': '${ImportNames.filePrefix}*', 'mayBePhrase': true, 'why': 'the file does not parse'},
         ]),
+        ImportNames.notices: jsonEncode([Notice.partNotRead.name]),
       },
       jsonEncode({'files': plugin?['files'], 'unread': true}),
     );
   }
 
-  static Future<({StartFacts facts, Map<String, Object?>? plugin, List<PhraseChoice> choices})> _facts({required bool importFailed}) async {
+  static Future<({StartFacts facts, Map<String, Object?>? plugin, List<PhraseChoice> choices, Map<String, Object?>? current, List<Map<String, Object?>> others})> _facts({required bool importFailed}) async {
     final s = await SecretStore.startFacts();
     final current = (s['current'] as Map?)?.cast<String, Object?>();
     final others = [for (final o in (s['others'] as List? ?? const [])) (o as Map).cast<String, Object?>()];
@@ -264,6 +449,9 @@ abstract final class SecretStart {
 
     final committed = s['secure'] == true || s['aside'] == true;
     final absorbed = [?current, ...others].any((m) => (m['names'] as List? ?? const []).contains(ImportNames.done));
+    // Another store already brought into the current one holds nothing the current one lacks.
+    final curNames = [for (final n in (current?['names'] as List? ?? const [])) '$n'];
+    bool broughtIn(Map<String, Object?> o) => o['opens'] == true && curNames.contains('${ImportNames.absorbedPrefix}${o['dir']}');
 
     // B: the plugin's files, read only when they could matter (no store yet, or not absorbed).
     Map<String, Object?>? plugin;
@@ -306,14 +494,19 @@ abstract final class SecretStart {
         final keptNames = names.where((n) => n.startsWith(ImportNames.keptPhrasePrefix)).toList();
         final asides = [for (final n in (current['asides'] as List? ?? const [])) '$n'];
         kept = keptNames.isNotEmpty || asides.contains(StoreNames.phrase);
-        keptReads = keptNames.isNotEmpty;
+        for (final n in keptNames) {
+          try {
+            final m = jsonDecode((await SecretStore.read(n))!) as Map;
+            if (isValidPhrase('${m['value']}')) keptReads = true;
+          } catch (_) {}
+        }
       }
     }
     final facts = StartFacts(
       staging: s['staging'] == true,
       secure: s['secure'] == true,
       aside: s['aside'] == true,
-      otherHolds: others.any((o) => o['opens'] != true || holdsPhrase(o)) ? Holds.phraseOrMaybe : Holds.nothing,
+      otherHolds: others.any((o) => o['opens'] != true || (holdsPhrase(o) && !broughtIn(o))) ? Holds.phraseOrMaybe : Holds.nothing,
       plugin: b,
       pluginAbsorbed: absorbed,
       importFails: importFailed,
@@ -324,6 +517,6 @@ abstract final class SecretStart {
       unread: unread,
       marker: await WalletMarker.isSet(),
     );
-    return (facts: facts, plugin: committed ? null : plugin, choices: choices);
+    return (facts: facts, plugin: committed ? null : plugin, choices: choices, current: current, others: others);
   }
 }

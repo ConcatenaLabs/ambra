@@ -11,7 +11,13 @@
 // - A store opened in the plain mode reads and writes R only; its delete removes only the readable name
 //   (F:72-79, 111-136).
 // - A session whose encrypted mode could not open writes an encrypted-mode store's values under readable
-//   names and moves nothing (F:172-176).
+//   names and moves nothing (F:172-176). The flag that says so lives in the plugin's one storage object
+//   (FlutterSecureStoragePlugin.java:34), so it holds for one engine's life: a fallback can be one session
+//   (the encrypted part failed to open once), or every session (its master key lost or invalidated while
+//   it has entries: the keysets never open again).
+//
+// The model spells every store name itself, as the released code does (THE NAME TABLE below), and does not
+// borrow the rule's: a name the rule leaves out is then a difference the oracle sees.
 //
 // Beside the files, the model keeps what the app meant (the truth the tests judge the rule against):
 // the ids each store deleted and has not written since, the person's last app-lock choice, whether the
@@ -19,16 +25,67 @@
 
 import 'dart:convert';
 
-import 'package:ambra/src/data/secret_import/value_rule.dart';
+import 'package:ambra/src/data/secret_import/value_rule.dart' show ImportSources, UnreadEntry;
+
+/// THE NAME TABLE: the keys the released code (tag v0.17.28) writes, spelled out from its files.
+abstract final class Released {
+  static const phrase = 'ambra.mnemonic'; // R/wallet_repository.dart:20
+  static const lock = 'ambra.lock.enabled'; // R/wallet_repository.dart:21
+  static const leafOperator = 'ambra.leaves.operator'; // R/leaf_service.dart
+  static const leafPassword = 'ambra.leaves.node_password'; // R/leaf_service.dart
+  static const sitesPrefix = 'ambra.sites.'; // R/site_service.dart
+  static const node = ['ambra.node.origin', 'ambra.node.token', 'ambra.node.user', 'ambra.node.pass']; // R/node_config.dart
+  static const refCurrency = 'ambra.refccy'; // R/price_service.dart
+  static const placedOrders = 'ambra.dex.placed'; // R/placed_orders.dart
+  static const receipts = 'ambra.dex.receipts'; // R/trade_receipts.dart
+  static const channelMoves = 'ambra.ln.channelMoves'; // R/channel_move_service.dart
+  static const crossChain = 'ambra.xchain.active'; // R/xchain_swap_service.dart
+  static const reverseActive = 'ambra.xchain.reverse.active'; // R/subswap_service.dart
+  static const reverseOrphaned = 'ambra.xchain.reverse.orphaned'; // R/subswap_service.dart
+
+  /// The six trade lists (R/trade_slots.dart and their services), each with its earlier single record.
+  static const lists = <String, String>{
+    'ambra.subasset.buys': 'ambra.subasset.buy.active',
+    'ambra.subasset.sells': 'ambra.subasset.sell.active',
+    'ambra.xrswaps': 'ambra.xrswap.active',
+    'ambra.bridges': 'ambra.bridge.active',
+    'ambra.ln.takes': 'ambra.ln.active',
+    'ambra.subswaps': 'ambra.subswap.active',
+  };
+
+  /// The ESP-mode values read at the start, by the wallet, the leaf wallet and the sites.
+  static const espSingles = [phrase, lock, leafOperator, leafPassword];
+
+  /// The other record stores, each one list under one name.
+  static const recordStores = [placedOrders, channelMoves, receipts, crossChain, reverseActive, reverseOrphaned];
+
+  /// A record's identity in its store (the released stores' own keys).
+  static String id(String store, Map r) {
+    if (store == placedOrders) return '${r['covTxid'] ?? ''}:${r['covVout'] ?? ''}';
+    if (store == crossChain || store == reverseActive || store == reverseOrphaned) return '${r['hashHex'] ?? r['id'] ?? ''}';
+    return '${r['id'] ?? ''}';
+  }
+}
 
 /// Two valid recovery phrases for the tests: the all-zero BIP-39 vectors of 12 and of 24 words.
 const kPhraseA = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
 const kPhraseB = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon '
     'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art';
 
-/// What the released app's own next healthy start makes live, from the files as they are: the oracle the
-/// import is judged against (R/main.dart:49-53; R/src/screens/shell.dart:128-160).
+/// What the released app's own next start makes live, from the files as they are: the oracle the import is
+/// judged against (R/main.dart:49-53; R/src/screens/shell.dart:128-160).
 class ReleasedStart {
+  ReleasedStart({required this.fallback});
+
+  /// A fallback start: the phone's encrypted part has entries and does not open.
+  final bool fallback;
+
+  /// The reference currency it shows (none: the default).
+  String? refCurrency;
+
+  /// The other record stores' records as it reads them (exact JSON of each); empty at a healthy start.
+  final Map<String, Set<String>> records = {};
+
   /// The node settings, read with readable-name reads before the wallet's first ESP call.
   final Map<String, String> node = {};
 
@@ -39,11 +96,29 @@ class ReleasedStart {
   final Map<String, Set<String>> lists = {};
 }
 
+/// The records a stored value holds, as the released stores decode it: a list of objects, or one object.
+List<Map> _records(String raw) {
+  try {
+    final d = jsonDecode(raw);
+    if (d is List) return [for (final x in d) if (x is Map) x];
+    if (d is Map) return [d];
+  } catch (_) {}
+  return const [];
+}
+
 class ReleasedPhone {
   final Map<String, String> e = {};
   final Map<String, String> r = {};
   final Map<String, String> m = {};
   int _v = 0;
+
+  /// The encrypted part has been opened (its keysets exist).
+  bool espMade = false;
+
+  /// Its master key is lost while it has keysets: every session from now on is a fallback.
+  bool broken = false;
+
+  bool _fb(bool fallback) => fallback || broken;
 
   // ---- what the app meant -------------------------------------------------------------------------
   final Map<String, Set<String>> deleted = {};
@@ -54,27 +129,40 @@ class ReleasedPhone {
   void _deleted(String store, String id) => (deleted[store] ??= {}).add(id);
   void _written(String store, String id) => deleted[store]?.remove(id);
 
-  ImportSources sources() => ImportSources(e: {...e}, r: {...r}, m: {...m});
+  /// What the import's reader gets: on a broken phone the encrypted entries do not read (each kept, unread).
+  ImportSources sources() => broken
+      ? ImportSources(r: {...r}, m: {...m}, espOpens: false, unread: [
+          for (final x in e.entries) UnreadEntry('enc:${x.key}', x.value, mayBePhrase: true, reason: 'the keysets do not open'),
+        ])
+      : ImportSources(e: {...e}, r: {...r}, m: {...m});
 
-  /// The released app's next healthy start, run on a copy of the files: what it would make live.
+  /// The master key lost (or invalidated): with keysets made, every later session is a fallback; before
+  /// any, the next session makes a new key and keysets, and nothing changes.
+  void loseMasterKey() {
+    log.add('master key lost');
+    if (espMade) broken = true;
+  }
+
+  /// The released app's next start, run on a copy of the files: what it would make live.
   ReleasedStart nextStart() {
-    final out = ReleasedStart();
+    final out = ReleasedStart(fallback: broken);
     final e2 = {...e}, r2 = {...r}, m2 = {...m};
     // NodeConfig.load (R/src/data/node_config.dart:53-57): readable-name reads, before any ESP call.
-    for (final n in StoreNames.nodeGroup) {
+    for (final n in Released.node) {
       if (r2[n] != null) out.node[n] = r2[n]!;
     }
+    if (broken) return _fallbackStart(out, r2, m2);
     // WalletRepository.load (R/src/data/wallet_repository.dart:28-30): containsKey, an ESP call: the move.
     e2.addAll(r2);
     r2.clear();
-    for (final n in [StoreNames.phrase, ...StoreNames.afterMoveValues, ...e2.keys.where((k) => k.startsWith(StoreNames.sitesPrefix))]) {
+    for (final n in [...Released.espSingles, ...e2.keys.where((k) => k.startsWith(Released.sitesPrefix))]) {
       if (e2[n] != null) out.espValues[n] = e2[n]!;
     }
     // PriceService.load and every plain store read later: R is empty, so they show nothing.
     // The shell's resumes: each trade list's readAll. The legacy key is gone (moved), so no adoption; the
     // readable entry is gone, so the plain file is adopted when it is a list with entries
     // (R/src/data/trade_slots.dart:226-257).
-    for (final list in StoreNames.tradeLists.keys) {
+    for (final list in Released.lists.keys) {
       final raw = m2[list];
       if (raw == null || raw.isEmpty) continue;
       try {
@@ -86,12 +174,65 @@ class ReleasedPhone {
     return out;
   }
 
+  /// A fallback start (F:172-176): nothing moves; every store reads R. The trade lists as `readAll` reads
+  /// them (R/trade_slots.dart:259-331): the legacy record in R adopted first, prepended unless its id is in
+  /// the list; then R's list when R holds anything, else the plain file when it holds entries.
+  ReleasedStart _fallbackStart(ReleasedStart out, Map<String, String> r2, Map<String, String> m2) {
+    for (final n in [...Released.espSingles, ...r2.keys.where((k) => k.startsWith(Released.sitesPrefix))]) {
+      if (r2[n] != null) out.espValues[n] = r2[n]!;
+    }
+    out.refCurrency = r2[Released.refCurrency];
+    for (final n in Released.recordStores) {
+      final raw = r2[n];
+      if (raw == null) continue;
+      try {
+        final d = jsonDecode(raw);
+        out.records[n] = {
+          if (d is List) for (final x in d) if (x is Map) jsonEncode(x),
+          if (d is Map) jsonEncode(d),
+        };
+      } catch (_) {}
+    }
+    for (final e in Released.lists.entries) {
+      final list = e.key;
+      List<dynamic>? arr;
+      final rl = r2[list];
+      try {
+        if (rl != null && rl.isNotEmpty) {
+          final d = jsonDecode(rl);
+          arr = d is List ? d : null; // a list that is not one: reported damaged, nothing taken
+        } else {
+          final mm = m2[list];
+          final d = mm == null || mm.isEmpty ? null : jsonDecode(mm);
+          arr = d is List && d.isNotEmpty ? d : [];
+        }
+      } catch (_) {
+        arr = rl != null && rl.isNotEmpty ? null : [];
+      }
+      if (arr == null) continue;
+      final lr = r2[e.value];
+      if (lr != null && lr.isNotEmpty) {
+        try {
+          final d = jsonDecode(lr);
+          if (d is Map && !arr.any((x) => x is Map && '${x['id'] ?? ''}' == '${d['id'] ?? ''}')) arr.insert(0, d);
+        } catch (_) {}
+      }
+      if (arr.isNotEmpty) out.lists[list] = {for (final x in arr) if (x is Map) jsonEncode(x)};
+    }
+    return out;
+  }
+
   // ---- the plugin ---------------------------------------------------------------------------------
   /// Any call of a store opened in encrypted mode: the phrase read at every start
   /// (R/wallet_repository.dart:29), the leaf job's password read (R/leaf_service.dart:160), a site
   /// read, a cross-chain claim or refund reading the phrase (R/xchain_swap_service.dart:472,497).
   void encryptedCall() {
+    if (broken) {
+      log.add('encrypted call in a fallback session (moves nothing)');
+      return;
+    }
     log.add('encrypted call (moves)');
+    espMade = true;
     e.addAll(r);
     r.clear();
   }
@@ -100,6 +241,8 @@ class ReleasedPhone {
   /// in E and still in R; the rest are not moved.
   void encryptedCallKilled() {
     log.add('encrypted call killed during its move');
+    if (broken) return;
+    espMade = true;
     if (r.isEmpty) return;
     final first = (r.keys.toList()..sort()).first;
     e[first] = r[first]!;
@@ -177,7 +320,7 @@ class ReleasedPhone {
   /// as in [_writeList], inside (2).
   void readAll(String list, {String? killAfter}) {
     log.add('readAll $list${killAfter == null ? '' : ' (kill: $killAfter)'}');
-    final legacy = StoreNames.tradeLists[list]!;
+    final legacy = Released.lists[list]!;
     final raw = r[legacy];
     if (raw != null && raw.isNotEmpty) {
       final rec = jsonDecode(raw) as Map<String, dynamic>;
@@ -195,7 +338,7 @@ class ReleasedPhone {
   /// An earlier release's single-slot store wrote its one record under the legacy key.
   void legacyWrite(String list, String id) {
     log.add('earlier version wrote $id under the legacy key of $list');
-    r[StoreNames.tradeLists[list]!] = _rec(id);
+    r[Released.lists[list]!] = _rec(id);
     _written(list, id);
   }
 
@@ -210,12 +353,12 @@ class ReleasedPhone {
     return jsonDecode(s) as List<dynamic>;
   }
 
-  String _idIn(String name, Map x) => recordId(name, x.cast<String, dynamic>());
+  String _idIn(String name, Map x) => Released.id(name, x);
 
   /// `put`: newest first, replacing the same id.
   void put(String name, String id) {
     log.add('put $name $id');
-    final rec = jsonDecode(name == StoreNames.placedOrders ? _placed(id) : _move(id)) as Map;
+    final rec = jsonDecode(name == Released.placedOrders ? _placed(id) : _move(id)) as Map;
     final items = _readPlain(name)..removeWhere((x) => x is Map && _idIn(name, x) == _idIn(name, rec));
     items.insert(0, rec);
     r[name] = jsonEncode(items);
@@ -226,15 +369,15 @@ class ReleasedPhone {
   void removePlain(String name, String id) {
     log.add('remove $name $id');
     final items = _readPlain(name)
-      ..removeWhere((x) => x is Map && _idIn(name, x) == (name == StoreNames.placedOrders ? '$id:0' : id));
+      ..removeWhere((x) => x is Map && _idIn(name, x) == (name == Released.placedOrders ? '$id:0' : id));
     r[name] = jsonEncode(items);
-    _deleted(name, name == StoreNames.placedOrders ? '$id:0' : id);
+    _deleted(name, name == Released.placedOrders ? '$id:0' : id);
   }
 
   // ---- trade receipts (R/trade_receipts.dart:65-110) -----------------------------------------------
   void logReceipt(String id) {
     log.add('receipt $id');
-    final items = _readPlain(StoreNames.receipts);
+    final items = _readPlain(Released.receipts);
     final i = items.indexWhere((x) => x is Map && x['id'] == id);
     final rec = {'id': id, 'status': 'step ${++_v}'};
     if (i >= 0) {
@@ -242,70 +385,70 @@ class ReleasedPhone {
     } else {
       items.insert(0, rec);
     }
-    r[StoreNames.receipts] = jsonEncode(items.take(50).toList());
-    _written(StoreNames.receipts, id);
+    r[Released.receipts] = jsonEncode(items.take(50).toList());
+    _written(Released.receipts, id);
   }
 
   /// `clear`: deletes the readable name only.
   void clearReceipts() {
     log.add('clear receipts');
-    for (final x in _readPlain(StoreNames.receipts)) {
-      if (x is Map) _deleted(StoreNames.receipts, '${x['id']}');
+    for (final x in _readPlain(Released.receipts)) {
+      if (x is Map) _deleted(Released.receipts, '${x['id']}');
     }
     // What the app meant: every receipt it had ever logged is gone, the ones only E still holds too.
-    for (final x in decodeRecords(e[StoreNames.receipts] ?? '[]')) {
-      _deleted(StoreNames.receipts, '${x['id']}');
+    for (final x in _records(e[Released.receipts] ?? '[]')) {
+      _deleted(Released.receipts, '${x['id']}');
     }
-    r.remove(StoreNames.receipts);
+    r.remove(Released.receipts);
   }
 
   // ---- the cross-chain record (R/xchain_swap_service.dart:159-173) ---------------------------------
   void saveCrossChain(String hash) {
     log.add('cross-chain save $hash');
-    r[StoreNames.crossChain] = jsonEncode({'hashHex': hash, 'step': ++_v});
-    _written(StoreNames.crossChain, hash);
+    r[Released.crossChain] = jsonEncode({'hashHex': hash, 'step': ++_v});
+    _written(Released.crossChain, hash);
   }
 
   /// `clear` after Done (R/screens/xchain_swap_screen.dart:195-196): the readable name only.
   void clearCrossChain() {
     log.add('cross-chain clear');
-    for (final x in [...decodeRecords(r[StoreNames.crossChain] ?? 'null'), ...decodeRecords(e[StoreNames.crossChain] ?? 'null')]) {
-      _deleted(StoreNames.crossChain, '${x['hashHex']}');
+    for (final x in [..._records(r[Released.crossChain] ?? 'null'), ..._records(e[Released.crossChain] ?? 'null')]) {
+      _deleted(Released.crossChain, '${x['hashHex']}');
     }
-    r.remove(StoreNames.crossChain);
+    r.remove(Released.crossChain);
   }
 
   // ---- the older reverse records (R/subswap_service.dart:543-630) ----------------------------------
   void reverseWrite(String hash) {
     log.add('earlier version wrote reverse $hash');
-    r[StoreNames.reverseActive] = jsonEncode({'hashHex': hash, 'step': ++_v});
-    _written(StoreNames.reverseActive, hash);
+    r[Released.reverseActive] = jsonEncode({'hashHex': hash, 'step': ++_v});
+    _written(Released.reverseActive, hash);
   }
 
   /// `sweepLegacyReverseRecord`: write the orphan key first, then delete the active one.
   void reverseSweep({bool killed = false}) {
     log.add('reverse sweep${killed ? ' (killed after the orphan write)' : ''}');
-    final raw = r[StoreNames.reverseActive];
+    final raw = r[Released.reverseActive];
     if (raw == null || raw.isEmpty) return;
-    r[StoreNames.reverseOrphaned] = raw;
+    r[Released.reverseOrphaned] = raw;
     if (killed) {
-      _written(StoreNames.reverseOrphaned, '${(jsonDecode(raw) as Map)['hashHex']}');
+      _written(Released.reverseOrphaned, '${(jsonDecode(raw) as Map)['hashHex']}');
       return;
     }
-    r.remove(StoreNames.reverseActive);
-    for (final x in decodeRecords(raw)) {
-      _deleted(StoreNames.reverseActive, '${x['hashHex']}');
-      _written(StoreNames.reverseOrphaned, '${x['hashHex']}');
+    r.remove(Released.reverseActive);
+    for (final x in _records(raw)) {
+      _deleted(Released.reverseActive, '${x['hashHex']}');
+      _written(Released.reverseOrphaned, '${x['hashHex']}');
     }
   }
 
   /// `discardOrphanedLegacyReverse`, after the person confirmed.
   void reverseDiscard() {
     log.add('reverse discard');
-    for (final x in [...decodeRecords(r[StoreNames.reverseOrphaned] ?? 'null'), ...decodeRecords(e[StoreNames.reverseOrphaned] ?? 'null')]) {
-      _deleted(StoreNames.reverseOrphaned, '${x['hashHex']}');
+    for (final x in [..._records(r[Released.reverseOrphaned] ?? 'null'), ..._records(e[Released.reverseOrphaned] ?? 'null')]) {
+      _deleted(Released.reverseOrphaned, '${x['hashHex']}');
     }
-    r.remove(StoreNames.reverseOrphaned);
+    r.remove(Released.reverseOrphaned);
   }
 
   // ---- node settings (R/node_config.dart:53-91) ----------------------------------------------------
@@ -315,8 +458,8 @@ class ReleasedPhone {
   void setOrigin(String origin, {bool credentials = false, int? killAfter}) {
     log.add('node set $origin${credentials ? ' with credentials' : ''}${killAfter == null ? '' : ' (killed after $killAfter)'}');
     final steps = <void Function()>[
-      () => r[StoreNames.nodeOrigin] = origin,
-      for (final n in [StoreNames.nodeToken, StoreNames.nodeUser, StoreNames.nodePass])
+      () => r[Released.node[0]] = origin,
+      for (final n in Released.node.skip(1))
         credentials ? () => r[n] = '$n-for-$origin' : () => r.remove(n),
     ];
     for (final step in steps.take(killAfter ?? steps.length)) {
@@ -328,7 +471,7 @@ class ReleasedPhone {
   /// `resetToDefault` (:73-85): four deletes, the origin first. [killAfter]: the deletes done (1 to 3).
   void resetNode({int? killAfter}) {
     log.add('node reset${killAfter == null ? '' : ' (killed after $killAfter)'}');
-    for (final n in StoreNames.nodeGroup.take(killAfter ?? 4)) {
+    for (final n in Released.node.take(killAfter ?? 4)) {
       r.remove(n);
     }
     nodeReset = true;
@@ -337,54 +480,59 @@ class ReleasedPhone {
   // ---- reference currency (R/price_service.dart:25-38) ---------------------------------------------
   void setRefCurrency(String c) {
     log.add('reference currency $c');
-    r[StoreNames.refCurrency] = c;
+    r[Released.refCurrency] = c;
   }
 
   // ---- the wallet (R/wallet_repository.dart:29-58), in encrypted mode or in a fallback session -------
   void createWallet(String phrase, {bool fallback = false}) {
+    fallback = _fb(fallback);
     log.add('create wallet${fallback ? ' in a fallback session' : ''}');
     if (fallback) {
-      r[StoreNames.phrase] = phrase;
+      r[Released.phrase] = phrase;
     } else {
       encryptedCall();
-      e[StoreNames.phrase] = phrase;
+      e[Released.phrase] = phrase;
     }
   }
 
   void setLock(bool on, {bool fallback = false}) {
+    fallback = _fb(fallback);
     log.add('app lock ${on ? 'on' : 'off'}${fallback ? ' in a fallback session' : ''}');
     if (fallback) {
-      r[StoreNames.lock] = on ? '1' : '0';
+      r[Released.lock] = on ? '1' : '0';
     } else {
       encryptedCall();
-      e[StoreNames.lock] = on ? '1' : '0';
+      e[Released.lock] = on ? '1' : '0';
     }
     lockChoice = on;
   }
 
   /// The removal deletes the phrase, then the lock setting (:56-58). [killed]: after the phrase.
   void deleteWallet({bool fallback = false, bool killed = false}) {
+    fallback = _fb(fallback);
     log.add('remove wallet${fallback ? ' in a fallback session' : ''}${killed ? ' (killed after the phrase)' : ''}');
     lockChoice = null;
     final target = fallback ? r : e;
     if (!fallback) encryptedCall();
-    target.remove(StoreNames.phrase);
-    if (!killed) target.remove(StoreNames.lock);
+    target.remove(Released.phrase);
+    if (!killed) target.remove(Released.lock);
   }
 
   // ---- the leaf wallet (R/leaf_service.dart:160-170, 667-668) and the sites (R/site_service.dart:49-63)
   /// The operator, then the password (:667-668). [killed]: after the operator.
   void leafSetup(String tag, {bool fallback = false, bool killed = false}) {
+    fallback = _fb(fallback);
     log.add('leaf setup $tag${fallback ? ' in a fallback session' : ''}${killed ? ' (killed after the operator)' : ''}');
     final target = fallback ? r : e;
     if (!fallback) encryptedCall();
-    target[StoreNames.leafOperator] = jsonEncode({'op': tag});
-    if (!killed) target[StoreNames.leafPassword] = 'pw-$tag';
+    target[Released.leafOperator] = jsonEncode({'op': tag});
+    if (!killed) target[Released.leafPassword] = 'pw-$tag';
   }
 
   void siteSave(String tag, String value, {bool fallback = false}) {
+    fallback = _fb(fallback);
     log.add('site save $tag${fallback ? ' in a fallback session' : ''}');
     if (!fallback) encryptedCall();
-    (fallback ? r : e)['${StoreNames.sitesPrefix}$tag'] = value;
+    (fallback ? r : e)['${Released.sitesPrefix}$tag'] = value;
   }
 }

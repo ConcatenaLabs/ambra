@@ -180,6 +180,7 @@ class _MyOrdersScreenState extends State<MyOrdersScreen> {
       w.add(const SizedBox(height: 12));
     }
     if (_orders.isEmpty) {
+      if (_error != null) return w; // a list that did not read is never "no resting orders"
       w.add(const AmbraCard(
         child: Text(
           'No resting orders. Orders you post on the Swap tab appear here until they fill or you reclaim them.',
