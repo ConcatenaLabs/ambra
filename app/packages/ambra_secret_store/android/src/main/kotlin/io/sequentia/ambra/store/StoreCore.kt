@@ -113,9 +113,21 @@ class EnvelopeStore(
         private val VALUE_FILE = Regex("^[0-9a-f]{64}$")
         private val ASIDE_FILE = Regex("^([0-9a-f]{64})\\.aside\\.(.+)$")
 
+        const val JOURNAL_FILE = "journal"
+
+        /**
+         * A name is text: not empty, and its UTF-8 bytes read back as the same name. A name holding an
+         * unpaired surrogate would be written as "?" and share a file with the name "?"; it is refused.
+         */
+        fun checkName(name: String) {
+            require(name.isNotEmpty()) { "a name is not empty" }
+            val bytes = name.toByteArray(Charsets.UTF_8)
+            require(String(bytes, Charsets.UTF_8) == name) { "a name is valid text (no unpaired surrogate)" }
+        }
+
         /** A value's file name: the lowercase hex of the SHA-256 of its name's UTF-8 bytes. */
         fun fileName(name: String): String {
-            require(name.isNotEmpty()) { "a name is not empty" }
+            checkName(name)
             return MessageDigest.getInstance("SHA-256").digest(name.toByteArray(Charsets.UTF_8)).joinToString("") {
                 (it.toInt() and 0xff).toString(16).padStart(2, '0')
             }
@@ -165,6 +177,84 @@ class EnvelopeStore(
         if (!text.contentEquals(CHECK_TEXT)) throw StoreUnavailable("the check value does not open")
         for (f in listOrEmpty(dir)) if (f.contains(".tmp.")) File(dir, f).delete()
         dataKey = dk
+        finishCommit()
+    }
+
+    /**
+     * Several writes and deletes as ONE commit. The commit is the journal's rename: a journal holding every
+     * change is written (sealed, synced, read back, renamed, the directory synced); then each change is
+     * applied; then the journal is removed. A kill before the journal's rename leaves every value as it was;
+     * a kill after it leaves a journal that the next opening of this store applies again, whole (each change
+     * is a whole-value write or a delete, so applying one twice changes nothing).
+     */
+    fun commit(writes: Map<String, ByteArray>, deletes: Collection<String>) = locked(lockFile) {
+        val dk = dataKey ?: throw StoreUnavailable("not open")
+        for (n in writes.keys + deletes) {
+            checkName(n)
+            require(n.toByteArray(Charsets.UTF_8).size <= 0xffff) { "a name is at most 65,535 bytes" }
+            if (n in refused) throw Refused("$n read as damaged or unavailable: it is not changed")
+        }
+        require(writes.keys.intersect(deletes.toSet()).isEmpty()) { "a name is written or deleted, not both" }
+        val out = java.io.ByteArrayOutputStream()
+        val data = java.io.DataOutputStream(out)
+        data.writeInt(writes.size + deletes.size)
+        for ((n, v) in writes) {
+            data.writeByte(1)
+            data.writeInt(v.size)
+            val nb = n.toByteArray(Charsets.UTF_8)
+            data.writeInt(nb.size)
+            data.write(nb)
+            data.write(v)
+        }
+        for (n in deletes) {
+            data.writeByte(0)
+            data.writeInt(0)
+            val nb = n.toByteArray(Charsets.UTF_8)
+            data.writeInt(nb.size)
+            data.write(nb)
+        }
+        data.flush()
+        writeFile(JOURNAL_FILE, seal(dk, JOURNAL_FILE, out.toByteArray()))
+        step("journal written")
+        try {
+            finishCommit()
+        } catch (e: Exception) {
+            // Committed but not all applied: this opening is closed, so nothing reads a half-applied state;
+            // the next opening applies the journal again.
+            dataKey = null
+            throw e
+        }
+    }
+
+    /** Applies a journal that a commit left (all of it, again), then removes it. */
+    private fun finishCommit() {
+        val dk = dataKey ?: return
+        val raw = readOrNull(File(dir, JOURNAL_FILE)) ?: return
+        val plain = try {
+            unsealRaw(dk, JOURNAL_FILE, raw)
+        } catch (e: Exception) {
+            throw StoreUnavailable("the commit journal does not open")
+        }
+        val data = java.io.DataInputStream(java.io.ByteArrayInputStream(plain))
+        val count = data.readInt()
+        repeat(count) {
+            val op = data.readByte().toInt()
+            val vlen = data.readInt()
+            val nb = ByteArray(data.readInt()).also { data.readFully(it) }
+            val name = String(nb, Charsets.UTF_8)
+            val file = fileName(name)
+            if (op == 1) {
+                val v = ByteArray(vlen).also { data.readFully(it) }
+                writeFile(file, seal(dk, file, frame(name, v)))
+            } else {
+                deleteIfExists(File(dir, file))
+                syncer.syncDir(dir)
+            }
+            step("change applied")
+        }
+        deleteIfExists(File(dir, JOURNAL_FILE))
+        syncer.syncDir(dir)
+        step("journal removed")
     }
 
     val isOpen: Boolean get() = locked(lockFile) { dataKey != null }
@@ -275,6 +365,14 @@ class EnvelopeStore(
         c.init(Cipher.ENCRYPT_MODE, SecretKeySpec(dk, "AES"), GCMParameterSpec(128, iv))
         c.updateAAD(byteArrayOf(VERSION) + file.toByteArray(Charsets.UTF_8))
         return byteArrayOf(VERSION) + iv + c.doFinal(plain)
+    }
+
+    private fun unsealRaw(dk: ByteArray, file: String, sealed: ByteArray): ByteArray {
+        require(sealed.size > 13 && sealed[0] == VERSION) { "not a value of this version" }
+        val c = Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(Cipher.DECRYPT_MODE, SecretKeySpec(dk, "AES"), GCMParameterSpec(128, sealed, 1, 12))
+        c.updateAAD(byteArrayOf(VERSION) + file.toByteArray(Charsets.UTF_8))
+        return c.doFinal(sealed, 13, sealed.size - 13)
     }
 
     /** The name and the value of a sealed value file (the check value has no frame). */

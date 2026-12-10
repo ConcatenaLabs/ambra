@@ -26,7 +26,7 @@ class AmbraSecretStorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
 
         fun root(context: Context) = File(context.filesDir, "secret_store")
 
-        private val WRITES = setOf("build", "write", "delete", "setValueAside", "setStoreAside", "recoverAtStart", "importCommit", "removeWallet")
+        private val WRITES = setOf("build", "write", "delete", "setValueAside", "setStoreAside", "recoverAtStart", "importCommit", "removeWallet", "commit")
     }
 
     private lateinit var channel: MethodChannel
@@ -125,6 +125,25 @@ class AmbraSecretStorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                 current().delete(name(call))
                 null
             }
+            "commit" -> {
+                // Several writes and deletes as one commit (EnvelopeStore.commit).
+                val writes = call.argument<Map<String, String>>("writes") ?: emptyMap()
+                val deletes = call.argument<List<String>>("deletes") ?: emptyList()
+                current().commit(writes.mapValues { it.value.toByteArray(Charsets.UTF_8) }, deletes)
+                null
+            }
+            "readOtherStore" -> locked(File(stores.root, "lock")) {
+                // The values of a lower secure.* or an aside.* store that opens (for the start to bring
+                // what it holds into the current store); null when it does not open.
+                val dir = call.argument<String>("dir") ?: throw IllegalArgumentException("no dir")
+                val s = stores.others().firstOrNull { it.first == dir }?.second ?: return@locked null
+                s.names().associateWith { n ->
+                    when (val r = s.read(n)) {
+                        is Read.Value -> String(r.bytes, Charsets.UTF_8)
+                        else -> null
+                    }
+                }.filterValues { it != null }
+            }
             "names" -> current().names()
             "entries" -> current().entries().map {
                 mapOf("name" to it.name, "file" to it.file, "asideAt" to it.asideAt, "damaged" to it.damaged)
@@ -162,34 +181,37 @@ class AmbraSecretStorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                     "importing" to stores.importing(),
                     "current" to current,
                     "others" to stores.others().map { (dir, s) ->
-                        if (s == null) mapOf("dir" to dir, "opens" to false) else mapOf("dir" to dir, "opens" to true) + holds(s)
+                        // A store that opens and then does not list is one that does not open.
+                        val held = s?.let {
+                            try {
+                                holds(it)
+                            } catch (_: StoreUnavailable) {
+                                null
+                            }
+                        }
+                        if (held == null) mapOf("dir" to dir, "opens" to false) else mapOf("dir" to dir, "opens" to true) + held
                     },
                 )
             }
             "removeWallet" -> locked(File(stores.root, "lock")) {
-                // In this order, so a kill at any step leaves a phrase-holding start until the phrase goes:
-                // the earlier plugin's files and the plain trade files; every aside store; every kept phrase
-                // and the unread part; the phrase and the lock setting. The marker is Dart's, after this.
-                for (n in listOf(PluginFormat.DATA_FILE, PluginFormat.KEY_FILE)) {
-                    val f = AndroidReader.prefs(context, n)
-                    deleteIfExists(f)
-                    deleteIfExists(File(f.path + ".bak"))
-                }
-                val mirrors = AndroidReader.mirrorDir(context)
-                for (f in listOrEmpty(mirrors)) deleteIfExists(File(mirrors, f))
-                stores.deleteAsides()
+                // The CURRENT phrase and its lock setting, in one commit. Nothing else that may hold a phrase
+                // is touched: kept phrases, the unread part, aside stores stay. The released app's files go
+                // only where the store holds exactly their bytes. The marker is Dart's, after this.
                 val s = current()
-                for (name in s.names()) {
-                    if (name.startsWith("kept.phrase.") || name.startsWith("phrase.choice.") || name == "import.unread") s.delete(name)
-                }
-                s.delete("ambra.mnemonic")
-                s.delete("ambra.lock.enabled")
-                null
+                s.commit(emptyMap(), listOf("ambra.mnemonic", "ambra.lock.enabled"))
+                KeptFiles.removeKept(s, AndroidReader.files(context))
             }
+            "pluginFileCount" -> AndroidReader.bytes(context).size
             "readPluginFiles" -> {
-                // Read-only: what the released app left, for the value rule in Dart.
-                val r = AndroidReader.read(context)
+                // Read-only: what the released app left, for the value rule in Dart; from the files on the
+                // phone, or [fromStore]: from the copies the current store keeps (KeptFiles).
+                val r = if (call.argument<Boolean>("fromStore") == true) {
+                    AndroidReader.read(context.packageName, KeptFiles.read(current()))
+                } else {
+                    AndroidReader.read(context)
+                }
                 mapOf(
+                    "espOpens" to r.espOpens,
                     "present" to r.present,
                     "source" to r.source?.name,
                     "values" to r.found.filterIsInstance<Found.Value>().map { mapOf("name" to it.name, "esp" to it.esp, "value" to it.value) },
@@ -204,13 +226,19 @@ class AmbraSecretStorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                 // The import's writes: a new store built through staging with every value, `import.done` last,
                 // under the importing state; the rename is the commit. A kill at any step leaves a staging
                 // directory that the next start discards, and the import runs again (it only reads).
+                // Every file of the released app's storage is kept whole in the store first (KeptFiles).
                 @Suppress("UNCHECKED_CAST")
                 val values = call.argument<Map<String, String>>("values") ?: throw IllegalArgumentException("no values")
                 val done = call.argument<String>("done") ?: throw IllegalArgumentException("no done")
                 stores.recoverAtStart()
+                val files = AndroidReader.bytes(context)
                 stores.beginImport()
                 BuildHooks.step("importing")
                 opened = stores.build(asImport = true) { s ->
+                    for ((n, v) in KeptFiles.values(files)) {
+                        s.write(n, v)
+                        BuildHooks.step("file kept")
+                    }
                     for ((n, v) in values) {
                         s.write(n, v.toByteArray(Charsets.UTF_8))
                         BuildHooks.step("value written")

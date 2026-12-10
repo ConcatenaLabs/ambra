@@ -194,6 +194,79 @@ class StoreCoreTest {
         }
     }
 
+    @Test fun a_commit_killed_at_any_step_is_all_or_nothing_after_the_next_open() {
+        // The pick: two choices deleted, the chosen phrase and the kept one written, in ONE commit.
+        val before = mapOf("phrase.choice.1" to "P", "phrase.choice.2" to "Q", "other" to "o")
+        val after = mapOf("ambra.mnemonic" to "P", "kept.phrase.1" to "Q", "other" to "o")
+        // Count the steps of an uncut commit, then cut it at each.
+        var total = 0
+        run {
+            val dir = newDir()
+            val keys = MemKeys()
+            EnvelopeStore(dir, "a1", keys).apply { create(); before.forEach { (n, v) -> write(n, v.toByteArray()) } }
+            EnvelopeStore(dir, "a1", keys, step = { total++ }).apply {
+                open()
+                commit(mapOf("ambra.mnemonic" to "P".toByteArray(), "kept.phrase.1" to "Q".toByteArray()), listOf("phrase.choice.1", "phrase.choice.2"))
+            }
+        }
+        assertTrue(total > 10)
+        val seen = HashSet<String>()
+        for (cut in 1..total) {
+            val dir = newDir()
+            val keys = MemKeys()
+            EnvelopeStore(dir, "a1", keys).apply { create(); before.forEach { (n, v) -> write(n, v.toByteArray()) } }
+            var k = 0
+            val dying = EnvelopeStore(dir, "a1", keys, step = { if (++k == cut) throw RuntimeException("killed at step $cut ($it)") })
+            dying.open()
+            try {
+                dying.commit(mapOf("ambra.mnemonic" to "P".toByteArray(), "kept.phrase.1" to "Q".toByteArray()), listOf("phrase.choice.1", "phrase.choice.2"))
+                fail("no kill at $cut")
+            } catch (_: RuntimeException) {}
+            // A cut commit leaves this opening closed: nothing reads a half-applied state in this process.
+            if (dying.isOpen) assertTrue("a half state read in the same process at $cut", dying.names().let { it.toSet() == before.keys || it.toSet() == after.keys })
+            val next = EnvelopeStore(dir, "a1", keys).apply { open() }
+            val now = next.names().associateWith { next.read(it).text() }
+            assertTrue("cut at $cut gave $now", now == before || now == after)
+            assertFalse("the journal stays after the next open at $cut", File(dir, EnvelopeStore.JOURNAL_FILE).exists())
+            seen += if (now == before) "before" else "after"
+        }
+        assertEquals(setOf("before", "after"), seen)
+    }
+
+    @Test fun a_name_that_is_not_valid_text_is_refused_and_question_mark_keeps_its_own_file() {
+        val s = EnvelopeStore(newDir(), "a1", MemKeys()).also { it.create() }
+        s.write("?", "q".toByteArray())
+        for (bad in listOf("\uD800", "a\uDC00b", "")) {
+            try {
+                s.write(bad, "x".toByteArray()); fail("written under ${bad.length}")
+            } catch (_: IllegalArgumentException) {}
+            try {
+                s.commit(mapOf(bad to "x".toByteArray()), emptyList()); fail("committed under ${bad.length}")
+            } catch (_: IllegalArgumentException) {}
+        }
+        assertEquals("q", s.read("?").text())
+        assertEquals(listOf("?"), s.names())
+    }
+
+    @Test fun the_released_files_are_removed_only_where_the_store_holds_their_bytes() {
+        val s = EnvelopeStore(newDir(), "a1", MemKeys()).also { it.create() }
+        val home = newDir()
+        val a = File(home, "a.xml").apply { writeText("<map>a</map>") }
+        val b = File(home, "b.xml").apply { writeText("<map>b</map>") }
+        val c = File(home, "c.json").apply { writeText("[1]") }
+        for ((n, v) in KeptFiles.values(mapOf("a.xml" to a.readBytes(), "b.xml" to "<map>older</map>".toByteArray()))) s.write(n, v)
+        assertEquals(mapOf("a.xml" to "<map>a</map>", "b.xml" to "<map>older</map>"), KeptFiles.read(s).mapValues { String(it.value) })
+        val removed = KeptFiles.removeKept(s, mapOf("a.xml" to a, "b.xml" to b, "c.json" to c))
+        assertEquals(listOf("a.xml"), removed)
+        assertFalse(a.exists())
+        assertTrue("bytes the store does not hold stay", b.exists() && c.exists())
+        // Every length of the encoder round-trips.
+        for (n in 0..40) {
+            val bytes = ByteArray(n) { (it * 37 + 11).toByte() }
+            assertArrayEquals(bytes, PluginFormat.b64(PluginFormat.b64encode(bytes)))
+        }
+    }
+
     @Test fun two_writers_of_one_name_never_leave_a_torn_value() {
         val dir = newDir()
         val keys = MemKeys()

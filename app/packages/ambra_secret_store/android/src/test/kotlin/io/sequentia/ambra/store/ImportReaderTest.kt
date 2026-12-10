@@ -144,7 +144,7 @@ class ImportReaderTest {
     }
 
     @Test fun the_main_file_when_whole_else_a_whole_backup() {
-        val dir = Files.createTempDirectory("sto1").toFile()
+        val dir = Files.createTempDirectory("ambra-reader-choose").toFile()
         val main = File(dir, "FlutterSecureStorage.xml")
         val bak = File(dir, "FlutterSecureStorage.xml.bak")
         fun doc(v: String) = "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <string name=\"a\">$v &amp; more</string>\n</map>\n"
@@ -178,7 +178,7 @@ class ImportReaderTest {
     }
 
     @Test fun an_entry_that_is_not_a_string_is_kept_unread() {
-        val dir = Files.createTempDirectory("sto3").toFile()
+        val dir = Files.createTempDirectory("ambra-reader-others").toFile()
         val main = File(dir, "FlutterSecureStorage.xml")
         main.writeText("<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <string name=\"a\">x</string>\n    <boolean name=\"b\" value=\"true\" />\n</map>\n")
         val doc = PluginFiles.choose(main)!!.doc

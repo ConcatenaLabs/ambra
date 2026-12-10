@@ -51,6 +51,22 @@ object PluginFormat {
         return out.toByteArray()
     }
 
+    /** Base64 without line breaks, for the copies of the files the store keeps. */
+    fun b64encode(bytes: ByteArray): String {
+        val sb = StringBuilder((bytes.size + 2) / 3 * 4)
+        var i = 0
+        while (i < bytes.size) {
+            val b0 = bytes[i].toInt() and 0xff
+            val b1 = if (i + 1 < bytes.size) bytes[i + 1].toInt() and 0xff else 0
+            val b2 = if (i + 2 < bytes.size) bytes[i + 2].toInt() and 0xff else 0
+            sb.append(ALPHABET[b0 shr 2]).append(ALPHABET[((b0 and 3) shl 4) or (b1 shr 4)])
+            sb.append(if (i + 1 < bytes.size) ALPHABET[((b1 and 15) shl 2) or (b2 shr 6)] else '=')
+            sb.append(if (i + 2 < bytes.size) ALPHABET[b2 and 63] else '=')
+            i += 3
+        }
+        return sb.toString()
+    }
+
     /** Strict UTF-8: a value that is not valid UTF-8 is not taken as a value. */
     fun utf8(bytes: ByteArray): String =
         Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
@@ -100,11 +116,13 @@ object PluginFiles {
      * old file to the backup before writing and deletes the backup only after the new one is synced);
      * otherwise the backup when that parses. Null when neither exists or neither parses.
      */
-    fun choose(main: File): Chosen? {
-        val m = readOrNull(main)?.let { parse(it) }
+    fun choose(main: File): Chosen? = choose(readOrNull(main), readOrNull(File(main.path + ".bak")))
+
+    fun choose(main: ByteArray?, backup: ByteArray?): Chosen? {
+        val m = main?.let { parse(it) }
         if (m != null) return Chosen(m, Source.MAIN)
-        val b = readOrNull(File(main.path + ".bak"))?.let { parse(it) }
-        if (b != null) return Chosen(b, if (readOrNull(main) != null) Source.BACKUP_MAIN_NOT_WHOLE else Source.BACKUP_ONLY)
+        val b = backup?.let { parse(it) }
+        if (b != null) return Chosen(b, if (main != null) Source.BACKUP_MAIN_NOT_WHOLE else Source.BACKUP_ONLY)
         return null
     }
 }
@@ -270,6 +288,8 @@ class PluginRead(
     val mirrors: Map<String, String>,
     /** Every file read, by name: its size and SHA-256 (what `import.done` records). */
     val files: Map<String, String>,
+    /** Whether the encrypted part opens here: when it has entries and does not, the released app's starts are fallback sessions. */
+    val espOpens: Boolean = true,
 )
 
 /** Hash and size of a file's bytes, or "absent". */

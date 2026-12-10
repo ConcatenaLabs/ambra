@@ -45,28 +45,48 @@ object AndroidReader {
      * keystore error that is neither a missing key nor a failed decryption propagates (the import fails as a
      * whole and is tried again at the next start).
      */
-    fun read(context: Context): PluginRead {
-        val data = prefs(context, PluginFormat.DATA_FILE)
-        val key = prefs(context, PluginFormat.KEY_FILE)
-        val paths = listOf(data, File(data.path + ".bak"), key, File(key.path + ".bak"))
-        val files = LinkedHashMap<String, String>()
-        for (p in paths) files[p.name] = fingerprint(readOrNull(p))
-        val mirrors = LinkedHashMap<String, String>()
+    /** The four preference files' names, as [bytes] and the store's copies key them. */
+    val PREF_FILES = listOf(
+        "${PluginFormat.DATA_FILE}.xml", "${PluginFormat.DATA_FILE}.xml.bak",
+        "${PluginFormat.KEY_FILE}.xml", "${PluginFormat.KEY_FILE}.xml.bak",
+    )
+
+    /** Every file the released app's storage left, by name (`<pref file>` or `trade-mirror/<list>.json`). */
+    fun files(context: Context): Map<String, File> {
+        val out = LinkedHashMap<String, File>()
+        for (n in PREF_FILES) out[n] = File(context.dataDir, "shared_prefs/$n")
         val dir = mirrorDir(context)
-        for (f in listOrEmpty(dir).filter { it.endsWith(".json") }.sorted()) {
-            val bytes = readOrNull(File(dir, f)) ?: continue
-            files["trade-mirror/$f"] = fingerprint(bytes)
-            mirrors[f.removeSuffix(".json")] = try {
-                PluginFormat.utf8(bytes)
+        for (f in listOrEmpty(dir).filter { it.endsWith(".json") }.sorted()) out["trade-mirror/$f"] = File(dir, f)
+        return out
+    }
+
+    /** The bytes of every one of those files that exists. */
+    fun bytes(context: Context): Map<String, ByteArray> =
+        files(context).mapNotNull { (n, f) -> readOrNull(f)?.let { n to it } }.toMap()
+
+    fun read(context: Context): PluginRead = read(context.packageName, bytes(context))
+
+    /**
+     * Everything the import needs, from the files' [bytes] (read from the phone, or the copies the store
+     * keeps). Throws [ImportFailed] when a preference file is present and none parses.
+     */
+    fun read(packageName: String, bytes: Map<String, ByteArray>): PluginRead {
+        val files = LinkedHashMap<String, String>()
+        for (n in PREF_FILES) files[n] = fingerprint(bytes[n])
+        val mirrors = LinkedHashMap<String, String>()
+        for ((n, b) in bytes.entries.filter { it.key.startsWith("trade-mirror/") }.sortedBy { it.key }) {
+            files[n] = fingerprint(b)
+            mirrors[n.removePrefix("trade-mirror/").removeSuffix(".json")] = try {
+                PluginFormat.utf8(b)
             } catch (_: Exception) {
-                String(bytes, Charsets.ISO_8859_1) // kept as it is; it will not decode as a list
+                String(b, Charsets.ISO_8859_1) // kept as it is; it will not decode as a list
             }
         }
-        val present = paths.any { files[it.name] != "absent" }
-        if (!present) return PluginRead(false, null, emptyList(), mirrors, files)
-        val chosen = PluginFiles.choose(data) ?: run {
+        val present = PREF_FILES.any { bytes[it] != null }
+        if (!present) return PluginRead(false, null, emptyList(), mirrors, files, espOpens = true)
+        val chosen = PluginFiles.choose(bytes[PREF_FILES[0]], bytes[PREF_FILES[1]]) ?: run {
             // Only the key file, or nothing that parses: nothing to read from the data file.
-            if (files[data.name] == "absent" && files["${data.name}.bak"] == "absent") return PluginRead(true, null, emptyList(), mirrors, files)
+            if (bytes[PREF_FILES[0]] == null && bytes[PREF_FILES[1]] == null) return PluginRead(true, null, emptyList(), mirrors, files, espOpens = true)
             throw ImportFailed("the plugin's file does not parse")
         }
         val prefix = PluginFormat.PREFIX + "_"
@@ -79,15 +99,17 @@ object AndroidReader {
             null
         }
         var legacyWhy = "the wrapped AES key is missing"
-        val wrapped = PluginFiles.choose(key)?.doc?.strings?.get(PluginFormat.WRAPPED_AES_NAME)
+        val wrapped = PluginFiles.choose(bytes[PREF_FILES[2]], bytes[PREF_FILES[3]])?.doc?.strings?.get(PluginFormat.WRAPPED_AES_NAME)
         val legacy = wrapped?.let {
             try {
-                LegacyDecoder(legacyKey(context.packageName, it))
+                LegacyDecoder(legacyKey(packageName, it))
             } catch (e: LegacyUnread) {
                 legacyWhy = e.message ?: "the older cipher's key is not available"
                 null
             }
         }
-        return PluginRead(true, chosen.source, ImportReader.read(chosen.doc, esp, legacy, espWhy, legacyWhy), mirrors, files)
+        // The released app's next start opens its encrypted part when this reader can: with entries there
+        // and keysets that do not open, every start of the released app is a fallback session.
+        return PluginRead(true, chosen.source, ImportReader.read(chosen.doc, esp, legacy, espWhy, legacyWhy), mirrors, files, espOpens = !hasEsp || esp != null)
     }
 }

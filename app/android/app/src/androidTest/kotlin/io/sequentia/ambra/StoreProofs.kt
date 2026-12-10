@@ -28,14 +28,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 // The secret store's device proofs. They run in the app's own process (this is the app's own test source
-// set), on what the released app (v0.17.28) left on the phone, and write their results to files/sto3_out.
+// set), on what the released app (v0.17.28) left on the phone, and write their results to files/proof_out.
 // No release build contains this file or the deliberate writes below.
 
 private fun app(): Context = InstrumentationRegistry.getInstrumentation().targetContext
 
 private fun arg(name: String): String? = InstrumentationRegistry.getArguments().getString(name)
 
-private fun outDir() = File(app().filesDir, "sto3_out").apply { mkdirs() }
+private fun outDir() = File(app().filesDir, "proof_out").apply { mkdirs() }
 
 private fun out(name: String, text: String) = File(outDir(), "$name.txt").writeText(text)
 
@@ -122,7 +122,7 @@ class ReaderProof {
         val r = AndroidReader.read(ctx)
         arg("deliberate")?.let { deliberateWrite(it) }
         val after = snapshot()
-        val want = File(ctx.filesDir, "sto1_expected.txt").readLines().filter { it.isNotBlank() }.toSortedSet()
+        val want = File(ctx.filesDir, "reader_expected.txt").readLines().filter { it.isNotBlank() }.toSortedSet()
         val got = (r.found.map { line(it) } + r.mirrors.map { (k, v) -> "mirror $k ${sha(v)}" }).toSortedSet()
         out(
             "readonly_1",
@@ -146,7 +146,7 @@ class ReaderProof {
     /** States the released app can leave, built on copies so the originals stay untouched. */
     @Test fun hostile_states() {
         val ctx = app()
-        val scratch = File(ctx.cacheDir, "sto3-hostile").apply { deleteRecursively(); mkdirs() }
+        val scratch = File(ctx.cacheDir, "hostile-states").apply { deleteRecursively(); mkdirs() }
         val data = File(scratch, "FlutterSecureStorage.xml")
         val realData = AndroidReader.prefs(ctx, PluginFormat.DATA_FILE).readText()
         val wrapped = PluginFiles.choose(AndroidReader.prefs(ctx, PluginFormat.KEY_FILE))!!.doc.strings[PluginFormat.WRAPPED_AES_NAME]!!
@@ -219,12 +219,12 @@ class StoreProof {
     /** The platform replaces a key generated under an existing alias; the store never does. */
     @Test fun alias_rule() {
         val ks = keyStore()
-        ks.deleteEntry("sto3.test.exists")
-        val blob = KeystoreKeys.GcmWrapper(aesUnder("sto3.test.exists")).wrap("data key".toByteArray())
-        val again = try { aesUnder("sto3.test.exists"); "generated again, no error" } catch (e: Exception) { "refused: ${e.javaClass.simpleName}" }
-        val firstOpens = try { KeystoreKeys.get("sto3.test.exists")!!.unwrap(blob); true } catch (_: Exception) { false }
-        ks.deleteEntry("sto3.test.exists")
-        val root = dir("sto3-alias").apply { deleteRecursively() }
+        ks.deleteEntry("ambra.test.alias-exists")
+        val blob = KeystoreKeys.GcmWrapper(aesUnder("ambra.test.alias-exists")).wrap("data key".toByteArray())
+        val again = try { aesUnder("ambra.test.alias-exists"); "generated again, no error" } catch (e: Exception) { "refused: ${e.javaClass.simpleName}" }
+        val firstOpens = try { KeystoreKeys.get("ambra.test.alias-exists")!!.unwrap(blob); true } catch (_: Exception) { false }
+        ks.deleteEntry("ambra.test.alias-exists")
+        val root = dir("alias-rule").apply { deleteRecursively() }
         ks.deleteEntry(StoreRoot.alias(1))
         val oldBlob = KeystoreKeys.make(StoreRoot.alias(1)).wrap("wrapped before the build".toByteArray())
         val created = keyStore().getCreationDate(StoreRoot.alias(1))
@@ -241,7 +241,7 @@ class StoreProof {
         assertTrue(sameDate)
     }
 
-    private val powerRoot get() = dir("sto3-power")
+    private val powerRoot get() = dir("power-cut")
     private val pad = "p".repeat(3000)
 
     /**
@@ -256,7 +256,7 @@ class StoreProof {
         var i = 0
         while (true) {
             store.write("v", "run$run-$i-$pad".toByteArray())
-            Log.i("STO3", "STO3-RETURNED run $run index $i")
+            Log.i("AmbraProof", "PROOF-RETURNED run $run index $i")
             i++
         }
     }
@@ -271,7 +271,7 @@ class StoreProof {
         val text = (r as? Read.Value)?.bytes?.let { String(it) }
         val whole = text != null && text.endsWith("-$pad")
         val v = text?.substringBefore("-$pad")
-        Log.i("STO3", "STO3-READ ${if (whole) v else "NOT WHOLE: $r"}")
+        Log.i("AmbraProof", "PROOF-READ ${if (whole) v else "NOT WHOLE: $r"}")
         assertTrue("$r", whole)
     }
 }
@@ -299,7 +299,7 @@ class UpgradeInspect {
             sb.append("names: ${names.filterNot { it.startsWith("found.") || it.startsWith("kept.") }}\n")
         }
         out("inspect", sb.toString())
-        Log.i("STO3", "STO3-INSPECT\n$sb")
+        Log.i("AmbraProof", "PROOF-INSPECT\n$sb")
     }
 
     /** The background job's pass, scheduled through the app's own LeafJobs with no delay. */
