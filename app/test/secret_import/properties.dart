@@ -11,8 +11,11 @@
 // 3. Nothing found again occupies a slot or blocks a new trade: no found-again record has a live id,
 //    and the cross-chain slot holds only the readable record.
 // 4. The phrase is never dropped.
-// 5. What the released app itself would show as live at its next start is live, in that version.
+// 5. Live is exactly what the phone says is current: for a trade list, the records its readable entry
+//    and its plain file hold alike; for every other record store, the records of its readable entry.
+//    Nothing else is live, so nothing else resumes.
 // 6. The app lock is on whenever the person's last choice was on.
+// 7. No node credential is current unless it was written with the current origin.
 
 import 'dart:convert';
 
@@ -103,18 +106,30 @@ List<String> propertyFailures(ReleasedPhone phone, ImportResult out) {
     if (p != null && p.isNotEmpty && !out.phrases.contains(p)) fails.add('4 a phrase was dropped');
   }
 
-  // 5. What the released app would show live stays live, in that version.
+  // 5. Live is exactly what the phone says is current.
   for (final store in recordStores.keys) {
-    String? shown = phone.r[store];
-    if (StoreNames.tradeLists.containsKey(store) && (shown == null || shown.isEmpty)) shown = phone.m[store];
+    final inR = {for (final r in decodeRecords(phone.r[store] ?? 'null')) _canon(r)};
+    final says = StoreNames.tradeLists.containsKey(store)
+        ? inR.intersection({for (final r in decodeRecords(phone.m[store] ?? 'null')) _canon(r)})
+        : inR;
     final live = {for (final r in out.liveRecords(store)) _canon(r)};
-    for (final r in decodeRecords(shown ?? 'null')) {
-      if (!live.contains(_canon(r))) fails.add('5 shown by the released app but not live: $store ${recordId(store, r)}');
+    for (final x in live.difference(says)) {
+      fails.add('5 live without the phone saying so: $store ${recordId(store, jsonDecode(x) as Map<String, dynamic>)}');
+    }
+    for (final x in says.difference(live)) {
+      fails.add('5 current on the phone but not live: $store ${recordId(store, jsonDecode(x) as Map<String, dynamic>)}');
     }
   }
 
   // 6. The app lock.
   if (phone.lockChoice == true && out.current[StoreNames.lock] != '1') fails.add('6 the app lock is off after the person chose on');
+
+  // 7. Node credentials.
+  final origin = out.current[StoreNames.nodeOrigin];
+  for (final n in [StoreNames.nodeToken, StoreNames.nodeUser, StoreNames.nodePass]) {
+    final v = out.current[n];
+    if (v != null && v != '$n-for-$origin') fails.add('7 a node credential current for another origin: $v with $origin');
+  }
 
   return fails;
 }

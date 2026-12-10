@@ -1,8 +1,6 @@
 // The value rule (design §5.6) on what the released app really leaves behind: named sequences taken
 // from its code, then every sequence of up to five of each store's operations.
 
-import 'dart:convert';
-
 import 'package:ambra/src/data/secret_import/value_rule.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -25,56 +23,73 @@ class _Store {
   final Map<String, void Function(ReleasedPhone)> ops;
 }
 
+/// Every store's operations as the released code performs them, a kill at every point between two of
+/// its writes included (the list, with file and line, is in released_phone.dart). Every store also has
+/// the move into E, whole and killed part-way.
+Map<String, void Function(ReleasedPhone)> _moves() => {
+      'encrypted call': (p) => p.encryptedCall(),
+      'encrypted call killed during its move': (p) => p.encryptedCallKilled(),
+    };
+
 final _stores = <_Store>[
   _Store('a trade list (ambra.subswaps)', {
     'upsert a': (p) => p.upsert(_subswaps, 'a'),
     'upsert b': (p) => p.upsert(_subswaps, 'b'),
-    'upsert a, killed before the plain file': (p) => p.upsert(_subswaps, 'a', killedBetween: true),
+    'upsert a, killed between R and the plain file': (p) => p.upsert(_subswaps, 'a', kill: 'between'),
+    'upsert a, R lost and the plain file written': (p) => p.upsert(_subswaps, 'a', kill: 'rLost'),
     'remove a': (p) => p.removeById(_subswaps, 'a'),
+    'remove a, killed between the two writes or deletes': (p) => p.removeById(_subswaps, 'a', kill: 'between'),
+    'remove a, R lost and the plain file done': (p) => p.removeById(_subswaps, 'a', kill: 'rLost'),
     'read all': (p) => p.readAll(_subswaps),
+    'read all, killed after adopting into the list': (p) => p.readAll(_subswaps, killAfter: 'list'),
+    'read all, killed inside the adoption\'s list write': (p) => p.readAll(_subswaps, killAfter: 'between'),
     'legacy record c': (p) => p.legacyWrite(_subswaps, 'c'),
-    'encrypted call': (p) => p.encryptedCall(),
+    ..._moves(),
   }),
   _Store('placed orders', {
     'put a': (p) => p.put(StoreNames.placedOrders, 'a'),
     'put b': (p) => p.put(StoreNames.placedOrders, 'b'),
     'remove a': (p) => p.removePlain(StoreNames.placedOrders, 'a'),
-    'encrypted call': (p) => p.encryptedCall(),
+    ..._moves(),
   }),
   _Store('channel moves', {
     'put a': (p) => p.put(StoreNames.channelMoves, 'a'),
     'put b': (p) => p.put(StoreNames.channelMoves, 'b'),
     'remove a': (p) => p.removePlain(StoreNames.channelMoves, 'a'),
-    'encrypted call': (p) => p.encryptedCall(),
+    ..._moves(),
   }),
   _Store('trade receipts', {
     'log a': (p) => p.logReceipt('a'),
     'log b': (p) => p.logReceipt('b'),
     'clear': (p) => p.clearReceipts(),
-    'encrypted call': (p) => p.encryptedCall(),
+    ..._moves(),
   }),
   _Store('the cross-chain record', {
     'save a': (p) => p.saveCrossChain('a'),
     'save b': (p) => p.saveCrossChain('b'),
     'clear': (p) => p.clearCrossChain(),
-    'encrypted call': (p) => p.encryptedCall(),
+    ..._moves(),
   }),
   _Store('the older reverse records', {
     'earlier version writes a': (p) => p.reverseWrite('a'),
     'sweep': (p) => p.reverseSweep(),
+    'sweep, killed after the orphan write': (p) => p.reverseSweep(killed: true),
     'discard': (p) => p.reverseDiscard(),
-    'encrypted call': (p) => p.encryptedCall(),
+    ..._moves(),
   }),
   _Store('node settings', {
-    'set node 1 with a password': (p) => p.setOrigin('https://one.example', pass: 'p1'),
-    'set node 2 without one': (p) => p.setOrigin('https://two.example'),
+    'set node 1 with credentials': (p) => p.setOrigin('https://one.example', credentials: true),
+    'set node 2 without': (p) => p.setOrigin('https://two.example'),
+    'set node 2 with credentials, killed after the origin': (p) => p.setOrigin('https://two.example', credentials: true, killAfter: 1),
+    'set node 2 with credentials, killed after the token': (p) => p.setOrigin('https://two.example', credentials: true, killAfter: 2),
     'reset': (p) => p.resetNode(),
-    'encrypted call': (p) => p.encryptedCall(),
+    'reset, killed after the origin': (p) => p.resetNode(killAfter: 1),
+    ..._moves(),
   }),
   _Store('reference currency', {
     'set USD': (p) => p.setRefCurrency('USD'),
     'set EUR': (p) => p.setRefCurrency('EUR'),
-    'encrypted call': (p) => p.encryptedCall(),
+    ..._moves(),
   }),
   _Store('the wallet (phrase and app lock)', {
     'create': (p) => p.createWallet('phrase one'),
@@ -84,18 +99,20 @@ final _stores = <_Store>[
     'lock on in a fallback session': (p) => p.setLock(true, fallback: true),
     'lock off in a fallback session': (p) => p.setLock(false, fallback: true),
     'remove': (p) => p.deleteWallet(),
+    'remove, killed after the phrase': (p) => p.deleteWallet(killed: true),
     'remove in a fallback session': (p) => p.deleteWallet(fallback: true),
-    'encrypted call': (p) => p.encryptedCall(),
+    ..._moves(),
   }),
   _Store('the leaf wallet', {
     'set up': (p) => p.leafSetup('one'),
-    'set up in a fallback session': (p) => p.leafSetup('two', fallback: true),
-    'encrypted call': (p) => p.encryptedCall(),
+    'set up again, killed after the operator': (p) => p.leafSetup('two', killed: true),
+    'set up in a fallback session': (p) => p.leafSetup('three', fallback: true),
+    ..._moves(),
   }),
   _Store('the sites', {
     'save': (p) => p.siteSave('w1', '[1]'),
     'save in a fallback session': (p) => p.siteSave('w1', '[2]', fallback: true),
-    'encrypted call': (p) => p.encryptedCall(),
+    ..._moves(),
   }),
 ];
 
@@ -156,7 +173,7 @@ void main() {
 
     test('the node reset after a move: the default node, the earlier group kept beside, the notice', () {
       final p = ReleasedPhone()
-        ..setOrigin('https://one.example', pass: 'p1')
+        ..setOrigin('https://one.example', credentials: true)
         ..encryptedCall()
         ..resetNode();
       final out = _import(p);
@@ -167,7 +184,7 @@ void main() {
 
     test('the node changed after a move: the new origin never takes the old node password', () {
       final p = ReleasedPhone()
-        ..setOrigin('https://one.example', pass: 'p1')
+        ..setOrigin('https://one.example', credentials: true)
         ..encryptedCall()
         ..setOrigin('https://two.example');
       final out = _import(p);
@@ -176,36 +193,58 @@ void main() {
       expect(out.current[StoreNames.nodePass], isNull);
     });
 
-    test('a trade list: the readable copy written, the process killed before the plain file', () {
+    test('a trade list whose two copies agree: the trade is live and resumes', () {
       final p = ReleasedPhone()
         ..upsert(_subswaps, 'a')
-        ..upsert(_subswaps, 'a', killedBetween: true);
+        ..upsert(_subswaps, 'b');
       final out = _import(p);
       _holds(p, out);
-      expect(out.liveRecords(_subswaps).single['v'], 2, reason: 'the readable entry decides');
-      expect(out.keptBeside.where((k) => k.store == _subswaps).length, 1);
+      expect(out.liveIds(_subswaps), {'a', 'b'});
+      expect(out.foundAgain, isEmpty);
     });
 
-    test('a trade list: removed after a move, its old copy only in the encrypted entries', () {
+    test('a trade list killed between its two writes: the two copies of the trade are found again', () {
+      final p = ReleasedPhone()
+        ..upsert(_subswaps, 'a')
+        ..upsert(_subswaps, 'a', kill: 'between');
+      final out = _import(p);
+      _holds(p, out);
+      expect(out.liveIds(_subswaps), isEmpty, reason: 'nothing on the phone says which step is later');
+      expect(out.foundAgain.map((f) => f.id), ['a', 'a']);
+    });
+
+    test('a trade list killed between its two deletes: the removed trade is found again, never resumed', () {
       final p = ReleasedPhone()
         ..upsert(_subswaps, 'a')
         ..encryptedCall()
-        ..removeById(_subswaps, 'a');
+        ..removeById(_subswaps, 'a', kill: 'between');
+      final out = _import(p);
+      _holds(p, out);
+      expect(p.e[_subswaps], p.m[_subswaps], reason: 'E and the plain file agree, and the trade was removed');
+      expect(out.liveIds(_subswaps), isEmpty);
+      expect(out.foundAgain.single.id, 'a');
+    });
+
+    test('a trade list whose readable write was lost behind its plain file: found again', () {
+      final p = ReleasedPhone()
+        ..upsert(_subswaps, 'a')
+        ..removeById(_subswaps, 'a', kill: 'rLost');
       final out = _import(p);
       _holds(p, out);
       expect(out.liveIds(_subswaps), isEmpty);
       expect(out.foundAgain.single.id, 'a');
     });
 
-    test('a trade list after a move: the plain file decides, as the released app reads it', () {
+    test('a trade list after a move, no readable entry: nothing resumes, every record found again', () {
       final p = ReleasedPhone()
         ..upsert(_subswaps, 'a')
         ..upsert(_subswaps, 'b')
         ..encryptedCall();
       final out = _import(p);
       _holds(p, out);
-      expect(out.liveIds(_subswaps), {'a', 'b'});
-      expect(out.foundAgain, isEmpty);
+      expect(out.liveIds(_subswaps), isEmpty);
+      expect(out.foundAgain.map((f) => f.id).toSet(), {'a', 'b'});
+      expect({for (final f in out.foundAgain) f.name}.length, out.foundAgain.length, reason: 'each under a name of its own');
     });
 
     test('placed orders: a move, then a short list written over the readable name', () {
@@ -310,15 +349,37 @@ void main() {
       expect(out.keptBeside.where((k) => k.store == 'leaf').length, 2);
     });
 
-    test('a legacy single record not yet adopted is live; one only in the encrypted entries is found again', () {
+    test('legacy single records are found again; adopted and then removed, never live', () {
       final p = ReleasedPhone()
         ..legacyWrite(_subswaps, 'c')
         ..encryptedCall()
-        ..legacyWrite(_subswaps, 'd');
+        ..legacyWrite(_subswaps, 'd')
+        ..readAll(_subswaps, killAfter: 'list') // adopted into the list; the legacy key not yet deleted
+        ..removeById(_subswaps, 'd');
       final out = _import(p);
       _holds(p, out);
-      expect(out.liveIds(_subswaps), {'d'});
-      expect(out.foundAgain.single.id, 'c');
+      expect(out.liveIds(_subswaps), isEmpty);
+      expect(out.foundAgain.map((f) => f.id).toSet(), {'c', 'd'});
+    });
+
+    test('the node changed, killed after the origin: the old password never goes to the new origin', () {
+      final p = ReleasedPhone()
+        ..setOrigin('https://one.example', credentials: true)
+        ..setOrigin('https://two.example', credentials: true, killAfter: 1);
+      final out = _import(p);
+      _holds(p, out);
+      expect(out.current[StoreNames.nodePass], isNull);
+      expect(out.current[StoreNames.nodeOrigin], isNull, reason: 'the default node, with the notice');
+      expect(out.notices, contains(Notice.nodeSettingsKept));
+    });
+
+    test('a wallet removed in a fallback session comes back (stated limit), and says nothing false', () {
+      final p = ReleasedPhone()
+        ..createWallet('phrase one')
+        ..deleteWallet(fallback: true);
+      final out = _import(p);
+      _holds(p, out);
+      expect(out.current[StoreNames.phrase], 'phrase one');
     });
 
     test('a name the rule does not know is kept beside as it is', () {
@@ -334,18 +395,13 @@ void main() {
       expect(out.keptBeside.single.value, 'not json');
     });
 
-    test('the stated limit: no readable entry, the plain file older than the encrypted copy', () {
-      final p = ReleasedPhone()
-        ..upsert(_subswaps, 'a')
-        ..upsert(_subswaps, 'a', killedBetween: true)
-        ..encryptedCall();
-      final out = _import(p);
-      _holds(p, out); // the four properties hold
-      expect(olderMadeCurrent(p, out, _subswaps), ['a'], reason: 'design §8.3: the plain file is taken');
-      expect(out.keptBeside.single.value, jsonEncode(decodeRecords(p.e[_subswaps]!).single));
-    });
   });
 
+  var total = 0;
+  tearDownAll(() {
+    // ignore: avoid_print
+    print('GENERATOR TOTAL: $total sequences');
+  });
   group('every sequence of up to five operations, one store at a time', () {
     for (final store in _stores) {
       test(store.name, () {
@@ -358,12 +414,21 @@ void main() {
           final out = _import(p);
           final f = propertyFailures(p, out);
           expect(f, isEmpty, reason: '${seq.join(' > ')}\n${f.join('\n')}');
-          if (store.name.startsWith('a trade list') && olderMadeCurrent(p, out, _subswaps).isNotEmpty) limit++;
+          if (store.name.startsWith('a trade list') && olderMadeCurrent(p, out, _subswaps).isNotEmpty) {
+            limit++;
+            // Design §8.5: only where the released app itself went back to an older step. A kill inside
+            // a two-copy write, then a move, then its own read adopting the plain file's older copy.
+            final kill = seq.indexWhere((o) => o.contains('killed') || o.contains('lost'));
+            final move = seq.lastIndexWhere((o) => o.startsWith('encrypted call'));
+            expect(kill >= 0 && move > kill && move < seq.length - 1, isTrue, reason: 'an older version live: ${seq.join(' > ')}');
+          }
+          total++;
           count++;
         }
         // ignore: avoid_print
         print('GENERATOR ${store.name}: $count sequences, all properties hold'
-            '${store.name.startsWith('a trade list') ? '; $limit with an older version current (design §8.3)' : ''}');
+            '${store.name.startsWith('a trade list') ? '; $limit with an older version live' : ''}');
+
       });
     }
   });

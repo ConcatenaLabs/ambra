@@ -106,6 +106,7 @@ class ImportResult {
   final List<Kept> keptBeside = [];
   final List<UnreadEntry> unread = [];
   final Set<Notice> notices = {};
+  int _next = 1;
 
   /// The wallet marker is set when a phrase is brought in as current.
   bool get phraseCurrent => current.containsKey(StoreNames.phrase);
@@ -223,16 +224,21 @@ ImportResult applyValueRule(ImportSources s) {
   return out;
 }
 
+/// Each value kept beside gets a name of its own: [name] when it is free, else `<name>.<n>`, numbered
+/// across the whole result, so a second never overwrites a first.
 void _beside(ImportResult out, String store, String name, String value, Source from, {String? id}) {
   final dup = out.keptBeside.any((k) => k.store == store && k.value == value && k.id == id);
-  if (!dup) out.keptBeside.add(Kept(store: store, name: name, value: value, from: from, id: id));
+  if (dup) return;
+  final taken = out.keptBeside.any((k) => k.name == name) || id != null;
+  out.keptBeside.add(Kept(store: store, name: taken ? '$name.${out._next++}' : name, value: value, from: from, id: id));
 }
 
+/// Each record found again gets a name of its own: `<store>.found.<n>`.
 void _found(ImportResult out, String store, Map<String, dynamic> rec, Source from) {
   final v = _canon(rec);
   final id = recordId(store, rec);
   final dup = out.foundAgain.any((k) => k.store == store && k.value == v);
-  if (!dup) out.foundAgain.add(Kept(store: store, name: '$store.found', value: v, from: from, id: id));
+  if (!dup) out.foundAgain.add(Kept(store: store, name: '$store.found.${out._next++}', value: v, from: from, id: id));
 }
 
 /// The phrase: E's when E has one that reads; R's otherwise. R's, when it differs, is kept beside under
@@ -285,24 +291,33 @@ void _group(ImportSources s, ImportResult out, List<String> names, {required Str
   }
 }
 
-/// Node settings, one group of four: R's four when any has an R entry (an absent one is empty, as the
-/// released app's delete of an empty value left it); else the default node, and E's group kept beside
-/// with a notice.
+/// Node settings, one group of four. The released app writes the origin, then the token, the user and
+/// the password one by one, and deletes them one by one (R/node_config.dart:60-85), so a kill between
+/// leaves a group whose credentials were not written with its origin, and nothing on the phone tells
+/// which. Credentials are therefore never taken by inference: R's origin is current only when R holds no
+/// credential; any other group (R's with a credential, R's credentials without an origin, E's) is kept
+/// beside, the default node is used, and the person is told, with Use them again.
 void _node(ImportSources s, ImportResult out) {
   const names = StoreNames.nodeGroup;
+  const creds = [StoreNames.nodeToken, StoreNames.nodeUser, StoreNames.nodePass];
   final rHas = names.any(s.r.containsKey), eHas = names.any(s.e.containsKey);
-  if (rHas) {
+  final rCreds = creds.any(s.r.containsKey);
+  if (rHas && !rCreds) out.current[StoreNames.nodeOrigin] = s.r[StoreNames.nodeOrigin]!;
+  var kept = false;
+  if (rCreds) {
     for (final n in names) {
-      if (s.r[n] != null) out.current[n] = s.r[n]!;
+      if (s.r[n] != null) _beside(out, 'node', '$n.readable', s.r[n]!, Source.readable);
     }
+    kept = true;
   }
-  if (!eHas) return;
-  final same = rHas && names.every((n) => s.e[n] == s.r[n]);
-  if (same) return;
-  for (final n in names) {
-    if (s.e[n] != null) _beside(out, 'node', '$n.encrypted', s.e[n]!, Source.encrypted);
+  final sameAsCurrent = rHas && !rCreds && names.every((n) => s.e[n] == s.r[n]);
+  if (eHas && !sameAsCurrent) {
+    for (final n in names) {
+      if (s.e[n] != null) _beside(out, 'node', '$n.encrypted', s.e[n]!, Source.encrypted);
+    }
+    kept = kept || !rHas || creds.any(s.e.containsKey);
   }
-  if (!rHas) out.notices.add(Notice.nodeSettingsKept);
+  if (kept) out.notices.add(Notice.nodeSettingsKept);
 }
 
 /// The reference currency: R's; when absent, E's (the released app never deletes it).
@@ -339,22 +354,24 @@ void _sortOthers(ImportResult out, String store, Map<String, Map<String, dynamic
 Map<String, Map<String, dynamic>> _byId(String store, Iterable<Map<String, dynamic>> recs) =>
     {for (final r in recs) recordId(store, r): r};
 
-/// A trade list: R's list decides what is live; where R has no entry, the plain file does. A legacy
-/// single record still under its readable name (not yet adopted) is live too. Everything else is found
-/// again or kept beside.
+/// A trade list: a record is live only when R's list and the plain file hold it alike. The released app
+/// writes R and then the plain file (R/trade_slots.dart:198-202) and deletes them in the same order
+/// (:205-208); R's write is an `apply()`, which a kill can lose after the plain file's write has landed.
+/// So where the two disagree, or one is missing, nothing on the phone says which is later, and either
+/// may hold a record the person removed (after a kill between the two deletes, E can even agree with the
+/// plain file). Every other record of R, E, the plain file and a legacy single record (whose adoption,
+/// :314-331, ends with a delete that a kill can stop) is found again, or kept beside a live record of
+/// its id; nothing of it resumes until the person picks.
 void _tradeList(ImportSources s, ImportResult out, String list, String legacy) {
   final r = s.r[list], m = s.m[list], e = s.e[list];
-  final decider = r ?? m;
-  if (decider != null) out.current[list] = decider;
-  final lr = s.r[legacy];
-  if (lr != null) out.current[legacy] = lr;
-  final live = _byId(list, [
-    if (decider != null) ...decodeRecords(decider),
-    if (lr != null) ...decodeRecords(lr),
-  ]);
-  _sortOthers(out, list, live, [
+  final inM = m == null ? const <String>{} : {for (final x in decodeRecords(m)) _canon(x)};
+  final agreed = r == null ? const <Map<String, dynamic>>[] : [for (final x in decodeRecords(r)) if (inM.contains(_canon(x))) x];
+  if (agreed.isNotEmpty) out.current[list] = jsonEncode(agreed);
+  _sortOthers(out, list, _byId(list, agreed), [
+    if (r != null) (r, Source.readable),
+    if (m != null) (m, Source.plainFile),
+    if (s.r[legacy] != null) (s.r[legacy]!, Source.readable),
     if (e != null) (e, Source.encrypted),
-    if (r != null && m != null) (m, Source.plainFile),
     if (s.e[legacy] != null) (s.e[legacy]!, Source.encrypted),
   ]);
 }

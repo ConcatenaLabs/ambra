@@ -1,21 +1,33 @@
 // start_rows.dart: what the app does at start, from the facts it reads (design §6). Pure, so every
 // combination of the facts can be run through it in a test. The rows are tried in order and the first
 // that matches wins, so every combination falls to exactly one row; the last row is the rest.
+//
+// Plain Create is offered only when it is KNOWN that no phrase can be anywhere: no phrase in any store
+// directory, no unread entry, no plugin file the store has not absorbed. "Could not read" is never
+// "nothing there".
 
-/// The plugin's files, read only when no store has committed.
+/// The plugin's files.
 enum PluginFiles { none, parses, noneParses }
 
-/// The current store.
+/// A `staging.*` directory: none, finished (its check value opens and, when it is an import's, the
+/// import's last value is written), or half-built (anything else).
+enum Staging { none, finished, halfBuilt }
+
+/// The highest `secure.*` directory.
 enum StoreState { opens, unavailable, unavailableTwoBoots }
 
 /// Its phrase.
 enum PhraseState { reads, absent, damaged }
 
+/// What any other directory (a lower `secure.*`, an `aside.*`) holds, once the start has tried to open it.
+enum Holds { nothing, phraseOrMaybe }
+
 /// What the start can offer or do.
 enum Act {
   notReady,
   readOnly,
-  discardStagingAndImport,
+  commitStaging,
+  discardStaging,
   import,
   tryAgain,
   showPhraseFromOldStorage,
@@ -28,51 +40,60 @@ enum Act {
   restart,
   setUpAgain,
   openWallet,
+  openEveryStore,
+  retryUnread,
   partNotReadLine,
 }
 
 class StartFacts {
   const StartFacts({
+    this.staging = Staging.none,
     this.secure = false,
-    this.staging = false,
     this.aside = false,
+    this.otherHolds = Holds.nothing,
     this.plugin = PluginFiles.none,
+    this.pluginAbsorbed = false,
     this.importFails = false,
-    this.importFailedTwoBoots = false,
+    this.failedTwoBoots = false,
     this.store = StoreState.opens,
     this.phrase = PhraseState.absent,
     this.keptPhrase = false,
     this.keptPhraseReads = false,
-    this.unreadMayBePhrase = false,
     this.unread = false,
     this.marker = false,
     this.job = false,
   });
 
-  /// A: the directories.
-  final bool secure, staging, aside;
+  final Staging staging;
 
-  /// B: the plugin's files (read only when neither `secure.*` nor `aside.*` exists).
+  /// Some `secure.*` / `aside.*` directory exists.
+  final bool secure, aside;
+
+  /// What the lower `secure.*` and the `aside.*` directories hold: a phrase, or something that may be one
+  /// (a kept or damaged phrase, an unread entry, or a directory that does not open).
+  final Holds otherHolds;
+
+  /// The plugin's files, and whether a store holds the import's record of them (the import's last value).
   final PluginFiles plugin;
+  final bool pluginAbsorbed;
 
-  /// The import fails as a whole (design §5.8), in this boot / in two boots running.
-  final bool importFails, importFailedTwoBoots;
+  /// The import fails as a whole; and it, or the store, failed in two boots running.
+  final bool importFails, failedTwoBoots;
 
-  /// C, D: the current store and its phrase (only when `secure.*` exists).
+  /// The highest `secure.*` and its phrase.
   final StoreState store;
   final PhraseState phrase;
 
-  /// K: a phrase kept beside or a damaged phrase set aside (and whether one reads), an unread entry
-  /// that may be a phrase, an `aside.*` directory.
-  final bool keptPhrase, keptPhraseReads, unreadMayBePhrase;
-
-  /// `import.unread` exists.
-  final bool unread;
+  /// In any store that opens: a phrase kept beside or a damaged phrase set aside (and whether one reads);
+  /// `import.unread` (any entry or file the import could not read: each may be a phrase).
+  final bool keptPhrase, keptPhraseReads, unread;
 
   /// W: the wallet marker. J: the caller is the background job.
   final bool marker, job;
 
-  bool get k => keptPhrase || unreadMayBePhrase || aside;
+  /// K: something that may be a phrase is kept somewhere other than the current phrase.
+  bool get k =>
+      keptPhrase || unread || otherHolds == Holds.phraseOrMaybe || (plugin != PluginFiles.none && !pluginAbsorbed);
 }
 
 class StartRow {
@@ -83,51 +104,53 @@ class StartRow {
   String toString() => 'row $number $acts';
 }
 
-/// The start's decision: the first row that matches.
+/// The start's decision: the first row that matches. Rows 2 and 3 settle a staging directory, after which
+/// the start reads its facts again.
 StartRow startRow(StartFacts f) {
   final committed = f.secure || f.aside;
-  // 1. The background job only reads, and never imports, builds or sets aside.
+  // 1. The background job only reads, and never imports, builds, renames or sets aside.
   if (f.job) {
-    final opens = f.secure && f.store == StoreState.opens && f.phrase == PhraseState.reads;
+    final opens = f.staging == Staging.none && f.secure && f.store == StoreState.opens && f.phrase == PhraseState.reads;
     return StartRow(1, {opens ? Act.readOnly : Act.notReady});
   }
+  // 2, 3. A staging directory: a finished one is renamed and used; a half-built one is discarded (an
+  //    import starts again from the plugin's files).
+  if (f.staging == Staging.finished) return const StartRow(2, {Act.commitStaging});
+  if (f.staging == Staging.halfBuilt) return const StartRow(3, {Act.discardStaging});
   if (!committed) {
-    // 2. An unfinished import: discarded, and the import runs again from the plugin's files.
-    if (f.staging && f.plugin != PluginFiles.none) return const StartRow(2, {Act.discardStagingAndImport});
-    // 3. The plugin's files read: the import.
-    if (f.plugin == PluginFiles.parses && !f.importFails) return const StartRow(3, {Act.import});
-    // 4. They are present and do not read, or the import failed as a whole.
+    // 4. The plugin's files read: the import.
+    if (f.plugin == PluginFiles.parses && !f.importFails) return const StartRow(4, {Act.import});
+    // 5. They are present and do not read, or the import failed as a whole.
     if (f.plugin != PluginFiles.none) {
-      return StartRow(4, {
-        Act.tryAgain,
-        Act.showPhraseFromOldStorage,
-        if (f.importFailedTwoBoots) Act.continueWithout,
-      });
+      return StartRow(5, {Act.tryAgain, Act.showPhraseFromOldStorage, if (f.failedTwoBoots) Act.continueWithout});
     }
-    // 5, 6. Neither plugin file exists: a store is built.
-    if (f.marker) return const StartRow(5, {Act.buildStore, Act.restore, Act.createBehindWarning});
-    return const StartRow(6, {Act.buildStore, Act.create, Act.restore});
+    // 6, 7. Neither plugin file exists: a store is built.
+    if (f.marker) return const StartRow(6, {Act.buildStore, Act.restore, Act.createBehindWarning});
+    return const StartRow(7, {Act.buildStore, Act.create, Act.restore});
   }
-  // 7. Only `aside.*`: Set up again was cut off before its new store was made.
-  if (!f.secure) return const StartRow(7, {Act.buildStore, Act.restore, Act.useKeptPhrase, Act.createBehindWarning});
-  // 8. The store does not open.
+  // 8. Only `aside.*`: Set up again was cut off before its new store was made.
+  if (!f.secure) {
+    return StartRow(8, {Act.buildStore, Act.openEveryStore, Act.restore, if (f.keptPhraseReads) Act.useKeptPhrase, Act.createBehindWarning});
+  }
+  // 9. The highest store does not open.
   if (f.store != StoreState.opens) {
-    return StartRow(8, {Act.restart, if (f.store == StoreState.unavailableTwoBoots) Act.setUpAgain});
+    return StartRow(9, {Act.restart, if (f.store == StoreState.unavailableTwoBoots) Act.setUpAgain});
   }
-  // 9. No phrase that reads, and something that may be a phrase is kept.
+  // 10. No phrase that reads, and something that may be a phrase is kept.
   if (f.phrase != PhraseState.reads && f.k) {
-    return StartRow(9, {
+    return StartRow(10, {
+      Act.openEveryStore,
       Act.restore,
       if (f.keptPhraseReads) Act.useKeptPhrase,
-      if (f.unread) Act.tryAgain,
+      if (f.unread) Act.retryUnread,
       Act.createBehindWarning,
     });
   }
-  // 10, 11. No phrase and nothing kept.
-  if (f.phrase == PhraseState.absent && f.marker) return const StartRow(10, {Act.restore, Act.createBehindWarning});
-  if (f.phrase == PhraseState.absent) return const StartRow(11, {Act.create, Act.restore});
-  // 12. The phrase is damaged and nothing else is kept.
-  if (f.phrase == PhraseState.damaged) return const StartRow(12, {Act.restore});
-  // 13. The rest: the phrase reads.
-  return StartRow(13, {Act.openWallet, if (f.unread) Act.partNotReadLine});
+  // 11, 12. No phrase and nothing kept.
+  if (f.phrase == PhraseState.absent && f.marker) return const StartRow(11, {Act.openEveryStore, Act.restore, Act.createBehindWarning});
+  if (f.phrase == PhraseState.absent) return const StartRow(12, {Act.openEveryStore, Act.create, Act.restore});
+  // 13. The phrase is damaged and nothing else is kept.
+  if (f.phrase == PhraseState.damaged) return const StartRow(13, {Act.openEveryStore, Act.restore});
+  // 14. The rest: the phrase reads.
+  return StartRow(14, {Act.openEveryStore, Act.openWallet, if (f.unread) ...{Act.retryUnread, Act.partNotReadLine}});
 }

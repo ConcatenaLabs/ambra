@@ -48,6 +48,15 @@ class ReleasedPhone {
     r.clear();
   }
 
+  /// The move killed part-way (F:224-227: per entry, put into E, then remove from R): the first entry is
+  /// in E and still in R; the rest are not moved.
+  void encryptedCallKilled() {
+    log.add('encrypted call killed during its move');
+    if (r.isEmpty) return;
+    final first = (r.keys.toList()..sort()).first;
+    e[first] = r[first]!;
+  }
+
   // ---- six trade lists: R/trade_slots.dart TradeListStore -----------------------------------------
   String _rec(String id) => jsonEncode({'id': id, 'v': ++_v});
 
@@ -59,20 +68,36 @@ class ReleasedPhone {
     if (mm == null || mm.isEmpty) return [];
     final arr = jsonDecode(mm) as List<dynamic>;
     if (arr.isEmpty) return [];
-    r[list] = mm; // the write-back
+    r[list] = mm; // the write-back: the released app takes the plain file's records as live again,
+    for (final x in arr) {
+      if (x is Map) _written(list, '${x['id']}'); // a removed one included (design §8.5)
+    }
     return arr;
   }
 
-  /// `_writeList` (:198-202): R first, then the plain file.
-  void _writeList(String list, List<dynamic> arr, {bool killedBetween = false}) {
+  /// `_writeList` (:198-202): R first (an `apply()`), then the plain file. [kill]: `between` = the
+  /// process dies after R's write, before the plain file's; `rLost` = R's `apply()` never reached the
+  /// disk, while the plain file's write did (a kill right after it).
+  void _writeList(String list, List<dynamic> arr, {String? kill}) {
+    // What the app writes into its list is what it means to be live, a record it had removed and read
+    // back included (a lost delete, or the plain file adopted after a kill between the deletes: §8.5).
+    for (final x in arr) {
+      if (x is Map) _written(list, '${x['id']}');
+    }
     final enc = jsonEncode(arr);
-    r[list] = enc;
-    if (!killedBetween) m[list] = enc;
+    if (kill != 'rLost') r[list] = enc;
+    if (kill != 'between') m[list] = enc;
   }
 
-  /// `upsert` (:347-358). [killedBetween]: the process dies after R's write, before the plain file's.
-  void upsert(String list, String id, {bool killedBetween = false}) {
-    log.add('upsert $list $id${killedBetween ? ' (killed before the plain file)' : ''}');
+  /// `_deleteList` (:205-208): R first, then the plain file; the same two kills.
+  void _deleteList(String list, {String? kill}) {
+    if (kill != 'rLost') r.remove(list);
+    if (kill != 'between') m.remove(list);
+  }
+
+  /// `upsert` (:347-358). [kill]: see [_writeList].
+  void upsert(String list, String id, {String? kill}) {
+    log.add('upsert $list $id${kill == null ? '' : ' (kill: $kill)'}');
     final arr = _readArr(list);
     final rec = jsonDecode(_rec(id));
     final i = arr.indexWhere((x) => x is Map && x['id'] == id);
@@ -81,26 +106,29 @@ class ReleasedPhone {
     } else {
       arr.add(rec);
     }
-    _writeList(list, arr, killedBetween: killedBetween);
+    _writeList(list, arr, kill: kill);
     _written(list, id);
   }
 
-  /// `removeById` (:362-373): the key deleted from both targets once the list is empty.
-  void removeById(String list, String id) {
-    log.add('remove $list $id');
+  /// `removeById` (:362-373): the key deleted from both targets once the list is empty. [kill]: see
+  /// [_writeList] and [_deleteList].
+  void removeById(String list, String id, {String? kill}) {
+    log.add('remove $list $id${kill == null ? '' : ' (kill: $kill)'}');
     final arr = _readArr(list)..removeWhere((x) => x is Map && x['id'] == id);
     if (arr.isEmpty) {
-      r.remove(list);
-      m.remove(list);
+      _deleteList(list, kill: kill);
     } else {
-      _writeList(list, arr);
+      _writeList(list, arr, kill: kill);
     }
     _deleted(list, id);
   }
 
-  /// `readAll` (:259-310): adopts a legacy single record first (:314-331), then reads the list.
-  void readAll(String list) {
-    log.add('readAll $list');
+  /// `readAll` (:259-310): adopts a legacy single record first (:314-331): (1) its id written into it
+  /// when missing, (2) the list written (R, then the plain file), (3) the legacy key deleted. Then it
+  /// reads the list. [killAfter]: `list` = the process dies after (2), before (3); `between` and `rLost`
+  /// as in [_writeList], inside (2).
+  void readAll(String list, {String? killAfter}) {
+    log.add('readAll $list${killAfter == null ? '' : ' (kill: $killAfter)'}');
     final legacy = StoreNames.tradeLists[list]!;
     final raw = r[legacy];
     if (raw != null && raw.isNotEmpty) {
@@ -108,8 +136,9 @@ class ReleasedPhone {
       final arr = _readArr(list);
       if (!arr.any((x) => x is Map && x['id'] == rec['id'])) {
         arr.insert(0, rec);
-        _writeList(list, arr);
+        _writeList(list, arr, kill: killAfter == 'list' ? null : killAfter);
       }
+      if (killAfter != null) return;
       r.remove(legacy);
     }
     _readArr(list);
@@ -206,11 +235,15 @@ class ReleasedPhone {
   }
 
   /// `sweepLegacyReverseRecord`: write the orphan key first, then delete the active one.
-  void reverseSweep() {
-    log.add('reverse sweep');
+  void reverseSweep({bool killed = false}) {
+    log.add('reverse sweep${killed ? ' (killed after the orphan write)' : ''}');
     final raw = r[StoreNames.reverseActive];
     if (raw == null || raw.isEmpty) return;
     r[StoreNames.reverseOrphaned] = raw;
+    if (killed) {
+      _written(StoreNames.reverseOrphaned, '${(jsonDecode(raw) as Map)['hashHex']}');
+      return;
+    }
     r.remove(StoreNames.reverseActive);
     for (final x in decodeRecords(raw)) {
       _deleted(StoreNames.reverseActive, '${x['hashHex']}');
@@ -228,23 +261,26 @@ class ReleasedPhone {
   }
 
   // ---- node settings (R/node_config.dart:53-91) ----------------------------------------------------
-  void setOrigin(String origin, {String pass = ''}) {
-    log.add('node set $origin${pass.isEmpty ? '' : ' with a password'}');
-    r[StoreNames.nodeOrigin] = origin;
-    // `_writeOrDelete`: an empty value is a delete of the readable name.
-    r.remove(StoreNames.nodeToken);
-    r.remove(StoreNames.nodeUser);
-    if (pass.isEmpty) {
-      r.remove(StoreNames.nodePass);
-    } else {
-      r[StoreNames.nodePass] = pass;
+  /// `setOrigin` (:60-71): the origin, then token, user and password, one write or delete each (an
+  /// empty value is a delete). Each credential's value names the origin it was written with, so a test
+  /// can see a credential taken for another origin. [killAfter]: the number of steps done (1 to 3).
+  void setOrigin(String origin, {bool credentials = false, int? killAfter}) {
+    log.add('node set $origin${credentials ? ' with credentials' : ''}${killAfter == null ? '' : ' (killed after $killAfter)'}');
+    final steps = <void Function()>[
+      () => r[StoreNames.nodeOrigin] = origin,
+      for (final n in [StoreNames.nodeToken, StoreNames.nodeUser, StoreNames.nodePass])
+        credentials ? () => r[n] = '$n-for-$origin' : () => r.remove(n),
+    ];
+    for (final step in steps.take(killAfter ?? steps.length)) {
+      step();
     }
     nodeReset = false;
   }
 
-  void resetNode() {
-    log.add('node reset');
-    for (final n in StoreNames.nodeGroup) {
+  /// `resetToDefault` (:73-85): four deletes, the origin first. [killAfter]: the deletes done (1 to 3).
+  void resetNode({int? killAfter}) {
+    log.add('node reset${killAfter == null ? '' : ' (killed after $killAfter)'}');
+    for (final n in StoreNames.nodeGroup.take(killAfter ?? 4)) {
       r.remove(n);
     }
     nodeReset = true;
@@ -278,26 +314,24 @@ class ReleasedPhone {
     lockChoice = on;
   }
 
-  void deleteWallet({bool fallback = false}) {
-    log.add('remove wallet${fallback ? ' in a fallback session' : ''}');
-    lockChoice = null; // the removal deletes the lock setting with the phrase (:57-58)
-    if (fallback) {
-      r.remove(StoreNames.phrase);
-      r.remove(StoreNames.lock);
-    } else {
-      encryptedCall();
-      e.remove(StoreNames.phrase);
-      e.remove(StoreNames.lock);
-    }
+  /// The removal deletes the phrase, then the lock setting (:56-58). [killed]: after the phrase.
+  void deleteWallet({bool fallback = false, bool killed = false}) {
+    log.add('remove wallet${fallback ? ' in a fallback session' : ''}${killed ? ' (killed after the phrase)' : ''}');
+    lockChoice = null;
+    final target = fallback ? r : e;
+    if (!fallback) encryptedCall();
+    target.remove(StoreNames.phrase);
+    if (!killed) target.remove(StoreNames.lock);
   }
 
   // ---- the leaf wallet (R/leaf_service.dart:160-170, 667-668) and the sites (R/site_service.dart:49-63)
-  void leafSetup(String tag, {bool fallback = false}) {
-    log.add('leaf setup $tag${fallback ? ' in a fallback session' : ''}');
+  /// The operator, then the password (:667-668). [killed]: after the operator.
+  void leafSetup(String tag, {bool fallback = false, bool killed = false}) {
+    log.add('leaf setup $tag${fallback ? ' in a fallback session' : ''}${killed ? ' (killed after the operator)' : ''}');
     final target = fallback ? r : e;
     if (!fallback) encryptedCall();
     target[StoreNames.leafOperator] = jsonEncode({'op': tag});
-    target[StoreNames.leafPassword] = 'pw-$tag';
+    if (!killed) target[StoreNames.leafPassword] = 'pw-$tag';
   }
 
   void siteSave(String tag, String value, {bool fallback = false}) {
