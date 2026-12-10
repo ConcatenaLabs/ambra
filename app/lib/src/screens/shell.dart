@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import 'found_again_screen.dart';
 import '../rust/api.dart' as core;
 import '../data/ark_btc_service.dart';
 import '../data/asset_picker.dart';
@@ -3198,9 +3200,13 @@ class MoreTab extends StatelessWidget {
       builder: (_) => AlertDialog(
         backgroundColor: AmbraColors.panel,
         title: const Text('Remove wallet?', style: AmbraText.title),
-        content: const Text(
-          'This deletes the recovery phrase from this device. You can only restore '
-          'it if you have your 12 words backed up.',
+        content: Text(
+          Platform.isAndroid
+              ? 'This deletes the recovery phrase from this device. It also deletes Ambra\'s older storage on '
+                  'this phone, which may still hold a recovery phrase. Have your recovery phrase written down: '
+                  'you can only restore your wallet with it.'
+              : 'This deletes the recovery phrase from this device. You can only restore '
+                  'it if you have your 12 words backed up.',
           style: AmbraText.muted,
         ),
         actions: [
@@ -3408,6 +3414,14 @@ class MoreTab extends StatelessWidget {
             const SectionLabel('Wallet'),
             const SizedBox(height: 12),
             SecondaryButton(label: 'Reveal recovery phrase', icon: Icons.visibility, onPressed: () => _reveal(context)),
+            if (Platform.isAndroid) ...[
+              const SizedBox(height: 10),
+              SecondaryButton(
+                label: 'Found on this phone',
+                icon: Icons.inventory_2_outlined,
+                onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const FoundAgainScreen())),
+              ),
+            ],
             const SizedBox(height: 10),
             DangerButton(label: 'Remove wallet', onPressed: () => _remove(context)),
           ]),

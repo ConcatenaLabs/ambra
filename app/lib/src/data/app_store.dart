@@ -1,0 +1,90 @@
+// app_store.dart: the one way the app's stores read and write their secrets.
+//
+// On Android the values live in Ambra's own store (packages/ambra_secret_store): sealed under a key that
+// stays in the phone's keystore, written to the disk before a write returns, one lock across engines and
+// processes. Elsewhere (iOS, and the host's tests) they stay in flutter_secure_storage, unchanged.
+//
+// A read gives the value, or null only when there is no such value. Every other outcome is a
+// [StoreUnreadable]: the store did not open, the value is damaged, the import is still running. No caller
+// turns it into an empty value, and nothing writes an empty or shorter value over one it could not read:
+// a store that cannot read says so, and the screen that shows it says so too.
+
+import 'dart:io' show Platform;
+
+import 'package:ambra_secret_store/ambra_secret_store.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+/// Why a value could not be read. Never "no value".
+class StoreUnreadable implements Exception {
+  const StoreUnreadable(this.name, this.why, {this.notReady = false});
+  final String name;
+  final String why;
+
+  /// The import is running: try again later (the background job does; it is never "no wallet").
+  final bool notReady;
+  @override
+  String toString() => 'StoreUnreadable($name): $why';
+}
+
+abstract class AppStore {
+  /// The value under [name], or null when there is none; any other outcome throws [StoreUnreadable].
+  Future<String?> read(String name);
+
+  /// Writes [value] under [name]; on Android it is on the disk when this returns.
+  Future<void> write(String name, String value);
+
+  Future<void> delete(String name);
+
+  /// The store every part of the app uses (tests replace it).
+  static AppStore instance = Platform.isAndroid ? SecretStoreAppStore() : PluginAppStore();
+}
+
+/// Android: Ambra's own store.
+class SecretStoreAppStore implements AppStore {
+  Future<T> _guard<T>(String name, Future<T> Function() body) async {
+    try {
+      return await body();
+    } on SecretStoreException catch (e) {
+      throw StoreUnreadable(name, '${e.error.name}: ${e.message}', notReady: e.error == SecretStoreError.notReady);
+    }
+  }
+
+  @override
+  Future<String?> read(String name) => _guard(name, () => SecretStore.read(name));
+
+  @override
+  Future<void> write(String name, String value) => _guard(name, () => SecretStore.write(name, value));
+
+  @override
+  Future<void> delete(String name) => _guard(name, () => SecretStore.delete(name));
+}
+
+/// iOS and the host: flutter_secure_storage, each store with exactly the options it had, so the keychain
+/// items it wrote are the ones it finds. A plugin error is still never a null.
+class PluginAppStore implements AppStore {
+  static const _wallet = FlutterSecureStorage(
+    aOptions: AndroidOptions(encryptedSharedPreferences: true),
+    iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock_this_device),
+  );
+  static const _sites = FlutterSecureStorage(aOptions: AndroidOptions(encryptedSharedPreferences: true));
+  static const _plain = FlutterSecureStorage();
+  static const _walletNames = {'ambra.mnemonic', 'ambra.lock.enabled', 'ambra.leaves.operator', 'ambra.leaves.node_password'};
+
+  static FlutterSecureStorage _for(String name) =>
+      _walletNames.contains(name) ? _wallet : (name.startsWith('ambra.sites.') ? _sites : _plain);
+
+  @override
+  Future<String?> read(String name) async {
+    try {
+      return await _for(name).read(key: name);
+    } catch (e) {
+      throw StoreUnreadable(name, '$e');
+    }
+  }
+
+  @override
+  Future<void> write(String name, String value) => _for(name).write(key: name, value: value);
+
+  @override
+  Future<void> delete(String name) => _for(name).delete(key: name);
+}

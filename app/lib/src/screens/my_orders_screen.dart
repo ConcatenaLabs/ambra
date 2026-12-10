@@ -13,6 +13,7 @@ import '../data/wallet_repository.dart';
 import '../rust/api.dart' as core;
 import '../theme/theme.dart';
 import '../widgets/widgets.dart';
+import '../data/app_store.dart';
 import '../data/pretty_error.dart';
 
 /// The maker's own resting COVENANT orders (funded on-chain, posted to the relay),
@@ -47,12 +48,22 @@ class _MyOrdersScreenState extends State<MyOrdersScreen> {
   }
 
   Future<void> _load() async {
-    final o = await PlacedOrders.list();
-    if (mounted) {
-      setState(() {
-        _orders = o;
-        _loading = false;
-      });
+    try {
+      final o = await PlacedOrders.list();
+      if (mounted) {
+        setState(() {
+          _orders = o;
+          _loading = false;
+        });
+      }
+    } on StoreUnreadable {
+      // Never shown as "no orders": the list is there and cannot be read.
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = 'Your placed orders cannot be read on this phone right now. Nothing has been changed.';
+        });
+      }
     }
   }
 

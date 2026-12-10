@@ -422,6 +422,16 @@ class StoreRoot(
         if (root.isDirectory) syncer.syncDir(root)
     }
 
+    /** Removing the wallet: every `aside.*` directory deleted (its files, then itself). */
+    fun deleteAsides() = locked(lockFile) {
+        for (n in dirs(Kind.ASIDE)) {
+            val d = dir(Kind.ASIDE, n)
+            for (f in listOrEmpty(d)) deleteIfExists(File(d, f))
+            deleteIfExists(d)
+        }
+        if (root.isDirectory) syncer.syncDir(root)
+    }
+
     /** The screen's start, before anything else: unfinished builds discarded, a stale `importing` cleared. */
     fun recoverAtStart() = locked(lockFile) {
         discardStaging()

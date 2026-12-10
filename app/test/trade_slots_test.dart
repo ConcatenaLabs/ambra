@@ -18,6 +18,7 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:ambra/src/data/app_store.dart';
 import 'package:ambra/src/data/ln_take_service.dart';
 import 'package:ambra/src/data/lsp_bridge_service.dart';
 import 'package:ambra/src/data/lsp_client.dart' show SubOffer;
@@ -398,7 +399,7 @@ void main() {
 
     test('a secure-storage read THROW with NO mirror copy still propagates (fail-safe unchanged)', () async {
       fake.throwOnRead = true;
-      expect(mk().readAll(), throwsA(isA<PlatformException>()));
+      expect(mk().readAll(), throwsA(isA<StoreUnreadable>()));
     });
 
     test('the mirror is NEVER adopted while secure storage HAS entries', () async {

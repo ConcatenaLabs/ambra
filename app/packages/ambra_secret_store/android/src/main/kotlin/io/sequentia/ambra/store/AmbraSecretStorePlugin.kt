@@ -26,7 +26,7 @@ class AmbraSecretStorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
 
         fun root(context: Context) = File(context.filesDir, "secret_store")
 
-        private val WRITES = setOf("build", "write", "delete", "setValueAside", "setStoreAside", "recoverAtStart", "importCommit")
+        private val WRITES = setOf("build", "write", "delete", "setValueAside", "setStoreAside", "recoverAtStart", "importCommit", "removeWallet")
     }
 
     private lateinit var channel: MethodChannel
@@ -137,6 +137,54 @@ class AmbraSecretStorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                 val n = stores.setCurrentAside()
                 opened = null
                 n
+            }
+            "startFacts" -> locked(File(stores.root, "lock")) {
+                // What the start reads from the store's own directories, every one opened when it can be.
+                fun holds(store: EnvelopeStore): Map<String, Any?> {
+                    val names = store.entries()
+                    return mapOf(
+                        "names" to names.filter { it.asideAt == null }.mapNotNull { it.name },
+                        "asides" to names.filter { it.asideAt != null }.map { it.name ?: "" },
+                        "damaged" to names.filter { it.damaged }.map { it.file },
+                    )
+                }
+                val secure = stores.dirs(Kind.SECURE)
+                val current: Map<String, Any?>? = if (secure.isEmpty()) null else try {
+                    val s = current()
+                    mapOf("opens" to true) + holds(s)
+                } catch (e: StoreUnavailable) {
+                    mapOf("opens" to false, "why" to e.message)
+                }
+                mapOf(
+                    "staging" to stores.dirs(Kind.STAGING).isNotEmpty(),
+                    "secure" to secure.isNotEmpty(),
+                    "aside" to stores.dirs(Kind.ASIDE).isNotEmpty(),
+                    "importing" to stores.importing(),
+                    "current" to current,
+                    "others" to stores.others().map { (dir, s) ->
+                        if (s == null) mapOf("dir" to dir, "opens" to false) else mapOf("dir" to dir, "opens" to true) + holds(s)
+                    },
+                )
+            }
+            "removeWallet" -> locked(File(stores.root, "lock")) {
+                // In this order, so a kill at any step leaves a phrase-holding start until the phrase goes:
+                // the earlier plugin's files and the plain trade files; every aside store; every kept phrase
+                // and the unread part; the phrase and the lock setting. The marker is Dart's, after this.
+                for (n in listOf(PluginFormat.DATA_FILE, PluginFormat.KEY_FILE)) {
+                    val f = AndroidReader.prefs(context, n)
+                    deleteIfExists(f)
+                    deleteIfExists(File(f.path + ".bak"))
+                }
+                val mirrors = AndroidReader.mirrorDir(context)
+                for (f in listOrEmpty(mirrors)) deleteIfExists(File(mirrors, f))
+                stores.deleteAsides()
+                val s = current()
+                for (name in s.names()) {
+                    if (name.startsWith("kept.phrase.") || name.startsWith("phrase.choice.") || name == "import.unread") s.delete(name)
+                }
+                s.delete("ambra.mnemonic")
+                s.delete("ambra.lock.enabled")
+                null
             }
             "readPluginFiles" -> {
                 // Read-only: what the released app left, for the value rule in Dart.

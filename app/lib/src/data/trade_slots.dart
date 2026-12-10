@@ -45,7 +45,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'app_store.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'store_log.dart';
@@ -145,6 +145,17 @@ class FileTradeMirror implements TradeMirrorTarget {
   }
 }
 
+/// No second target: the list's one copy is in Ambra's own store (Android).
+class NoTradeMirror implements TradeMirrorTarget {
+  const NoTradeMirror();
+  @override
+  Future<String?> read(String listKey) async => null;
+  @override
+  Future<void> write(String listKey, String value) async {}
+  @override
+  Future<void> delete(String listKey) async {}
+}
+
 /// List-backed persistence for ONE trade kind: a JSON array under [listKey] with one-time, never-lossy
 /// adoption of the legacy single-slot record under [legacyKey]. All mutations are serialised per store
 /// (single-process async lock) so read-modify-write never drops a concurrent update. Every write lands
@@ -153,10 +164,11 @@ class TradeListStore {
   TradeListStore({required this.listKey, required this.legacyKey});
   final String listKey;
   final String legacyKey;
-  static const _storage = FlutterSecureStorage();
 
-  /// The shared second persistence target (tests inject an in-memory fake).
-  static TradeMirrorTarget mirror = FileTradeMirror();
+  /// The shared second persistence target (tests inject an in-memory fake). On Android the lists live in
+  /// Ambra's own store, which a returned write has put on the disk: the plain files are not written or
+  /// read again after the import, which read them once; they stay, read-only, until the wallet is removed.
+  static TradeMirrorTarget mirror = Platform.isAndroid ? const NoTradeMirror() : FileTradeMirror();
 
   Future<void> _chain = Future<void>.value();
 
@@ -197,13 +209,13 @@ class TradeListStore {
   /// Write [arr] to BOTH targets: secure storage first (authoritative), then the mirror (best-effort).
   Future<void> _writeList(List<dynamic> arr) async {
     final enc = jsonEncode(arr);
-    await _storage.write(key: listKey, value: enc);
+    await AppStore.instance.write(listKey, enc);
     await _mirrorWrite(enc);
   }
 
   /// Delete the list from BOTH targets (empty-list tidy / explicit wipe).
   Future<void> _deleteList() async {
-    await _storage.delete(key: listKey);
+    await AppStore.instance.delete(listKey);
     await _mirrorDelete();
   }
 
@@ -227,7 +239,7 @@ class TradeListStore {
     String? s;
     Object? secureErr;
     try {
-      s = await _storage.read(key: listKey);
+      s = await AppStore.instance.read(listKey);
     } catch (e) {
       secureErr = e;
       storeLog('secure-storage read THREW for "$listKey": $e - consulting the mirror');
@@ -245,7 +257,7 @@ class TradeListStore {
         '${secureErr != null ? 'a read error' : 'no entries'} but the mirror holds ${_entryCount(m)} '
         'record(s) - serving the mirror copy and writing it back to secure storage');
     try {
-      await _storage.write(key: listKey, value: m);
+      await AppStore.instance.write(listKey, m);
     } catch (e) {
       storeLog('write-back to secure storage failed for "$listKey" (mirror copy still served): $e');
     }
@@ -266,7 +278,7 @@ class TradeListStore {
     // the mirror-backed list read below. An undecodable legacy blob is left alone + flagged.
     String? legacyRaw;
     try {
-      legacyRaw = await _storage.read(key: legacyKey);
+      legacyRaw = await AppStore.instance.read(legacyKey);
     } catch (e) {
       storeLog('secure-storage read THREW for legacy "$legacyKey" (adoption deferred to a later read): $e');
     }
@@ -316,7 +328,7 @@ class TradeListStore {
     if (id.isEmpty) {
       id = newTradeId();
       legacy['id'] = id;
-      await _storage.write(key: legacyKey, value: jsonEncode(legacy)); // (1) id survives a crash
+      await AppStore.instance.write(legacyKey, jsonEncode(legacy)); // (1) id survives a crash
     }
     final arr = await _readArrOrEmpty();
     final already = arr.any((e) => e is Map && '${e['id'] ?? ''}' == id);
@@ -324,7 +336,7 @@ class TradeListStore {
       arr.insert(0, legacy);
       await _writeList(arr); // (2) write-first…
     }
-    await _storage.delete(key: legacyKey); // (3) …then delete
+    await AppStore.instance.delete(legacyKey); // (3) …then delete
     storeLog('legacy adoption "$legacyKey" -> "$listKey": record id=$id ${already ? 'deduped (already in the list)' : 'adopted'}');
   }
 
@@ -398,7 +410,7 @@ class TradeListStore {
   /// The raw legacy blob (for the corrupt-recovery inspect affordance). Best-effort.
   Future<String?> readRawLegacy() async {
     try {
-      return await _storage.read(key: legacyKey);
+      return await AppStore.instance.read(legacyKey);
     } catch (_) {
       return null;
     }
@@ -407,7 +419,7 @@ class TradeListStore {
   /// The raw list blob (for the corrupt-recovery inspect affordance). Best-effort.
   Future<String?> readRawList() async {
     try {
-      return await _storage.read(key: listKey);
+      return await AppStore.instance.read(listKey);
     } catch (_) {
       return null;
     }
@@ -416,7 +428,7 @@ class TradeListStore {
   /// Delete the undecodable LEGACY blob — corrupt-recovery only, after the user was warned.
   Future<void> deleteLegacyBlob() => _locked(() async {
         storeLog('deleteLegacyBlob "$legacyKey" (corrupt-recovery, user-warned)');
-        await _storage.delete(key: legacyKey);
+        await AppStore.instance.delete(legacyKey);
       });
 
   /// Delete the (whole-blob-corrupt) LIST — corrupt-recovery only, after the user was warned. The
@@ -433,7 +445,7 @@ class TradeListStore {
   Future<void> wipeAll() => _locked(() async {
         storeLog('wipeAll "$listKey" + "$legacyKey" - both targets');
         await _deleteList();
-        await _storage.delete(key: legacyKey);
+        await AppStore.instance.delete(legacyKey);
       });
 }
 

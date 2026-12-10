@@ -28,7 +28,7 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'app_store.dart';
 
 import 'config.dart';
 import 'lightning_service.dart';
@@ -133,24 +133,23 @@ class ChannelMove {
 /// under one key, newest first, upserted by id.
 class ChannelMoveStore {
   static const _key = 'ambra.ln.channelMoves';
-  static const _storage = FlutterSecureStorage();
 
   static Future<List<ChannelMove>> list() async {
-    final s = await _storage.read(key: _key);
+    final s = await AppStore.instance.read(_key);
     if (s == null || s.isEmpty) return [];
     try {
       final arr = jsonDecode(s) as List<dynamic>;
       return arr.map((e) => ChannelMove.fromJson(e as Map<String, dynamic>)).toList();
     } catch (e) {
       // Preserved on disk, not drivable by this build: never drop a record that stands for funds
-      // sitting on a node with no channel.
+      // sitting on a node with no channel, and never write a shorter list over it.
       storeLog('channel move: store UNREADABLE ($e) - nothing driven, records stay persisted');
-      return [];
+      throw StoreUnreadable(_key, 'the channel moves do not decode: $e');
     }
   }
 
   static Future<void> _save(List<ChannelMove> items) =>
-      _storage.write(key: _key, value: jsonEncode(items.map((e) => e.toJson()).toList()));
+      AppStore.instance.write(_key, jsonEncode(items.map((e) => e.toJson()).toList()));
 
   /// Add or replace a record by its id (newest first).
   static Future<void> put(ChannelMove rec) async {
@@ -303,7 +302,13 @@ class ChannelMoveService {
     if (!LightningService.instance.configured) return;
     final m = await WalletRepository.instance.readMnemonic();
     if (m == null) return;
-    final recorded = {for (final r in await ChannelMoveStore.list()) r.nodeKey};
+    final Set<String> recorded;
+    try {
+      recorded = {for (final r in await ChannelMoveStore.list()) r.nodeKey};
+    } on StoreUnreadable catch (e) {
+      storeLog('channel move recovery: the records cannot be read ($e) - nothing done');
+      return;
+    }
     final targets = <(String, String?)>[
       ('btc', null),
       for (final id in SeqAssets.resolvedIds) ('seq', id),
@@ -359,7 +364,13 @@ class ChannelMoveService {
   /// driven without it cannot be co-signed.
   static Future<void> resume({void Function(String)? onStep}) async {
     if (!LightningService.instance.configured) return;
-    final recs = await ChannelMoveStore.list();
+    final List<ChannelMove> recs;
+    try {
+      recs = await ChannelMoveStore.list();
+    } on StoreUnreadable catch (e) {
+      storeLog('channel move resume: the records cannot be read ($e) - nothing driven');
+      return;
+    }
     if (recs.isEmpty) return;
     final m = await WalletRepository.instance.readMnemonic();
     if (m == null) {

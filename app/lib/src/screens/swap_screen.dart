@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'found_again_screen.dart';
 import '../data/ark_btc_service.dart';
 import '../data/api_client.dart';
 import '../data/asset_picker.dart';
@@ -267,6 +269,7 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
 
   // A small local activity log (same-chain covenant fills + posts logged below).
   List<TradeReceipt> _receipts = const [];
+  bool _receiptsUnreadable = false;
 
   @override
   void initState() {
@@ -518,7 +521,8 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
       final r = await TradeReceipts.list();
       if (mounted) setState(() => _receipts = r);
     } catch (_) {
-      // the activity log is best-effort; never blocks the composer
+      // The activity log never blocks the composer; it says it cannot be read rather than look empty.
+      if (mounted) setState(() => _receiptsUnreadable = true);
     }
   }
 
@@ -2271,6 +2275,7 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
             ..._composerBody(isCross, r, book),
           ],
           _myOrdersLink(),
+          if (Platform.isAndroid) const _FoundTradesNotice(),
           _recentActivity(),
         ]),
       ),
@@ -4262,6 +4267,12 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
       );
 
   Widget _recentActivity() {
+    if (!_loading && _receiptsUnreadable) {
+      return const Padding(
+        padding: EdgeInsets.only(top: 22),
+        child: Text('Recent activity cannot be read on this phone right now.', style: TextStyle(color: AmbraColors.dim)),
+      );
+    }
     if (_loading || _receipts.isEmpty) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.only(top: 22),
@@ -5949,6 +5960,44 @@ class _BridgeRecordSheetState extends State<_BridgeRecordSheet> {
           ),
           const SizedBox(height: 6),
           GhostButton(label: 'Close', onPressed: _busy ? null : () => Navigator.pop(context)),
+        ]),
+      ),
+    );
+  }
+}
+
+/// Trades the import found on this phone and did not resume: said where a new trade starts, never a slot.
+class _FoundTradesNotice extends StatefulWidget {
+  const _FoundTradesNotice();
+  @override
+  State<_FoundTradesNotice> createState() => _FoundTradesNoticeState();
+}
+
+class _FoundTradesNoticeState extends State<_FoundTradesNotice> {
+  int _count = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    foundCards().then((c) {
+      if (mounted) setState(() => _count = c.keys.where((k) => k.$1 != 'ambra.dex.receipts').length);
+    }, onError: (_) {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_count == 0) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 22),
+      child: AmbraCard(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text(_count == 1 ? 'Ambra found a trade on this phone that it has not resumed.' : 'Ambra found $_count trades on this phone that it has not resumed.',
+              style: AmbraText.body),
+          const SizedBox(height: 10),
+          SecondaryButton(
+            label: 'Review',
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const FoundAgainScreen())),
+          ),
         ]),
       ),
     );

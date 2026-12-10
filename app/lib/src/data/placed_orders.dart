@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'app_store.dart';
 
 /// A same-chain COVENANT order this wallet placed (funded on-chain).
 ///
@@ -116,21 +116,22 @@ const int kVoutUnknown = -1;
 /// Persistent store of placed covenant orders (recorded before the post — see [PlacedCovenant]).
 class PlacedOrders {
   static const _key = 'ambra.dex.placed';
-  static const _storage = FlutterSecureStorage();
 
+  /// The placed orders; a list that cannot be read or decoded throws [StoreUnreadable], never an empty
+  /// one, so [put] and [remove] never write a shorter list over it.
   static Future<List<PlacedCovenant>> list() async {
-    final s = await _storage.read(key: _key);
+    final s = await AppStore.instance.read(_key);
     if (s == null || s.isEmpty) return [];
     try {
       final arr = jsonDecode(s) as List<dynamic>;
       return arr.map((e) => PlacedCovenant.fromJson(e as Map<String, dynamic>)).toList();
-    } catch (_) {
-      return [];
+    } catch (e) {
+      throw StoreUnreadable(_key, 'the placed orders do not decode: $e');
     }
   }
 
   static Future<void> _save(List<PlacedCovenant> items) =>
-      _storage.write(key: _key, value: jsonEncode(items.map((e) => e.toJson()).toList()));
+      AppStore.instance.write(_key, jsonEncode(items.map((e) => e.toJson()).toList()));
 
   /// Add or replace a record by its funding-outpoint key (newest first).
   static Future<void> put(PlacedCovenant rec) async {

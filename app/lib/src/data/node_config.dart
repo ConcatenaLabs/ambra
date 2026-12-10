@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'app_store.dart';
 
 import '../rust/api.dart' as core;
 import 'config.dart';
@@ -18,7 +18,6 @@ class NodeConfig extends ChangeNotifier {
   static const _kToken = 'ambra.node.token';
   static const _kUser = 'ambra.node.user';
   static const _kPass = 'ambra.node.pass';
-  final FlutterSecureStorage _storage = const FlutterSecureStorage();
 
   String _token = '';
   String _user = '';
@@ -49,12 +48,24 @@ class NodeConfig extends ChangeNotifier {
 
   /// Apply any saved custom node and credentials at startup (call before
   /// PriceService.load()).
+  /// The saved node settings could not be read: the default node is used meanwhile, the node screen says
+  /// so, and nothing is written over the saved settings until the person sets a node again.
+  bool unreadable = false;
+
   Future<void> load() async {
-    final saved = await _storage.read(key: _key);
-    if (saved != null && saved.trim().isNotEmpty) Backend.origin = saved;
-    _token = (await _storage.read(key: _kToken)) ?? '';
-    _user = (await _storage.read(key: _kUser)) ?? '';
-    _pass = (await _storage.read(key: _kPass)) ?? '';
+    try {
+      final saved = await AppStore.instance.read(_key);
+      final token = (await AppStore.instance.read(_kToken)) ?? '';
+      final user = (await AppStore.instance.read(_kUser)) ?? '';
+      final pass = (await AppStore.instance.read(_kPass)) ?? '';
+      if (saved != null && saved.trim().isNotEmpty) Backend.origin = saved;
+      _token = token;
+      _user = user;
+      _pass = pass;
+      unreadable = false;
+    } on StoreUnreadable {
+      unreadable = true;
+    }
     _applyAuth();
   }
 
@@ -63,7 +74,7 @@ class NodeConfig extends ChangeNotifier {
     _token = token;
     _user = user;
     _pass = pass;
-    await _storage.write(key: _key, value: Backend.origin);
+    await AppStore.instance.write(_key, Backend.origin);
     await _writeOrDelete(_kToken, token);
     await _writeOrDelete(_kUser, user);
     await _writeOrDelete(_kPass, pass);
@@ -76,19 +87,19 @@ class NodeConfig extends ChangeNotifier {
     _token = '';
     _user = '';
     _pass = '';
-    await _storage.delete(key: _key);
-    await _storage.delete(key: _kToken);
-    await _storage.delete(key: _kUser);
-    await _storage.delete(key: _kPass);
+    await AppStore.instance.delete(_key);
+    await AppStore.instance.delete(_kToken);
+    await AppStore.instance.delete(_kUser);
+    await AppStore.instance.delete(_kPass);
     _applyAuth();
     notifyListeners();
   }
 
   Future<void> _writeOrDelete(String key, String value) async {
     if (value.isEmpty) {
-      await _storage.delete(key: key);
+      await AppStore.instance.delete(key);
     } else {
-      await _storage.write(key: key, value: value);
+      await AppStore.instance.write(key, value);
     }
   }
 }

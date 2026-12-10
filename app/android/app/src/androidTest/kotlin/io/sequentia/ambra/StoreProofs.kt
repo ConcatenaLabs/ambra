@@ -1,0 +1,326 @@
+package io.sequentia.ambra
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Log
+import androidx.test.platform.app.InstrumentationRegistry
+import io.sequentia.ambra.store.AndroidReader
+import io.sequentia.ambra.store.EspDecoder
+import io.sequentia.ambra.store.Found
+import io.sequentia.ambra.store.ImportReader
+import io.sequentia.ambra.store.KeystoreKeys
+import io.sequentia.ambra.store.LegacyDecoder
+import io.sequentia.ambra.store.OsSyncer
+import io.sequentia.ambra.store.PluginFiles
+import io.sequentia.ambra.store.PluginFormat
+import io.sequentia.ambra.store.Read
+import io.sequentia.ambra.store.StoreRoot
+import io.sequentia.ambra.store.fingerprint
+import java.io.File
+import java.io.FileOutputStream
+import java.security.KeyPairGenerator
+import java.security.KeyStore
+import java.security.MessageDigest
+import javax.crypto.KeyGenerator
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+// The secret store's device proofs. They run in the app's own process (this is the app's own test source
+// set), on what the released app (v0.17.28) left on the phone, and write their results to files/sto3_out.
+// No release build contains this file or the deliberate writes below.
+
+private fun app(): Context = InstrumentationRegistry.getInstrumentation().targetContext
+
+private fun arg(name: String): String? = InstrumentationRegistry.getArguments().getString(name)
+
+private fun outDir() = File(app().filesDir, "sto3_out").apply { mkdirs() }
+
+private fun out(name: String, text: String) = File(outDir(), "$name.txt").writeText(text)
+
+private fun sha(s: String) = MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+private fun keyStore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+
+private fun aesUnder(alias: String) = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+    init(
+        KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setKeySize(256).build(),
+    )
+}.generateKey()
+
+/** Each alias with its creation date and a hash of its certificate: what a silent replacement changes. */
+private fun identities(): String {
+    val ks = keyStore()
+    return ks.aliases().toList().sorted().joinToString("\n") { a ->
+        val cert = ks.getCertificate(a)?.encoded?.let { c -> MessageDigest.getInstance("SHA-256").digest(c).joinToString("") { "%02x".format(it.toInt() and 0xff) } }
+        "alias $a created ${ks.getCreationDate(a)?.time} cert ${cert ?: "none"}"
+    }
+}
+
+/**
+ * What the import must not change: the plugin's two files and their backups (a real `.bak` beside the data
+ * file, so a load through SharedPreferences, which renames it over the main file, shows), the trade lists'
+ * plain files, and every keystore alias with its creation date and certificate.
+ */
+private fun snapshot(): String {
+    val ctx = app()
+    val files = listOf(PluginFormat.DATA_FILE, PluginFormat.KEY_FILE).flatMap { n ->
+        val f = AndroidReader.prefs(ctx, n)
+        listOf(f, File(f.path + ".bak"))
+    } + (AndroidReader.mirrorDir(ctx).listFiles()?.sortedBy { it.name } ?: emptyList())
+    return files.joinToString("\n") { "${it.parentFile?.name}/${it.name} ${fingerprint(if (it.exists()) it.readBytes() else null)}" } + "\n" + identities()
+}
+
+/** One write the import must never make; only with `-e deliberate <kind>`, in this test build only. */
+private fun deliberateWrite(kind: String) {
+    val ctx = app()
+    when (kind) {
+        // A load of the plugin's file through SharedPreferences: the platform renames the backup over it.
+        "load" -> ctx.getSharedPreferences(PluginFormat.DATA_FILE, Context.MODE_PRIVATE).all
+        // A write that lands after the import returned, as an apply() does.
+        "late" -> Thread {
+            Thread.sleep(2_000)
+            FileOutputStream(AndroidReader.prefs(ctx, PluginFormat.KEY_FILE), true).use { it.write(" ".toByteArray()); it.fd.sync() }
+        }.start()
+        // The older cipher's RSA key made again under its alias, as the plugin's own class does.
+        "regenerate" -> KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore").apply {
+            initialize(
+                KeyGenParameterSpec.Builder(PluginFormat.rsaAlias(ctx.packageName), KeyProperties.PURPOSE_DECRYPT or KeyProperties.PURPOSE_ENCRYPT)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_PKCS1).setKeySize(2048).build(),
+            )
+        }.generateKeyPair()
+        // A trade list's plain file touched.
+        "mirror" -> File(AndroidReader.mirrorDir(ctx), "ambra.subswaps.json").appendText(" ")
+        else -> error("no deliberate write $kind")
+    }
+}
+
+private fun line(f: Found) = when (f) {
+    is Found.Value -> "${if (f.esp) "esp" else "readable"} ${f.name} ${sha(f.value)}"
+    is Found.Unread -> "unread ${if (f.esp) "esp" else "readable"} ${f.name} phrase?${f.mayBePhrase} ${f.why}"
+}
+
+class ReaderProof {
+    /**
+     * Step 1 of the read-only proof, on what the released code wrote. An older copy of the data file is put
+     * beside it as its `.bak` first. Nothing changes across the reader's run, and every value and every plain
+     * file comes out equal. The "before" is saved for step 2, in a later process; the test then waits, so
+     * that a late write lands before step 2 looks.
+     */
+    @Test fun read_only_1() {
+        val ctx = app()
+        val data = AndroidReader.prefs(ctx, PluginFormat.DATA_FILE)
+        val bak = File(data.path + ".bak")
+        if (!bak.exists()) {
+            val older = data.readText().replaceFirst(Regex("""\s*<string name="${PluginFormat.PREFIX}_ambra\.refccy">[^<]*</string>"""), "")
+            FileOutputStream(bak).use { it.write(older.toByteArray()); it.fd.sync() }
+        }
+        val before = snapshot()
+        File(outDir(), "readonly_before.txt").writeText(before)
+        val r = AndroidReader.read(ctx)
+        arg("deliberate")?.let { deliberateWrite(it) }
+        val after = snapshot()
+        val want = File(ctx.filesDir, "sto1_expected.txt").readLines().filter { it.isNotBlank() }.toSortedSet()
+        val got = (r.found.map { line(it) } + r.mirrors.map { (k, v) -> "mirror $k ${sha(v)}" }).toSortedSet()
+        out(
+            "readonly_1",
+            "deliberate ${arg("deliberate") ?: "-"}\nsource ${r.source}\nBEFORE\n$before\nAFTER\n$after\nsame ${before == after}\n" +
+                "expected ${want.size} got ${got.size} equal ${want == got}\nmissing ${(want - got).map { it.substringBeforeLast(' ') }}\n" +
+                "extra ${(got - want).map { it.substringBeforeLast(' ') }}\n",
+        )
+        Thread.sleep(6_000)
+        assertEquals("the plugin's files, the plain files, the aliases with their dates", before, after)
+        assertEquals(want, got)
+    }
+
+    /** Step 2, in a later process: everything is still as it was before the reader ran. */
+    @Test fun read_only_2_later_process() {
+        val before = File(outDir(), "readonly_before.txt").readText()
+        val now = snapshot()
+        out("readonly_2", "same as before the reader, in a later process: ${before == now}\nNOW\n$now\n")
+        assertEquals(before, now)
+    }
+
+    /** States the released app can leave, built on copies so the originals stay untouched. */
+    @Test fun hostile_states() {
+        val ctx = app()
+        val scratch = File(ctx.cacheDir, "sto3-hostile").apply { deleteRecursively(); mkdirs() }
+        val data = File(scratch, "FlutterSecureStorage.xml")
+        val realData = AndroidReader.prefs(ctx, PluginFormat.DATA_FILE).readText()
+        val wrapped = PluginFiles.choose(AndroidReader.prefs(ctx, PluginFormat.KEY_FILE))!!.doc.strings[PluginFormat.WRAPPED_AES_NAME]!!
+        val legacy = LegacyDecoder(AndroidReader.legacyKey(ctx.packageName, wrapped))
+        fun readCopy(): Pair<PluginFiles.Source, List<Found>> {
+            val c = PluginFiles.choose(data)!!
+            return c.source to ImportReader.read(c.doc, EspDecoder(c.doc.strings, AndroidReader.espMaster()), legacy)
+        }
+        val report = StringBuilder()
+        val older = realData.replaceFirst(Regex("""\s*<string name="${PluginFormat.PREFIX}_ambra\.refccy">[^<]*</string>"""), "")
+        data.writeText(realData); File(data.path + ".bak").writeText(older)
+        report.append("main beside backup: ${readCopy().first}\n")
+        assertEquals(PluginFiles.Source.MAIN, readCopy().first)
+        data.writeText(realData.substring(0, realData.length / 2)); File(data.path + ".bak").writeText(realData)
+        val (s2, f2) = readCopy()
+        report.append("torn main beside good backup: $s2, values ${f2.count { it is Found.Value }}\n")
+        assertEquals(PluginFiles.Source.BACKUP_MAIN_NOT_WHOLE, s2)
+        File(data.path + ".bak").delete()
+        val doc = PluginFiles.parse(realData.toByteArray())!!
+        val esp = EspDecoder(doc.strings, AndroidReader.espMaster())
+        val victim = doc.strings.keys.first { esp.name(it)?.endsWith("ambra.dex.receipts") == true }
+        data.writeText(realData.replace(">${doc.strings[victim]}<", ">AAAA${doc.strings[victim]!!.substring(4)}<"))
+        val unread = readCopy().second.filterIsInstance<Found.Unread>()
+        report.append("one value corrupted: unread ${unread.map { "${it.name} phrase?${it.mayBePhrase}" }}\n")
+        assertEquals(listOf("ambra.dex.receipts"), unread.map { it.name })
+        val phraseName = doc.strings.keys.first { esp.name(it)?.endsWith("ambra.mnemonic") == true }
+        data.writeText(realData.replace("name=\"$phraseName\"", "name=\"${"B".repeat(56)}\""))
+        val u4 = readCopy().second.filterIsInstance<Found.Unread>()
+        report.append("the phrase's name garbled: unread ${u4.map { "stored ${it.storedName.take(12)}… phrase?${it.mayBePhrase} ${it.why}" }}\n")
+        assertTrue(u4.single().mayBePhrase)
+        out("hostile", report.toString())
+        scratch.deleteRecursively()
+    }
+
+    private fun spoiled(name: String, spoil: () -> Unit, check: (List<Found>) -> Unit) {
+        spoil()
+        val before = snapshot()
+        val r = AndroidReader.read(app())
+        check(r.found)
+        val after = snapshot()
+        val unread = r.found.filterIsInstance<Found.Unread>()
+        out(
+            name,
+            "read: ${r.found.count { it is Found.Value }} values, ${unread.size} unread (${unread.count { it.mayBePhrase }} may be a phrase; " +
+                "${unread.map { it.why }.toSet()}); mirrors ${r.mirrors.size}\nunchanged by the reader: ${before == after}\n",
+        )
+        assertEquals(before, after)
+    }
+
+    /** Each destroys part of the seed: run each on a fresh seed. */
+    @Test fun master_key_deleted() = spoiled("master_key_deleted", { keyStore().deleteEntry(PluginFormat.MASTER_ALIAS) }) { f ->
+        assertTrue(f.filter { it.esp }.all { it is Found.Unread && it.mayBePhrase })
+        assertTrue(f.filter { !it.esp }.all { it is Found.Value })
+    }
+
+    @Test fun master_key_present_but_invalid() = spoiled("master_key_invalid", { aesUnder(PluginFormat.MASTER_ALIAS) }) { f ->
+        assertTrue(f.filter { it.esp }.all { it is Found.Unread && it.mayBePhrase })
+        assertTrue(f.filter { !it.esp }.all { it is Found.Value })
+    }
+
+    @Test fun rsa_key_missing() = spoiled("rsa_key_missing", { keyStore().deleteEntry(PluginFormat.rsaAlias(app().packageName)) }) { f ->
+        assertTrue(f.filter { !it.esp }.all { it is Found.Unread })
+        assertTrue(f.filter { it.esp }.all { it is Found.Value })
+    }
+}
+
+class StoreProof {
+    private fun dir(name: String) = File(app().filesDir, name)
+
+    /** The platform replaces a key generated under an existing alias; the store never does. */
+    @Test fun alias_rule() {
+        val ks = keyStore()
+        ks.deleteEntry("sto3.test.exists")
+        val blob = KeystoreKeys.GcmWrapper(aesUnder("sto3.test.exists")).wrap("data key".toByteArray())
+        val again = try { aesUnder("sto3.test.exists"); "generated again, no error" } catch (e: Exception) { "refused: ${e.javaClass.simpleName}" }
+        val firstOpens = try { KeystoreKeys.get("sto3.test.exists")!!.unwrap(blob); true } catch (_: Exception) { false }
+        ks.deleteEntry("sto3.test.exists")
+        val root = dir("sto3-alias").apply { deleteRecursively() }
+        ks.deleteEntry(StoreRoot.alias(1))
+        val oldBlob = KeystoreKeys.make(StoreRoot.alias(1)).wrap("wrapped before the build".toByteArray())
+        val created = keyStore().getCreationDate(StoreRoot.alias(1))
+        val makeAgain = try { KeystoreKeys.make(StoreRoot.alias(1)); "made again" } catch (e: IllegalStateException) { "refused" }
+        StoreRoot(root, KeystoreKeys, OsSyncer).build().write("v", "x".toByteArray())
+        val stillOpens = String(KeystoreKeys.get(StoreRoot.alias(1))!!.unwrap(oldBlob))
+        val sameDate = keyStore().getCreationDate(StoreRoot.alias(1)) == created
+        out("alias_rule", "platform: $again; the first blob opens afterwards: $firstOpens\nstore: make again: $makeAgain; old blob: \"$stillOpens\"; date unchanged: $sameDate\n")
+        keyStore().deleteEntry(StoreRoot.alias(1))
+        root.deleteRecursively()
+        assertTrue(again.startsWith("generated again") && !firstOpens)
+        assertEquals("refused", makeAgain)
+        assertEquals("wrapped before the build", stillOpens)
+        assertTrue(sameDate)
+    }
+
+    private val powerRoot get() = dir("sto3-power")
+    private val pad = "p".repeat(3000)
+
+    /**
+     * Step 1 of a power cut over an existing value: the value is overwritten again and again, and EVERY
+     * overwrite that returns is logged at once; the host reads the log as it comes and kills the virtual
+     * machine. After the boot the value must be at least the last overwrite the host saw returned.
+     */
+    @Test fun power_cut_1_overwrite() {
+        val run = arg("run") ?: "0"
+        val root = StoreRoot(powerRoot, KeystoreKeys, OsSyncer)
+        val store = root.openCurrent() ?: root.build().also { it.write("v", "initial-$pad".toByteArray()) }
+        var i = 0
+        while (true) {
+            store.write("v", "run$run-$i-$pad".toByteArray())
+            Log.i("STO3", "STO3-RETURNED run $run index $i")
+            i++
+        }
+    }
+
+    /** Step 2, after a cold boot: the value, whole, and the index it holds. The host compares. */
+    @Test fun power_cut_2_read() {
+        val r = try {
+            StoreRoot(powerRoot, KeystoreKeys, OsSyncer).openCurrent()!!.read("v")
+        } catch (e: Exception) {
+            null
+        }
+        val text = (r as? Read.Value)?.bytes?.let { String(it) }
+        val whole = text != null && text.endsWith("-$pad")
+        val v = text?.substringBefore("-$pad")
+        Log.i("STO3", "STO3-READ ${if (whole) v else "NOT WHOLE: $r"}")
+        assertTrue("$r", whole)
+    }
+}
+
+/** What an upgrade drive looks at: what the store holds, by name and shape, never a value. */
+class UpgradeInspect {
+    @Test fun dump() {
+        val ctx = app()
+        val root = StoreRoot(File(ctx.filesDir, "secret_store"), KeystoreKeys, OsSyncer)
+        val sb = StringBuilder()
+        sb.append("dirs: secure ${root.dirs(io.sequentia.ambra.store.Kind.SECURE)} staging ${root.dirs(io.sequentia.ambra.store.Kind.STAGING)} aside ${root.dirs(io.sequentia.ambra.store.Kind.ASIDE)} importing ${root.importing()}\n")
+        val s = try { root.openCurrent() } catch (e: Exception) { sb.append("current store: does not open (${e.javaClass.simpleName})\n"); null }
+        if (s != null) {
+            val names = s.names()
+            val phrase = (s.read("ambra.mnemonic") as? Read.Value)?.let { String(it.bytes) }
+            sb.append("phrase: ${if (phrase == null) "none" else "present, ${phrase.trim().split(Regex("\\s+")).size} words, sha ${sha(phrase.trim()).take(12)}"}\n")
+            for (list in listOf("ambra.subswaps", "ambra.subasset.buys", "ambra.subasset.sells", "ambra.xrswaps", "ambra.bridges", "ambra.ln.takes")) {
+                val v = (s.read(list) as? Read.Value)?.let { String(it.bytes) } ?: continue
+                val ids = Regex(""""id":"([^"]+)"""").findAll(v).map { it.groupValues[1] }.toList()
+                sb.append("live $list: $ids\n")
+            }
+            sb.append("found again: ${names.count { it.startsWith("found.") && it != "found.dismissed" }}; kept beside: ${names.count { it.startsWith("kept.") }}; " +
+                "phrase choices: ${names.count { it.startsWith("phrase.choice.") }}; kept phrases: ${names.count { it.startsWith("kept.phrase.") }}; " +
+                "import.done: ${"import.done" in names}; import.unread: ${"import.unread" in names}\n")
+            sb.append("names: ${names.filterNot { it.startsWith("found.") || it.startsWith("kept.") }}\n")
+        }
+        out("inspect", sb.toString())
+        Log.i("STO3", "STO3-INSPECT\n$sb")
+    }
+
+    /** A row's state: the current store without its phrase (nothing else touched). */
+    @Test fun delete_phrase() {
+        StoreRoot(File(app().filesDir, "secret_store"), KeystoreKeys, OsSyncer).openCurrent()!!.delete("ambra.mnemonic")
+    }
+
+    /** A row's state: the current store's keystore key gone, as on a phone that received the files without it. */
+    @Test fun delete_store_alias() {
+        val n = StoreRoot(File(app().filesDir, "secret_store"), KeystoreKeys, OsSyncer).dirs(io.sequentia.ambra.store.Kind.SECURE).last()
+        keyStore().deleteEntry(StoreRoot.alias(n))
+    }
+
+    /** A row's state: Set up again cut off after its first step (the current store set aside, no new one). */
+    @Test fun set_store_aside() {
+        StoreRoot(File(app().filesDir, "secret_store"), KeystoreKeys, OsSyncer).setCurrentAside()
+    }
+
+    /** A drive's step: the earlier storage's master key removed before the updated app's first start. */
+    @Test fun delete_master_alias() {
+        keyStore().deleteEntry(PluginFormat.MASTER_ALIAS)
+        out("deleted", "master alias present now: ${keyStore().containsAlias(PluginFormat.MASTER_ALIAS)}\n")
+    }
+}

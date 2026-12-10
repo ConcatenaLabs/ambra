@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'app_store.dart';
 
 /// A local receipt for one DEX trade this wallet did (a same-chain covenant fill,
 /// a cross-chain lift, an LN swap). Purely a local activity log so the user can
@@ -60,21 +60,20 @@ class TradeReceipt {
 class TradeReceipts {
   static const _key = 'ambra.dex.receipts';
   static const _cap = 50; // keep the log small (secure storage is size-limited)
-  static const _storage = FlutterSecureStorage();
 
+  /// The receipts; a history that cannot be read or decoded throws [StoreUnreadable], never an empty one.
   static Future<List<TradeReceipt>> list() async {
-    final s = await _storage.read(key: _key);
+    final s = await AppStore.instance.read(_key);
     if (s == null || s.isEmpty) return [];
     try {
       final arr = jsonDecode(s) as List<dynamic>;
       return arr.map((e) => TradeReceipt.fromJson(e as Map<String, dynamic>)).toList();
-    } catch (_) {
-      return [];
+    } catch (e) {
+      throw StoreUnreadable(_key, 'the receipts do not decode: $e');
     }
   }
 
-  static Future<void> _save(List<TradeReceipt> items) => _storage.write(
-      key: _key, value: jsonEncode(items.take(_cap).map((e) => e.toJson()).toList()));
+  static Future<void> _save(List<TradeReceipt> items) => AppStore.instance.write(_key, jsonEncode(items.take(_cap).map((e) => e.toJson()).toList()));
 
   /// Upsert a receipt by [id]: a new id inserts at the front (preserving its first
   /// [ts]); an existing id updates its fields in place (an omitted field keeps the
@@ -88,7 +87,12 @@ class TradeReceipts {
       String? pair,
       String? side,
       double? price}) async {
-    final items = await list();
+    final List<TradeReceipt> items;
+    try {
+      items = await list();
+    } on StoreUnreadable {
+      return; // a history that cannot be read is not written over: this receipt is not logged
+    }
     final i = items.indexWhere((e) => e.id == id);
     if (i >= 0) {
       final prev = items[i];
@@ -107,7 +111,7 @@ class TradeReceipts {
     await _save(items);
   }
 
-  static Future<void> clear() => _storage.delete(key: _key);
+  static Future<void> clear() => AppStore.instance.delete(_key);
 
   static int _nowS() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
 }

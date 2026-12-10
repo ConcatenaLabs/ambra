@@ -23,13 +23,13 @@ object AndroidReader {
     fun mirrorDir(context: Context) = File(context.dataDir, "app_flutter/trade-mirror")
 
     /** ESP's master key as Tink's Aead; when its alias is absent the ESP entries stay unread. */
-    private fun espMaster(): Aead {
+    fun espMaster(): Aead {
         if (!keyStore().containsAlias(PluginFormat.MASTER_ALIAS)) throw KeysetsUnread("the master key's alias is missing")
         return AndroidKeystoreAesGcm(PluginFormat.MASTER_ALIAS)
     }
 
     /** The older cipher's AES key: the wrapped key from the key file, unwrapped by the existing RSA key. */
-    private fun legacyKey(packageName: String, wrappedB64: String): SecretKey {
+    fun legacyKey(packageName: String, wrappedB64: String): SecretKey {
         val key = keyStore().getKey(PluginFormat.rsaAlias(packageName), null) as? PrivateKey ?: throw LegacyUnread("the RSA key is missing")
         try {
             val c = Cipher.getInstance("RSA/ECB/PKCS1Padding", "AndroidKeyStoreBCWorkaround")

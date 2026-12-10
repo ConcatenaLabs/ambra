@@ -1,12 +1,18 @@
+import 'dart:io' show Platform;
+
+import 'package:ambra_secret_store/ambra_secret_store.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:local_auth/local_auth.dart';
+
+import 'app_store.dart';
+import 'secret_import/secret_start.dart';
+import 'secret_import/start_rows.dart';
 
 /// Owns the non-custodial secret and the app-lock state.
 ///
-/// The mnemonic lives only in platform secure storage (Android Keystore-backed
-/// EncryptedSharedPreferences / iOS Keychain). It is read out transiently for
-/// derivation/signing and never cached in this object.
+/// On Android the mnemonic lives in Ambra's own store (packages/ambra_secret_store), sealed under a key
+/// that stays in the phone's keystore; on iOS in the Keychain. It is read out transiently for derivation
+/// and signing and never cached in this object.
 class WalletRepository extends ChangeNotifier {
   WalletRepository._();
   static final WalletRepository instance = WalletRepository._();
@@ -14,10 +20,6 @@ class WalletRepository extends ChangeNotifier {
   static const _kMnemonic = 'ambra.mnemonic';
   static const _kLockEnabled = 'ambra.lock.enabled';
 
-  final FlutterSecureStorage _storage = const FlutterSecureStorage(
-    aOptions: AndroidOptions(encryptedSharedPreferences: true),
-    iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock_this_device),
-  );
   final LocalAuthentication _auth = LocalAuthentication();
 
   bool loading = true;
@@ -25,9 +27,31 @@ class WalletRepository extends ChangeNotifier {
   bool unlocked = false;
   bool lockEnabled = false; // opt-in app lock (off by default)
 
+  /// Android: what the store's start found and decided (design §6). Null elsewhere.
+  StartOutcome? start;
+
+  /// Android: settles the store before anything reads it: staging, the one import of the earlier
+  /// storage, a fresh phone's first store. Call first, before the node settings or prices load.
+  Future<void> prepareStore({bool continueWithout = false}) async {
+    if (!Platform.isAndroid) return;
+    start = await SecretStart.run(continueWithout: continueWithout);
+    debugPrint('[store] start: row ${start!.row.number} ${start!.row.acts.map((a) => a.name).join(',')}');
+  }
+
+  /// Whether the start leaves a screen of its own to the person (rows 4, 8, 9, 10, 12), before any wallet.
+  bool get storageScreen => start != null && const {4, 8, 9, 10, 12}.contains(start!.row.number);
+
   Future<void> load() async {
-    hasWallet = await _storage.containsKey(key: _kMnemonic);
-    lockEnabled = (await _storage.read(key: _kLockEnabled)) == '1';
+    if (Platform.isAndroid) {
+      hasWallet = start?.row.number == 13;
+    } else {
+      hasWallet = (await AppStore.instance.read(_kMnemonic)) != null;
+    }
+    try {
+      lockEnabled = hasWallet && (await AppStore.instance.read(_kLockEnabled)) == '1';
+    } on StoreUnreadable {
+      lockEnabled = hasWallet; // a lock setting that cannot be read leaves the lock on
+    }
     // Locked on cold start only if a wallet exists AND the user opted into the
     // app lock; otherwise the wallet opens directly.
     unlocked = !(hasWallet && lockEnabled);
@@ -35,31 +59,53 @@ class WalletRepository extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Runs the store's start again (Try again, a pick made, a phrase restored) and reloads.
+  Future<void> restart({bool continueWithout = false}) async {
+    loading = true;
+    notifyListeners();
+    await prepareStore(continueWithout: continueWithout);
+    await load();
+  }
+
   /// Enable/disable the app lock. Disabling opens the wallet immediately.
   Future<void> setLockEnabled(bool on) async {
     lockEnabled = on;
-    await _storage.write(key: _kLockEnabled, value: on ? '1' : '0');
+    await AppStore.instance.write(_kLockEnabled, on ? '1' : '0');
     if (!on) unlocked = true;
     notifyListeners();
   }
 
   /// Read the mnemonic transiently (for derivation/signing). Never cached.
-  Future<String?> readMnemonic() => _storage.read(key: _kMnemonic);
+  Future<String?> readMnemonic() => AppStore.instance.read(_kMnemonic);
 
+  /// A wallet is reported created, and the marker set, once the phrase's write has returned (on Android it
+  /// is then on the disk).
   Future<void> persistNewWallet(String mnemonic) async {
-    await _storage.write(key: _kMnemonic, value: mnemonic.trim());
+    await AppStore.instance.write(_kMnemonic, mnemonic.trim());
+    if (Platform.isAndroid) {
+      await WalletMarker.set();
+      start = StartOutcome(const StartRow(13, {Act.openWallet}), start?.facts ?? const StartFacts());
+    }
     hasWallet = true;
     unlocked = true;
     notifyListeners();
   }
 
+  /// Removing the wallet. On Android it is the only thing that deletes the earlier storage's files, which
+  /// may still hold a phrase; the screen says so before the person confirms.
   Future<void> removeWallet() async {
-    await _storage.delete(key: _kMnemonic);
-    await _storage.delete(key: _kLockEnabled);
+    if (Platform.isAndroid) {
+      await SecretStore.removeWallet();
+      await WalletMarker.clear();
+    } else {
+      await AppStore.instance.delete(_kMnemonic);
+      await AppStore.instance.delete(_kLockEnabled);
+    }
     hasWallet = false;
     lockEnabled = false;
     unlocked = false;
     notifyListeners();
+    if (Platform.isAndroid) await restart();
   }
 
   void lock() {

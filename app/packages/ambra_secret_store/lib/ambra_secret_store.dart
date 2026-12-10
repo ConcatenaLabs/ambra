@@ -25,7 +25,10 @@ enum SecretStoreError {
   /// The import is running; try again later. Never "no wallet".
   notReady,
 
-  /// Anything else (a name over 100 bytes, a disk error).
+  /// The earlier storage's file is there and does not parse: the import cannot run.
+  importFailed,
+
+  /// Anything else (a disk error).
   failed,
 }
 
@@ -79,6 +82,7 @@ abstract final class SecretStore {
         'damaged' => SecretStoreError.damaged,
         'refused' => SecretStoreError.refused,
         'not_ready' => SecretStoreError.notReady,
+        'import_failed' => SecretStoreError.importFailed,
         _ => SecretStoreError.failed,
       };
       throw SecretStoreException(error, e.message ?? e.code);
@@ -96,6 +100,27 @@ abstract final class SecretStore {
 
   /// The screen's start, before anything else: unfinished builds discarded, a stale importing state cleared.
   static Future<void> recoverAtStart() => _call<void>('recoverAtStart');
+
+  /// What the start reads from the store's own directories (design §6): `staging`, `secure`, `aside`,
+  /// `importing`; `current` (null when no store exists; else `opens`, and when it opens the `names` it
+  /// holds, the names of values set `asides`, the `damaged` files); `others` (every lower `secure.*` and
+  /// every `aside.*`: `dir`, `opens`, and the same lists when it opens).
+  static Future<Map<String, Object?>> startFacts() async =>
+      (await _call<Map<Object?, Object?>>('startFacts'))!.map((k, v) => MapEntry('$k', v));
+
+  /// What the earlier storage plugin left (read-only): `present`, `source`, `values` (name, esp, value),
+  /// `unread` (name, stored, esp, raw, mayBePhrase, why), `mirrors` (list to text), `files` (name to size
+  /// and hash). Throws [SecretStoreError.failed] with "import_failed" when a file is there and none parses.
+  static Future<Map<String, Object?>> readPluginFiles() async =>
+      (await _call<Map<Object?, Object?>>('readPluginFiles'))!.map((k, v) => MapEntry('$k', v));
+
+  /// The import's commit: a new store built through staging with [values], `import.done` = [done] last.
+  static Future<void> importCommit(Map<String, String> values, String done) =>
+      _call<void>('importCommit', {'values': values, 'done': done});
+
+  /// Removing the wallet: the earlier plugin's files and the plain trade files, every aside store, every
+  /// kept phrase and the unread part, then the phrase and the lock setting, in that order.
+  static Future<void> removeWallet() => _call<void>('removeWallet');
 
   /// Every value and every value set aside in the current store.
   static Future<List<StoreEntry>> entries() async => [
