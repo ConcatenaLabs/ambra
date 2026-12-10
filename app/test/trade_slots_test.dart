@@ -312,6 +312,22 @@ void main() {
       expect(await TradeSlots.refusalIfFull(), isNull);
     });
 
+    test('a count that meets a store that cannot be read refuses a new trade, never counts it as none', () async {
+      await SubBuyStore.save(_buy());
+      fake.throwOnRead = true;
+      final msg = await TradeSlots.refusalIfFull();
+      fake.throwOnRead = false;
+      expect(msg, isNotNull);
+      expect(msg, contains('could not all be read'));
+      expect(await TradeSlots.refusalIfFull(), isNull, reason: 'once the stores read, the slot is free again');
+    });
+
+    test('a list of Lightning takes that cannot be read throws: never "no takes"', () async {
+      fake.throwOnRead = true;
+      await expectLater(LnTakeStore.loadAll(), throwsA(anything));
+      fake.throwOnRead = false;
+    });
+
     test('xr and bridge records count; a pure-LN take never does', () async {
       await XrSwapStore.save(_xr());
       await LspBridgeStore.save(_bridge());

@@ -9,6 +9,7 @@ import io.sequentia.ambra.store.AndroidReader
 import io.sequentia.ambra.store.EspDecoder
 import io.sequentia.ambra.store.Found
 import io.sequentia.ambra.store.ImportReader
+import io.sequentia.ambra.store.KeptFiles
 import io.sequentia.ambra.store.KeystoreKeys
 import io.sequentia.ambra.store.LegacyDecoder
 import io.sequentia.ambra.store.OsSyncer
@@ -40,6 +41,7 @@ private fun outDir() = File(app().filesDir, "proof_out").apply { mkdirs() }
 private fun out(name: String, text: String) = File(outDir(), "$name.txt").writeText(text)
 
 private fun sha(s: String) = MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+private fun sha(b: ByteArray) = MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
 private fun keyStore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
@@ -296,10 +298,28 @@ class UpgradeInspect {
             sb.append("found again: ${names.count { it.startsWith("found.") && it != "found.dismissed" }}; kept beside: ${names.count { it.startsWith("kept.") }}; " +
                 "phrase choices: ${names.count { it.startsWith("phrase.choice.") }}; kept phrases: ${names.count { it.startsWith("kept.phrase.") }}; " +
                 "import.done: ${"import.done" in names}; import.unread: ${"import.unread" in names}\n")
-            sb.append("names: ${names.filterNot { it.startsWith("found.") || it.startsWith("kept.") }}\n")
+            for (rs in listOf("ambra.ln.channelMoves", "ambra.dex.placed", "ambra.xchain.active", "ambra.refccy")) {
+                val v = (s.read(rs) as? Read.Value)?.let { String(it.bytes) } ?: continue
+                sb.append("live $rs: ${v.length} bytes, ids ${Regex(""""(?:id|covTxid|hashHex)":"([^"]{1,12})""").findAll(v).map { it.groupValues[1] }.toList()}\n")
+            }
+            val keptFiles = KeptFiles.read(s)
+            val onPhone = AndroidReader.files(ctx)
+            for ((n, b) in keptFiles) {
+                val f = onPhone[n]?.let { readOrNullForProof(it) }
+                sb.append("kept file $n: ${b.size} bytes sha ${sha(b).take(12)}; on the phone: ${if (f == null) "gone" else if (f.contentEquals(b)) "the same bytes" else "DIFFERENT"}\n")
+            }
+            sb.append("names: ${names.filterNot { it.startsWith("found.") || it.startsWith("kept.") || it.startsWith("import.file.") }}\n")
         }
         out("inspect", sb.toString())
         Log.i("AmbraProof", "PROOF-INSPECT\n$sb")
+    }
+
+    /** A drive's event: every live swap of the current store ends (its state settled), as a finished trade. */
+    @Test fun finish_trades() {
+        val s = StoreRoot(File(app().filesDir, "secret_store"), KeystoreKeys, OsSyncer).openCurrent()!!
+        val v = (s.read("ambra.subswaps") as? Read.Value)?.let { String(it.bytes) } ?: return
+        s.write("ambra.subswaps", v.replace(Regex(""""state":"[a-z]+""""), "\"state\":\"settled\"").toByteArray())
+        out("finished", "swaps settled\n")
     }
 
     /** The background job's pass, scheduled through the app's own LeafJobs with no delay. */
@@ -329,3 +349,5 @@ class UpgradeInspect {
         out("deleted", "master alias present now: ${keyStore().containsAlias(PluginFormat.MASTER_ALIAS)}\n")
     }
 }
+
+private fun readOrNullForProof(f: File): ByteArray? = if (f.exists()) f.readBytes() else null
