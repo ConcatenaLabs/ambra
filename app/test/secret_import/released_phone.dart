@@ -21,6 +21,24 @@ import 'dart:convert';
 
 import 'package:ambra/src/data/secret_import/value_rule.dart';
 
+/// Two valid recovery phrases for the tests: the all-zero BIP-39 vectors of 12 and of 24 words.
+const kPhraseA = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
+const kPhraseB = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon '
+    'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art';
+
+/// What the released app's own next healthy start makes live, from the files as they are: the oracle the
+/// import is judged against (R/main.dart:49-53; R/src/screens/shell.dart:128-160).
+class ReleasedStart {
+  /// The node settings, read with readable-name reads before the wallet's first ESP call.
+  final Map<String, String> node = {};
+
+  /// The values ESP-mode stores read after that call moved every readable-name entry into E.
+  final Map<String, String> espValues = {};
+
+  /// Each trade list's records, as adopted from its plain file (exact JSON of each).
+  final Map<String, Set<String>> lists = {};
+}
+
 class ReleasedPhone {
   final Map<String, String> e = {};
   final Map<String, String> r = {};
@@ -37,6 +55,36 @@ class ReleasedPhone {
   void _written(String store, String id) => deleted[store]?.remove(id);
 
   ImportSources sources() => ImportSources(e: {...e}, r: {...r}, m: {...m});
+
+  /// The released app's next healthy start, run on a copy of the files: what it would make live.
+  ReleasedStart nextStart() {
+    final out = ReleasedStart();
+    final e2 = {...e}, r2 = {...r}, m2 = {...m};
+    // NodeConfig.load (R/src/data/node_config.dart:53-57): readable-name reads, before any ESP call.
+    for (final n in StoreNames.nodeGroup) {
+      if (r2[n] != null) out.node[n] = r2[n]!;
+    }
+    // WalletRepository.load (R/src/data/wallet_repository.dart:28-30): containsKey, an ESP call: the move.
+    e2.addAll(r2);
+    r2.clear();
+    for (final n in [StoreNames.phrase, ...StoreNames.afterMoveValues, ...e2.keys.where((k) => k.startsWith(StoreNames.sitesPrefix))]) {
+      if (e2[n] != null) out.espValues[n] = e2[n]!;
+    }
+    // PriceService.load and every plain store read later: R is empty, so they show nothing.
+    // The shell's resumes: each trade list's readAll. The legacy key is gone (moved), so no adoption; the
+    // readable entry is gone, so the plain file is adopted when it is a list with entries
+    // (R/src/data/trade_slots.dart:226-257).
+    for (final list in StoreNames.tradeLists.keys) {
+      final raw = m2[list];
+      if (raw == null || raw.isEmpty) continue;
+      try {
+        final d = jsonDecode(raw);
+        if (d is! List || d.isEmpty) continue;
+        out.lists[list] = {for (final x in d) if (x is Map) jsonEncode(x)};
+      } catch (_) {}
+    }
+    return out;
+  }
 
   // ---- the plugin ---------------------------------------------------------------------------------
   /// Any call of a store opened in encrypted mode: the phrase read at every start

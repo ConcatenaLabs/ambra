@@ -1,24 +1,20 @@
-// properties.dart: the properties that rank a finding against the value rule, judged against what the
-// released app meant (ReleasedPhone's truth) and what its files held.
+// properties.dart: what the value rule is judged by, for every state the model of the released app leaves.
 //
-// 1. Nothing the phone still held is lost: every record, phrase and value in E, R or a plain file is in
-//    the result, current, found again or kept beside. (The app-lock flag is a setting decided by its
-//    own property, 6.)
-// 2. Nothing the app had deleted is live. (The phrase is judged by 4 instead: a removal of the wallet
-//    in a session that could not open the encrypted entries leaves the encrypted phrase, and the
-//    released app itself brings it back at its next healthy start; that cannot be told from a phone
-//    that simply has its phrase there.)
-// 3. Nothing found again occupies a slot or blocks a new trade: no found-again record has a live id,
-//    and the cross-chain slot holds only the readable record.
-// 4. The phrase is never dropped.
-// 5. Live is exactly what the phone says is current: for a trade list, the records its readable entry
-//    and its plain file hold alike; for every other record store, the records of its readable entry.
-//    Nothing else is live, so nothing else resumes.
-// 6. The app lock is on whenever the person's last choice was on.
-// 7. No node credential is current unless it was written with the current origin.
+// THE ORACLE: the import's live set equals what the released app's own next healthy start would make live
+// (ReleasedPhone.nextStart), store by store: node settings, the phrase, the app lock, the leaf values, the
+// site keys, the reference currency (none), every trade list's records, and nothing of the stores that
+// start does not show. The one exception: two different valid phrases wait for the person's pick, the
+// readable one marked as the one used last.
+//
+// And beside it:
+// 1. Nothing the phone still held is lost: every record and value in E, R or a plain file is in the
+//    result, live, found again, kept beside, or unread.
+// 2. Nothing found again occupies a slot: no found-again record has a live id.
+// 3. The phrase is never dropped: every phrase in E or R is live, to be picked, kept beside, or unread.
 
 import 'dart:convert';
 
+import 'package:ambra/src/data/secret_import/phrase_check.dart';
 import 'package:ambra/src/data/secret_import/value_rule.dart';
 
 import 'released_phone.dart';
@@ -26,12 +22,7 @@ import 'released_phone.dart';
 /// The stores that hold records, each with the names its records can come from.
 final recordStores = <String, List<String>>{
   for (final e in StoreNames.tradeLists.entries) e.key: [e.key, e.value],
-  StoreNames.placedOrders: [StoreNames.placedOrders],
-  StoreNames.channelMoves: [StoreNames.channelMoves],
-  StoreNames.receipts: [StoreNames.receipts],
-  StoreNames.crossChain: [StoreNames.crossChain],
-  StoreNames.reverseActive: [StoreNames.reverseActive],
-  StoreNames.reverseOrphaned: [StoreNames.reverseOrphaned],
+  for (final s in StoreNames.unseenRecordStores) s: [s],
 };
 
 String _canon(Map<String, dynamic> r) => jsonEncode(r);
@@ -45,108 +36,91 @@ bool _decodes(String raw) {
   }
 }
 
-/// The property failures of [out] for [phone]; empty when every property holds.
+/// The failures of [out] for [phone]; empty when the oracle and every property hold.
 List<String> propertyFailures(ReleasedPhone phone, ImportResult out) {
   final fails = <String>[];
-  final held = <(String, String, Source)>[]; // (name, value, source)
+  final start = phone.nextStart();
+
+  // ---- the oracle ---------------------------------------------------------------------------------
+  final node = {for (final n in StoreNames.nodeGroup) if (out.current[n] != null) n: out.current[n]!};
+  if (jsonEncode(node) != jsonEncode(start.node)) fails.add('O node settings ${jsonEncode(node)} != the released start\'s ${jsonEncode(start.node)}');
+
+  final e = phone.e[StoreNames.phrase], r = phone.r[StoreNames.phrase];
+  final validE = e != null && isValidPhrase(e) ? e.trim() : null, validR = r != null && isValidPhrase(r) ? r.trim() : null;
+  if (validE != null && validR != null && validE != validR) {
+    if (out.current[StoreNames.phrase] != null) fails.add('O a phrase opened while two wait for the pick');
+    final last = out.phraseChoices.where((c) => c.usedLast).map((c) => c.phrase).toList();
+    if (out.phraseChoices.length != 2 || last.length != 1 || last.single != validR) fails.add('O the pick does not offer both, the readable one as used last');
+  } else {
+    final want = start.espValues[StoreNames.phrase];
+    final wantValid = want != null && isValidPhrase(want) ? want.trim() : null;
+    if (out.current[StoreNames.phrase] != wantValid) fails.add('O phrase ${out.current[StoreNames.phrase]} != the released start\'s $wantValid');
+  }
+
+  final espNames = {
+    ...StoreNames.afterMoveValues,
+    ...{...phone.e.keys, ...phone.r.keys}.where((k) => k.startsWith(StoreNames.sitesPrefix)),
+  };
+  for (final n in espNames) {
+    if (out.current[n] != start.espValues[n]) fails.add('O $n ${out.current[n]} != the released start\'s ${start.espValues[n]}');
+  }
+  if (out.current.containsKey(StoreNames.refCurrency)) fails.add('O a reference currency live where the released start shows the default');
+
+  for (final store in recordStores.keys) {
+    final live = {for (final x in out.liveRecords(store)) _canon(x)};
+    final want = start.lists[store] ?? const <String>{};
+    for (final x in live.difference(want)) {
+      fails.add('O live but not by the released start: $store ${recordId(store, jsonDecode(x) as Map<String, dynamic>)}');
+    }
+    for (final x in want.difference(live)) {
+      fails.add('O the released start resumes it, the import does not: $store ${recordId(store, jsonDecode(x) as Map<String, dynamic>)}');
+    }
+  }
+
+  // ---- 1. nothing lost ----------------------------------------------------------------------------
+  final held = <(String, String, Source)>[];
   phone.e.forEach((k, v) => held.add((k, v, Source.encrypted)));
   phone.r.forEach((k, v) => held.add((k, v, Source.readable)));
   phone.m.forEach((k, v) => held.add((k, v, Source.plainFile)));
-
-  // 1. Nothing lost.
+  final everyValue = {
+    ...out.current.values,
+    for (final k in out.keptBeside) k.value,
+    for (final c in out.phraseChoices) c.phrase,
+    for (final u in out.unread) u.raw,
+  };
   for (final (name, value, src) in held) {
     final store = recordStores.entries.where((e) => e.value.contains(name)).map((e) => e.key).firstOrNull;
-    if (store != null) {
-      if (!_decodes(value)) {
-        if (!out.keptBeside.any((k) => k.value == value) && !out.current.containsValue(value)) {
-          fails.add('1 lost: an undecodable $name from ${src.name}');
-        }
-        continue;
-      }
+    if (store != null && _decodes(value)) {
       final kept = {
-        for (final r in out.liveRecords(store)) _canon(r),
+        for (final x in out.liveRecords(store)) _canon(x),
         for (final k in [...out.foundAgain, ...out.keptBeside])
           if (k.store == store) k.value,
       };
-      for (final r in decodeRecords(value)) {
-        if (!kept.contains(_canon(r))) fails.add('1 lost: $store record ${recordId(store, r)} from ${src.name}');
+      for (final x in decodeRecords(value)) {
+        if (!kept.contains(_canon(x))) fails.add('1 lost: $store record ${recordId(store, x)} from ${src.name}');
       }
-    } else if (name == StoreNames.lock) {
-      continue;
-    } else if (!out.current.containsValue(value) && !out.keptBeside.any((k) => k.value == value)) {
+    } else if (!everyValue.contains(value) && !everyValue.contains(value.trim())) {
       fails.add('1 lost: $name from ${src.name}');
     }
   }
 
-  // 2. Nothing deleted is live.
-  for (final store in recordStores.keys) {
-    final gone = phone.deleted[store] ?? const <String>{};
-    final live = out.liveIds(store);
-    for (final id in gone.intersection(live)) {
-      fails.add('2 deleted but live: $store $id');
-    }
-  }
-  if (phone.nodeReset && StoreNames.nodeGroup.any(out.current.containsKey)) {
-    fails.add('2 deleted but live: the node settings after a reset');
-  }
-
-  // 3. Found again never occupies a slot.
+  // ---- 2. found again never occupies a slot -------------------------------------------------------
   for (final store in recordStores.keys) {
     final live = out.liveIds(store);
     for (final f in out.foundAgain.where((f) => f.store == store)) {
-      if (live.contains(f.id)) fails.add('3 found again but live: $store ${f.id}');
-    }
-  }
-  if (out.current[StoreNames.crossChain] != phone.r[StoreNames.crossChain]) {
-    fails.add('3 the cross-chain slot holds a record that is not the readable one');
-  }
-
-  // 4. The phrase is never dropped.
-  for (final p in [phone.e[StoreNames.phrase], phone.r[StoreNames.phrase]]) {
-    if (p != null && p.isNotEmpty && !out.phrases.contains(p)) fails.add('4 a phrase was dropped');
-  }
-
-  // 5. Live is exactly what the phone says is current.
-  for (final store in recordStores.keys) {
-    final inR = {for (final r in decodeRecords(phone.r[store] ?? 'null')) _canon(r)};
-    final says = StoreNames.tradeLists.containsKey(store)
-        ? inR.intersection({for (final r in decodeRecords(phone.m[store] ?? 'null')) _canon(r)})
-        : inR;
-    final live = {for (final r in out.liveRecords(store)) _canon(r)};
-    for (final x in live.difference(says)) {
-      fails.add('5 live without the phone saying so: $store ${recordId(store, jsonDecode(x) as Map<String, dynamic>)}');
-    }
-    for (final x in says.difference(live)) {
-      fails.add('5 current on the phone but not live: $store ${recordId(store, jsonDecode(x) as Map<String, dynamic>)}');
+      if (live.contains(f.id)) fails.add('2 found again but live: $store ${f.id}');
     }
   }
 
-  // 6. The app lock.
-  if (phone.lockChoice == true && out.current[StoreNames.lock] != '1') fails.add('6 the app lock is off after the person chose on');
-
-  // 7. Node credentials.
-  final origin = out.current[StoreNames.nodeOrigin];
-  for (final n in [StoreNames.nodeToken, StoreNames.nodeUser, StoreNames.nodePass]) {
-    final v = out.current[n];
-    if (v != null && v != '$n-for-$origin') fails.add('7 a node credential current for another origin: $v with $origin');
+  // ---- 3. the phrase is never dropped -------------------------------------------------------------
+  for (final p in [e, r]) {
+    if (p == null || p.isEmpty) continue;
+    if (!out.phrases.contains(p.trim()) && !out.unread.any((u) => u.raw == p)) fails.add('3 a phrase was dropped');
   }
+
+  // Every kept value has a name of its own.
+  final names = [for (final k in [...out.foundAgain, ...out.keptBeside]) k.name];
+  if (names.toSet().length != names.length) fails.add('names: two kept values share a name');
 
   return fails;
-}
-
-/// An older version made current while the latest version the app wrote is still on the phone: not one
-/// of the ranking properties, counted to show the stated limit (design §8.3).
-List<String> olderMadeCurrent(ReleasedPhone phone, ImportResult out, String store) {
-  final latest = <String, Map<String, dynamic>>{};
-  for (final raw in [phone.e[store], phone.r[store], phone.m[store]]) {
-    for (final r in decodeRecords(raw ?? 'null')) {
-      final id = recordId(store, r);
-      final v = (r['v'] as num?)?.toInt() ?? 0;
-      if (((latest[id]?['v'] as num?)?.toInt() ?? -1) < v) latest[id] = r;
-    }
-  }
-  return [
-    for (final r in out.liveRecords(store))
-      if (latest[recordId(store, r)] != null && _canon(latest[recordId(store, r)]!) != _canon(r)) recordId(store, r),
-  ];
 }

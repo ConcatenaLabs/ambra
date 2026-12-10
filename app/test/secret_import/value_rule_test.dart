@@ -1,6 +1,8 @@
-// The value rule (design §5.6) on what the released app really leaves behind: named sequences taken
-// from its code, then every sequence of up to five of each store's operations.
+// The value rule (design §1.6, §5.7) on what the released app really leaves behind, judged against the
+// released app's own next start (the oracle in properties.dart): named sequences taken from its code, then
+// every sequence of up to five of each store's operations, every kill point included.
 
+import 'package:ambra/src/data/secret_import/phrase_check.dart';
 import 'package:ambra/src/data/secret_import/value_rule.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -23,9 +25,9 @@ class _Store {
   final Map<String, void Function(ReleasedPhone)> ops;
 }
 
-/// Every store's operations as the released code performs them, a kill at every point between two of
-/// its writes included (the list, with file and line, is in released_phone.dart). Every store also has
-/// the move into E, whole and killed part-way.
+/// Every store's operations as the released code performs them, a kill at every point between two of its
+/// writes included (the list, with file and line, is in released_phone.dart). Every store also has the move
+/// into E, whole and killed part-way.
 Map<String, void Function(ReleasedPhone)> _moves() => {
       'encrypted call': (p) => p.encryptedCall(),
       'encrypted call killed during its move': (p) => p.encryptedCallKilled(),
@@ -92,8 +94,8 @@ final _stores = <_Store>[
     ..._moves(),
   }),
   _Store('the wallet (phrase and app lock)', {
-    'create': (p) => p.createWallet('phrase one'),
-    'create in a fallback session': (p) => p.createWallet('phrase two', fallback: true),
+    'create A': (p) => p.createWallet(kPhraseA),
+    'create B in a fallback session': (p) => p.createWallet(kPhraseB, fallback: true),
     'lock on': (p) => p.setLock(true),
     'lock off': (p) => p.setLock(false),
     'lock on in a fallback session': (p) => p.setLock(true, fallback: true),
@@ -133,56 +135,107 @@ Iterable<List<String>> _sequences(List<String> ops, int maxLen) sync* {
 }
 
 void main() {
+  test('the test phrases are valid recovery phrases, and garbage is not', () {
+    expect(isValidPhrase(kPhraseA), isTrue);
+    expect(isValidPhrase(kPhraseB), isTrue);
+    expect(isValidPhrase('abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon'), isFalse,
+        reason: 'a bad checksum');
+    expect(isValidPhrase('\u0007ÿ garbage text'), isFalse);
+  });
+
   group('sequences from the released code', () {
-    test('a finished cross-chain swap: save, claim reads the phrase, save, Done clears', () {
+    test('an ordinary phone, never killed: trades in flight, the phrase read at every start, a leaf pass: every trade resumes', () {
       final p = ReleasedPhone()
-        ..saveCrossChain('h1')
-        ..encryptedCall() // claimSeq reads the phrase (R/xchain_swap_service.dart:472)
-        ..saveCrossChain('h1')
-        ..encryptedCall() // the next start
-        ..clearCrossChain(); // Done (R/screens/xchain_swap_screen.dart:195-196)
+        ..createWallet(kPhraseA)
+        ..upsert(_subswaps, 'a')
+        ..upsert(_subswaps, 'b')
+        ..encryptedCall() // the next start reads the phrase (R/src/data/wallet_repository.dart:29)
+        ..readAll(_subswaps) // the shell resumes: the plain file adopted, written back
+        ..encryptedCall(); // a signature, or the leaf job's pass (R/src/data/leaf_service.dart:160)
       final out = _import(p);
       _holds(p, out);
-      expect(out.current[StoreNames.crossChain], isNull, reason: 'nothing sits in the slot');
-      expect(out.foundAgain.where((f) => f.store == StoreNames.crossChain).map((f) => f.id), ['h1']);
+      expect(p.r[_subswaps], isNull, reason: 'the readable entry is gone, as on most phones');
+      expect(out.liveIds(_subswaps), {'a', 'b'}, reason: 'live, and they resume by themselves');
+      expect(out.foundAgain, isEmpty);
+      expect(out.current[StoreNames.phrase], kPhraseA);
     });
 
-    test('a finished cross-chain swap cleared before any later move: the claim step is found again', () {
+    test('a trade killed between its two writes, then a start: the plain file\'s step is live, as that start takes it', () {
       final p = ReleasedPhone()
-        ..saveCrossChain('h1')
+        ..upsert(_subswaps, 'a')
+        ..upsert(_subswaps, 'a', kill: 'between')
+        ..encryptedCall();
+      final out = _import(p);
+      _holds(p, out);
+      expect(out.liveRecords(_subswaps).single['v'], 1);
+      expect(out.keptBeside.where((k) => k.store == _subswaps && k.id == 'a').length, 1, reason: 'the newer step kept beside');
+    });
+
+    test('a trade removed and killed between the two deletes: revived, as the released start revives it (stated limit)', () {
+      final p = ReleasedPhone()
+        ..upsert(_subswaps, 'a')
         ..encryptedCall()
-        ..saveCrossChain('h1')
-        ..clearCrossChain();
+        ..removeById(_subswaps, 'a', kill: 'between');
       final out = _import(p);
       _holds(p, out);
-      expect(out.current[StoreNames.crossChain], isNull);
-      expect(out.foundAgain.single.id, 'h1');
+      expect(out.liveIds(_subswaps), {'a'});
     });
 
-    test('a swap in progress after a move: the readable step is live, the older step kept beside', () {
+    test('two phrases, the second made in a fallback session: nothing opens, the person picks', () {
+      final p = ReleasedPhone()
+        ..createWallet(kPhraseA)
+        ..createWallet(kPhraseB, fallback: true);
+      final out = _import(p);
+      _holds(p, out);
+      expect(out.current[StoreNames.phrase], isNull);
+      expect(out.phraseChoices.map((c) => (c.phrase, c.usedLast)).toSet(), {(kPhraseA, false), (kPhraseB, true)});
+      expect(out.notices, contains(Notice.pickAPhrase));
+    });
+
+    test('wallet A removed, then B created, both in fallback sessions: B is the one marked used last', () {
+      final p = ReleasedPhone()
+        ..createWallet(kPhraseA)
+        ..deleteWallet(fallback: true)
+        ..createWallet(kPhraseB, fallback: true);
+      final out = _import(p);
+      _holds(p, out);
+      expect(out.current[StoreNames.phrase], isNull);
+      expect(out.phraseChoices.singleWhere((c) => c.usedLast).phrase, kPhraseB);
+    });
+
+    test('a value under the phrase\'s name that is not a valid phrase is unread, never a phrase', () {
+      final s = ImportSources(r: {StoreNames.phrase: 'qé\u0001 not words'}, e: {StoreNames.phrase: kPhraseA});
+      final out = applyValueRule(s);
+      expect(out.current[StoreNames.phrase], kPhraseA);
+      expect(out.unread.single.mayBePhrase, isTrue);
+    });
+
+    test('placed orders, channel moves, the cross-chain record: the released start shows none; all found again', () {
+      final p = ReleasedPhone()
+        ..put(StoreNames.placedOrders, 'a')
+        ..encryptedCall()
+        ..put(StoreNames.placedOrders, 'b')
+        ..put(StoreNames.channelMoves, 'm')
+        ..saveCrossChain('h1');
+      final out = _import(p);
+      _holds(p, out);
+      expect(out.liveIds(StoreNames.placedOrders), isEmpty);
+      expect(out.current[StoreNames.crossChain], isNull, reason: 'nothing sits in the slot');
+      expect(out.cards().keys.map((k) => k.$2).toSet(), {'a:0', 'b:0', 'm', 'h1'});
+    });
+
+    test('two versions of one record are one card', () {
       final p = ReleasedPhone()
         ..saveCrossChain('h1')
         ..encryptedCall()
         ..saveCrossChain('h1');
       final out = _import(p);
       _holds(p, out);
-      expect(out.current[StoreNames.crossChain], p.r[StoreNames.crossChain]);
-      expect(out.keptBeside.where((k) => k.store == StoreNames.crossChain).length, 1);
-      expect(out.foundAgain, isEmpty);
+      expect(out.cards().length, 1);
+      expect(out.cards().values.single.length, 2);
     });
 
-    test('the node reset after a move: the default node, the earlier group kept beside, the notice', () {
-      final p = ReleasedPhone()
-        ..setOrigin('https://one.example', credentials: true)
-        ..encryptedCall()
-        ..resetNode();
-      final out = _import(p);
-      _holds(p, out);
-      expect(StoreNames.nodeGroup.where(out.current.containsKey), isEmpty);
-      expect(out.notices, contains(Notice.nodeSettingsKept));
-    });
-
-    test('the node changed after a move: the new origin never takes the old node password', () {
+    test('node settings as their readable entries hold them; the encrypted group kept beside, with the notice', () {
       final p = ReleasedPhone()
         ..setOrigin('https://one.example', credentials: true)
         ..encryptedCall()
@@ -191,210 +244,52 @@ void main() {
       _holds(p, out);
       expect(out.current[StoreNames.nodeOrigin], 'https://two.example');
       expect(out.current[StoreNames.nodePass], isNull);
+      expect(out.notices, contains(Notice.nodeSettingsKept));
     });
 
-    test('a trade list whose two copies agree: the trade is live and resumes', () {
+    test('the reference currency: the released start shows the default, so none is live; both copies kept', () {
       final p = ReleasedPhone()
-        ..upsert(_subswaps, 'a')
-        ..upsert(_subswaps, 'b');
-      final out = _import(p);
-      _holds(p, out);
-      expect(out.liveIds(_subswaps), {'a', 'b'});
-      expect(out.foundAgain, isEmpty);
-    });
-
-    test('a trade list killed between its two writes: the two copies of the trade are found again', () {
-      final p = ReleasedPhone()
-        ..upsert(_subswaps, 'a')
-        ..upsert(_subswaps, 'a', kill: 'between');
-      final out = _import(p);
-      _holds(p, out);
-      expect(out.liveIds(_subswaps), isEmpty, reason: 'nothing on the phone says which step is later');
-      expect(out.foundAgain.map((f) => f.id), ['a', 'a']);
-    });
-
-    test('a trade list killed between its two deletes: the removed trade is found again, never resumed', () {
-      final p = ReleasedPhone()
-        ..upsert(_subswaps, 'a')
+        ..setRefCurrency('EUR')
         ..encryptedCall()
-        ..removeById(_subswaps, 'a', kill: 'between');
+        ..setRefCurrency('CHF');
       final out = _import(p);
       _holds(p, out);
-      expect(p.e[_subswaps], p.m[_subswaps], reason: 'E and the plain file agree, and the trade was removed');
-      expect(out.liveIds(_subswaps), isEmpty);
-      expect(out.foundAgain.single.id, 'a');
+      expect(out.current[StoreNames.refCurrency], isNull);
+      expect(out.keptBeside.where((k) => k.store == StoreNames.refCurrency).map((k) => k.value).toSet(), {'EUR', 'CHF'});
     });
 
-    test('a trade list whose readable write was lost behind its plain file: found again', () {
+    test('the app lock changed in a fallback session: the readable entry, as the released start moves it', () {
       final p = ReleasedPhone()
-        ..upsert(_subswaps, 'a')
-        ..removeById(_subswaps, 'a', kill: 'rLost');
-      final out = _import(p);
-      _holds(p, out);
-      expect(out.liveIds(_subswaps), isEmpty);
-      expect(out.foundAgain.single.id, 'a');
-    });
-
-    test('a trade list after a move, no readable entry: nothing resumes, every record found again', () {
-      final p = ReleasedPhone()
-        ..upsert(_subswaps, 'a')
-        ..upsert(_subswaps, 'b')
-        ..encryptedCall();
-      final out = _import(p);
-      _holds(p, out);
-      expect(out.liveIds(_subswaps), isEmpty);
-      expect(out.foundAgain.map((f) => f.id).toSet(), {'a', 'b'});
-      expect({for (final f in out.foundAgain) f.name}.length, out.foundAgain.length, reason: 'each under a name of its own');
-    });
-
-    test('placed orders: a move, then a short list written over the readable name', () {
-      final p = ReleasedPhone()
-        ..put(StoreNames.placedOrders, 'a')
-        ..encryptedCall()
-        ..put(StoreNames.placedOrders, 'b');
-      final out = _import(p);
-      _holds(p, out);
-      expect(out.liveIds(StoreNames.placedOrders), {'b:0'});
-      expect(out.foundAgain.single.id, 'a:0', reason: 'found again, never live by inference');
-    });
-
-    test('placed orders only in the encrypted entries: every one found again', () {
-      final p = ReleasedPhone()
-        ..put(StoreNames.placedOrders, 'a')
-        ..put(StoreNames.placedOrders, 'b')
-        ..encryptedCall();
-      final out = _import(p);
-      _holds(p, out);
-      expect(out.liveIds(StoreNames.placedOrders), isEmpty);
-      expect(out.foundAgain.map((f) => f.id).toSet(), {'a:0', 'b:0'});
-    });
-
-    test('channel moves: a move, a new one, then it is removed', () {
-      final p = ReleasedPhone()
-        ..put(StoreNames.channelMoves, 'a')
-        ..encryptedCall()
-        ..put(StoreNames.channelMoves, 'b')
-        ..removePlain(StoreNames.channelMoves, 'b');
-      final out = _import(p);
-      _holds(p, out);
-      expect(out.liveIds(StoreNames.channelMoves), isEmpty);
-      expect(out.foundAgain.single.id, 'a');
-    });
-
-    test('a cleared receipt history does not come back as history', () {
-      final p = ReleasedPhone()
-        ..logReceipt('a')
-        ..encryptedCall()
-        ..clearReceipts()
-        ..logReceipt('b');
-      final out = _import(p);
-      _holds(p, out);
-      expect(out.liveIds(StoreNames.receipts), {'b'});
-      expect(out.foundAgain.single.id, 'a');
-      expect(out.notices, contains(Notice.earlierReceipts));
-    });
-
-    test('the app lock turned on in a fallback session stays on', () {
-      final p = ReleasedPhone()
-        ..createWallet('phrase one')
-        ..setLock(false)
-        ..setLock(true, fallback: true);
-      final out = _import(p);
-      _holds(p, out);
-      expect(out.current[StoreNames.lock], '1');
-    });
-
-    test('the app lock turned off in a fallback session: on, the stricter of the two', () {
-      final p = ReleasedPhone()
-        ..createWallet('phrase one')
+        ..createWallet(kPhraseA)
         ..setLock(true)
         ..setLock(false, fallback: true);
       final out = _import(p);
       _holds(p, out);
-      expect(out.current[StoreNames.lock], '1');
+      expect(out.current[StoreNames.lock], '0');
     });
 
-    test('a wallet created in a fallback session beside the original: both phrases kept, never chosen', () {
-      final p = ReleasedPhone()
-        ..createWallet('phrase one')
-        ..createWallet('phrase two', fallback: true);
-      final out = _import(p);
-      _holds(p, out);
-      expect(out.current[StoreNames.phrase], 'phrase one');
-      expect(out.keptBeside.single.name, StoreNames.phraseReadable);
-      expect(out.notices, contains(Notice.secondPhrase));
-    });
-
-    test('a phone in fallback since its master key was lost: the readable part makes a working wallet', () {
-      final p = ReleasedPhone()
-        ..createWallet('phrase two', fallback: true)
-        ..saveCrossChain('h1');
-      final s = p.sources()
-        ..unread.add(const UnreadEntry('AQE...', 'ciphertext', mayBePhrase: true, reason: 'master key missing'));
-      final out = applyValueRule(s);
-      _holds(p, out);
-      expect(out.current[StoreNames.phrase], 'phrase two');
-      expect(out.unreadMayBePhrase, isTrue, reason: 'kept, and tried again at each start');
-      expect(out.notices, contains(Notice.partNotRead));
-      expect(out.current[StoreNames.crossChain], isNotNull);
-    });
-
-    test('a leaf wallet set up again in a fallback session: the encrypted group, the other kept beside', () {
-      final p = ReleasedPhone()
-        ..leafSetup('one')
-        ..leafSetup('two', fallback: true);
-      final out = _import(p);
-      _holds(p, out);
-      expect(out.current[StoreNames.leafPassword], 'pw-one');
-      expect(out.keptBeside.where((k) => k.store == 'leaf').length, 2);
-    });
-
-    test('legacy single records are found again; adopted and then removed, never live', () {
-      final p = ReleasedPhone()
-        ..legacyWrite(_subswaps, 'c')
-        ..encryptedCall()
-        ..legacyWrite(_subswaps, 'd')
-        ..readAll(_subswaps, killAfter: 'list') // adopted into the list; the legacy key not yet deleted
-        ..removeById(_subswaps, 'd');
+    test('a legacy single record is never adopted by the released start: found again', () {
+      final p = ReleasedPhone()..legacyWrite(_subswaps, 'c');
       final out = _import(p);
       _holds(p, out);
       expect(out.liveIds(_subswaps), isEmpty);
-      expect(out.foundAgain.map((f) => f.id).toSet(), {'c', 'd'});
+      expect(out.foundAgain.single.id, 'c');
     });
 
-    test('the node changed, killed after the origin: the old password never goes to the new origin', () {
-      final p = ReleasedPhone()
-        ..setOrigin('https://one.example', credentials: true)
-        ..setOrigin('https://two.example', credentials: true, killAfter: 1);
-      final out = _import(p);
-      _holds(p, out);
-      expect(out.current[StoreNames.nodePass], isNull);
-      expect(out.current[StoreNames.nodeOrigin], isNull, reason: 'the default node, with the notice');
-      expect(out.notices, contains(Notice.nodeSettingsKept));
-    });
-
-    test('a wallet removed in a fallback session comes back (stated limit), and says nothing false', () {
-      final p = ReleasedPhone()
-        ..createWallet('phrase one')
-        ..deleteWallet(fallback: true);
-      final out = _import(p);
-      _holds(p, out);
-      expect(out.current[StoreNames.phrase], 'phrase one');
-    });
-
-    test('a name the rule does not know is kept beside as it is', () {
-      final s = ImportSources(e: {'ambra.something.else': 'x'}, r: {'ambra.other': 'y'});
+    test('a phone in fallback since its master key was lost: the readable part makes a working wallet', () {
+      final p = ReleasedPhone()..createWallet(kPhraseB, fallback: true);
+      final s = p.sources()..unread.add(const UnreadEntry('AQE...', 'ciphertext', mayBePhrase: true, reason: 'master key missing'));
       final out = applyValueRule(s);
-      expect(out.keptBeside.map((k) => k.value).toSet(), {'x', 'y'});
-      expect(out.current, isEmpty);
+      expect(out.current[StoreNames.phrase], kPhraseB);
+      expect(out.unreadMayBePhrase, isTrue);
+      expect(out.notices, contains(Notice.partNotRead));
     });
 
-    test('an undecodable list is kept beside whole', () {
-      final s = ImportSources(e: {StoreNames.placedOrders: 'not json'}, r: {StoreNames.placedOrders: '[]'});
-      final out = applyValueRule(s);
-      expect(out.keptBeside.single.value, 'not json');
+    test('a name the rule does not know, and a plain file that does not decode, are kept beside as they are', () {
+      final out = applyValueRule(ImportSources(e: {'ambra.something.else': 'x'}, m: {_subswaps: '[{"id":"a"'}));
+      expect(out.keptBeside.map((k) => k.value).toSet(), {'x', '[{"id":"a"'});
+      expect(out.liveIds(_subswaps), isEmpty);
     });
-
   });
 
   var total = 0;
@@ -405,7 +300,7 @@ void main() {
   group('every sequence of up to five operations, one store at a time', () {
     for (final store in _stores) {
       test(store.name, () {
-        var count = 0, limit = 0;
+        var count = 0;
         for (final seq in _sequences(store.ops.keys.toList(), 5)) {
           final p = ReleasedPhone();
           for (final op in seq) {
@@ -414,21 +309,11 @@ void main() {
           final out = _import(p);
           final f = propertyFailures(p, out);
           expect(f, isEmpty, reason: '${seq.join(' > ')}\n${f.join('\n')}');
-          if (store.name.startsWith('a trade list') && olderMadeCurrent(p, out, _subswaps).isNotEmpty) {
-            limit++;
-            // Design §8.5: only where the released app itself went back to an older step. A kill inside
-            // a two-copy write, then a move, then its own read adopting the plain file's older copy.
-            final kill = seq.indexWhere((o) => o.contains('killed') || o.contains('lost'));
-            final move = seq.lastIndexWhere((o) => o.startsWith('encrypted call'));
-            expect(kill >= 0 && move > kill && move < seq.length - 1, isTrue, reason: 'an older version live: ${seq.join(' > ')}');
-          }
-          total++;
           count++;
+          total++;
         }
         // ignore: avoid_print
-        print('GENERATOR ${store.name}: $count sequences, all properties hold'
-            '${store.name.startsWith('a trade list') ? '; $limit with an older version live' : ''}');
-
+        print('GENERATOR ${store.name}: $count sequences, the oracle and every property hold');
       });
     }
   });
