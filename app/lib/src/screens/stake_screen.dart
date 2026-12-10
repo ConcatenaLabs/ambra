@@ -58,6 +58,11 @@ class StakeScreen extends StatefulWidget {
 }
 
 class _StakeScreenState extends State<StakeScreen> {
+  /// setState for this screen's port, while it is on the screen.
+  void _set(VoidCallback f) {
+    if (mounted) setState(f);
+  }
+
   final _amount = TextEditingController();
   final _poolKey = GlobalKey<_PoolSectionState>();
   final _stakesKey = GlobalKey<_StakesSectionState>();
@@ -221,96 +226,9 @@ class _StakeScreenState extends State<StakeScreen> {
     if (atoms >= (BigInt.one << 64)) return _snack('Amount is too large');
     final key = _stakerKey;
     if (key == null) return _snack('Staker key not ready; try again');
-    // No staking step's review before this session has read the network's fees: the stake's fee is
-    // priced from them, and the review must not run ahead of a figure it cannot know.
-    setState(() => _status = StakeWords.ratesReading);
-    try {
-      await ApiClient.feeRates();
-      if (mounted) setState(() => _status = null);
-    } catch (_) {
-      if (mounted) setState(() => _status = StakeWords.ratesFailed);
-      return;
-    }
-    if (!mounted) return;
-    // What the stake moves, and a margin for its fee when the fee is paid in tSEQ.
-    final need = atoms + _stakeFeeMargin;
-    if (plain) {
-      setState(() => _busy = true);
-      try {
-        await ensureOnChain(
-          asset: SeqAssets.policy,
-          ticker: 'tSEQ',
-          precision: 8,
-          need: need,
-          onChain: _onChainTseq,
-          purpose: StakeWords.purposeStake,
-          say: (t) {
-            if (mounted) setState(() => _status = t);
-          },
-        );
-      } on OnChainRefusal catch (e) {
-        if (mounted) setState(() => _status = e.message);
-        return;
-      } catch (e) {
-        if (mounted) setState(() => _status = friendlyError(e));
-        return;
-      } finally {
-        if (mounted) setState(() => _busy = false);
-      }
-      if (!mounted) return;
-      setState(() => _status = null);
-    } else if (_tseq <= atoms) {
-      return _snack('Not enough tSEQ. You need the staked amount plus a network fee.');
-    }
-
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (_) => AlertDialog(
-        backgroundColor: AmbraColors.panel,
-        title: Text(plain ? StakeWords.reviewTitle(formatAtoms(atoms.toString(), 8)) : 'Confirm stake', style: AmbraText.title),
-        content: Text(
-          plain
-              ? StakeWords.reviewBody
-              : 'Stake ${formatAtoms(atoms.toString(), 8)} tSEQ to staker key '
-                  '${key.substring(0, 16)}…\n\n'
-                  'Staked tSEQ counts in your balance but cannot be spent: it is locked for about 15 days. '
-                  'After that you can unbond it here, and it returns to your wallet about two weeks later.',
-          style: AmbraText.muted,
-        ),
-        actions: [
-          GhostButton(label: 'Cancel', onPressed: () => Navigator.pop(context, false)),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Stake', style: TextStyle(color: AmbraColors.amber2, fontWeight: FontWeight.w700)),
-          ),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
-
-    setState(() => _busy = true);
-    try {
-      // The stake moves tSEQ, so its fee follows the wallet rule from there: in tSEQ when the node
-      // accepts it and more is held than is staked, else in the accepted asset whose largest coin
-      // covers the most fees.
-      final txid = await authorizeBuildBroadcast((m) async => core.buildStakeTx(
-            mnemonic: m,
-            esploraUrl: Backend.esplora,
-            stakerPubkey: key,
-            csv: _unbondCsv,
-            satoshi: atoms,
-            feeAsset: await walletFeeParam(m, moved: SeqAssets.policy, movedAtoms: atoms),
-          ));
-      if (mounted) {
-        _amount.clear();
-        _snack(DevMode.instance.on ? 'Staked · ${txid.substring(0, 16)}…' : StakeWords.staked(formatAtoms(atoms.toString(), 8)));
-        _load();
-      }
-    } catch (e) {
-      if (mounted) _snack('Stake failed: ${friendlyError(e)}');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
+    // No review before this session has read the network's fees; then the tSEQ on the chain (with
+    // a margin for the fee when it is paid in tSEQ), the review, the send ([bondFlow]).
+    await bondFlow(_BondScreenPort(this, key), atoms, margin: _stakeFeeMargin);
   }
 
   Widget _section(String title, String body, {Key? key}) => Padding(
@@ -433,6 +351,114 @@ class _StakeScreenState extends State<StakeScreen> {
   }
 }
 
+/// The Stake screen's [BondPort].
+class _BondScreenPort implements BondPort {
+  _BondScreenPort(this.s, this.key);
+  final _StakeScreenState s;
+  final String key;
+
+  @override
+  bool get plain => !DevMode.instance.on;
+
+  @override
+  Future<bool> readRates() async {
+    s._set(() => s._status = StakeWords.ratesReading);
+    try {
+      await ApiClient.feeRates();
+      s._set(() => s._status = null);
+      return s.mounted;
+    } catch (_) {
+      s._set(() => s._status = StakeWords.ratesFailed);
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> moveOut(BigInt need) async {
+    s._set(() => s._busy = true);
+    try {
+      await ensureOnChain(
+        asset: SeqAssets.policy,
+        ticker: 'tSEQ',
+        precision: 8,
+        need: need,
+        onChain: s._onChainTseq,
+        purpose: StakeWords.purposeStake,
+        say: (t) => s._set(() => s._status = t),
+      );
+    } on OnChainRefusal catch (e) {
+      s._set(() => s._status = e.message);
+      return false;
+    } catch (e) {
+      s._set(() => s._status = friendlyError(e));
+      return false;
+    } finally {
+      s._set(() => s._busy = false);
+    }
+    s._set(() => s._status = null);
+    return s.mounted;
+  }
+
+  @override
+  bool holdsMoreThan(BigInt atoms) => s._tseq > atoms;
+
+  @override
+  Future<bool> review(BigInt atoms) async {
+    if (!s.mounted) return false;
+    final ok = await showDialog<bool>(
+        context: s.context,
+        builder: (_) => AlertDialog(
+          backgroundColor: AmbraColors.panel,
+          title: Text(plain ? StakeWords.reviewTitle(formatAtoms(atoms.toString(), 8)) : 'Confirm stake', style: AmbraText.title),
+          content: Text(
+            plain
+                ? StakeWords.reviewBody
+                : 'Stake ${formatAtoms(atoms.toString(), 8)} tSEQ to staker key '
+                    '${key.substring(0, 16)}…\n\n'
+                    'Staked tSEQ counts in your balance but cannot be spent: it is locked for about 15 days. '
+                    'After that you can unbond it here, and it returns to your wallet about two weeks later.',
+            style: AmbraText.muted,
+          ),
+          actions: [
+            GhostButton(label: 'Cancel', onPressed: () => Navigator.pop(s.context, false)),
+            TextButton(
+              onPressed: () => Navigator.pop(s.context, true),
+              child: const Text('Stake', style: TextStyle(color: AmbraColors.amber2, fontWeight: FontWeight.w700)),
+            ),
+          ],
+        ),
+      );
+    return ok == true && s.mounted;
+  }
+
+  @override
+  Future<void> send(BigInt atoms) async {
+    s._set(() => s._busy = true);
+    try {
+      final txid = await authorizeBuildBroadcast((m) async => core.buildStakeTx(
+            mnemonic: m,
+            esploraUrl: Backend.esplora,
+            stakerPubkey: key,
+            csv: _unbondCsv,
+            satoshi: atoms,
+            feeAsset: await walletFeeParam(m, moved: SeqAssets.policy, movedAtoms: atoms),
+          ));
+      if (s.mounted) {
+        s._amount.clear();
+        s._snack(DevMode.instance.on ? 'Staked · ${txid.substring(0, 16)}…' : StakeWords.staked(formatAtoms(atoms.toString(), 8)));
+        s._load();
+      }
+    } catch (e) {
+      if (s.mounted) s._snack('Stake failed: ${friendlyError(e)}');
+    } finally {
+      s._set(() => s._busy = false);
+    }
+  }
+
+  @override
+  void say(String words) => s._snack(words);
+}
+
 class _Kv extends StatelessWidget {
   const _Kv(this.k, this.v);
   final String k;
@@ -467,6 +493,11 @@ class StakesSection extends StatefulWidget {
 }
 
 class _StakesSectionState extends State<StakesSection> {
+  /// setState for this section's port, while it is on the screen.
+  void _set(VoidCallback f) {
+    if (mounted) setState(f);
+  }
+
   StakeHoldings get _h => StakeHoldings.instance;
   bool _loading = true;
   String? _busy; // txid of the stake being acted on
@@ -556,81 +587,8 @@ class _StakesSectionState extends State<StakesSection> {
   /// Take back [s] (unbond it), after its one confirmation. Whether it was sent.
   Future<bool> takeBack(core.StakeEntry s) => _step(s, unbond: true);
 
-  Future<bool> _step(core.StakeEntry s, {required bool unbond}) async {
-    final amount = '${formatAtoms(s.value.toString(), 8)} tSEQ';
-    final plain = widget.plain;
-    final n = formatAtoms(s.value.toString(), 8);
-    // No staking step's review before today's rate for tSEQ is read: it prices the step's fee.
-    final core.FeeAsset fee;
-    try {
-      fee = await poolFeeParam();
-    } catch (e) {
-      if (mounted) await showPlainNotice(context, StakeWords.refusedTitle, refusalText(e) ?? StakeWords.ratesFailed);
-      return false;
-    }
-    if (!mounted) return false;
-    final ok = plain
-        ? (unbond
-            ? await _confirm(StakeWords.takeBackTitle(n), StakeWords.takeBackBody, StakeWords.takeBack)
-            : await _confirm(StakeWords.returnTitle(n), StakeWords.returnBody, StakeWords.returnToWallet))
-        : unbond
-        ? await _confirm(
-            'Unbond $amount?',
-            'It stops counting as stake once this confirms, and returns to your wallet about two '
-                'weeks later (2,016 Bitcoin blocks), when you can move it back here. The network '
-                'fee, at most 1% of the stake, is taken from it.',
-            'Unbond')
-        : await _confirm(
-            'Return $amount to your wallet?',
-            'The unbonding period is over: this moves it back into your wallet, where it can be '
-                'spent. The network fee is taken from it.',
-            'Return');
-    if (!ok || !mounted) return false;
-    if (!await WalletRepository.instance.requirePaymentAuth()) {
-      _snack('Authentication failed or cancelled.');
-      return false;
-    }
-    final m = await WalletRepository.instance.readMnemonic();
-    if (m == null) return false;
-    setState(() => _busy = s.txid);
-    try {
-      final raw = unbond
-          ? await core.buildUnbond(
-              mnemonic: m,
-              esploraUrl: Backend.esplora,
-              anchorUrl: Backend.anchorBase,
-              txid: s.txid,
-              vout: s.vout,
-              fee: fee)
-          : await core.buildUnbondClaim(
-              mnemonic: m,
-              esploraUrl: Backend.esplora,
-              anchorUrl: Backend.anchorBase,
-              txid: s.txid,
-              vout: s.vout,
-              fee: fee);
-      final txid = await core.broadcastStakeStep(esploraUrl: Backend.esplora, txHex: raw);
-      // A stake set to be taken back keeps its reminder through its unbonding, so that its return
-      // is shown when due; once returned, it is done.
-      if (isFlagged(s, _flagged)) {
-        final r = await PrefsIdleAnswers.reminders();
-        if (unbond) {
-          await followUnbond(r, s, txid);
-        } else {
-          await unflag(r, [stakeId(s), s.txid]);
-        }
-        await reloadFlags();
-      }
-      _snack(plain ? (unbond ? StakeWords.takeBack : StakeWords.returnToWallet) : '${unbond ? 'Unbonding' : 'Returning to your wallet'} · ${txid.substring(0, 16)}…');
-      await _load();
-      return true;
-    } catch (e) {
-      _snack('Failed: ${friendlyError(e)}');
-      return false;
-    } finally {
-      if (mounted) setState(() => _busy = null);
-    }
-  }
+  Future<bool> _step(core.StakeEntry s, {required bool unbond}) =>
+      stakeStepFlow(_StakeStepScreenPort(this, s), unbond: unbond);
 
   @override
   Widget build(BuildContext context) {
@@ -700,6 +658,94 @@ class _StakesSectionState extends State<StakesSection> {
 }
 
 /// A pool as the public board reports it.
+/// The Stake screen's [StakeStepPort] for one stake [e].
+class _StakeStepScreenPort implements StakeStepPort {
+  _StakeStepScreenPort(this.s, this.e);
+  final _StakesSectionState s;
+  final core.StakeEntry e;
+
+  @override
+  Future<core.FeeAsset?> rates() async {
+    try {
+      return await poolFeeParam();
+    } catch (err) {
+      if (s.mounted) await showPlainNotice(s.context, StakeWords.refusedTitle, refusalText(err) ?? StakeWords.ratesFailed);
+      return null;
+    }
+  }
+
+  @override
+  Future<bool> review({required bool unbond}) async {
+    if (!s.mounted) return false;
+    final amount = '${formatAtoms(e.value.toString(), 8)} tSEQ';
+    final plain = s.widget.plain;
+    final n = formatAtoms(e.value.toString(), 8);
+    return plain
+        ? (unbond
+            ? await s._confirm(StakeWords.takeBackTitle(n), StakeWords.takeBackBody, StakeWords.takeBack)
+            : await s._confirm(StakeWords.returnTitle(n), StakeWords.returnBody, StakeWords.returnToWallet))
+        : unbond
+        ? await s._confirm(
+            'Unbond $amount?',
+            'It stops counting as stake once this confirms, and returns to your wallet about two '
+                'weeks later (2,016 Bitcoin blocks), when you can move it back here. The network '
+                'fee, at most 1% of the stake, is taken from it.',
+            'Unbond')
+        : await s._confirm(
+            'Return $amount to your wallet?',
+            'The unbonding period is over: this moves it back into your wallet, where it can be '
+                'spent. The network fee is taken from it.',
+            'Return');
+  }
+
+  @override
+  Future<bool> authenticate() => WalletRepository.instance.requirePaymentAuth();
+
+  @override
+  Future<String> build(core.FeeAsset fee, {required bool unbond}) async {
+    final m = await WalletRepository.instance.readMnemonic();
+    if (m == null) throw StateError('wallet unavailable');
+    s._set(() => s._busy = e.txid);
+    return unbond
+        ? core.buildUnbond(
+            mnemonic: m, esploraUrl: Backend.esplora, anchorUrl: Backend.anchorBase, txid: e.txid, vout: e.vout, fee: fee)
+        : core.buildUnbondClaim(
+            mnemonic: m, esploraUrl: Backend.esplora, anchorUrl: Backend.anchorBase, txid: e.txid, vout: e.vout, fee: fee);
+  }
+
+  @override
+  Future<String> broadcast(String raw) async {
+    try {
+      return await core.broadcastStakeStep(esploraUrl: Backend.esplora, txHex: raw);
+    } finally {
+      s._set(() => s._busy = null);
+    }
+  }
+
+  @override
+  Future<void> after(String txid, {required bool unbond}) async {
+    // A stake set to be taken back keeps its reminder through its unbonding, so that its return
+    // is shown when due; once returned, it is done.
+    if (isFlagged(e, s._flagged)) {
+      final r = await PrefsIdleAnswers.reminders();
+      if (unbond) {
+        await followUnbond(r, e, txid);
+      } else {
+        await unflag(r, [stakeId(e), e.txid]);
+      }
+      await s.reloadFlags();
+    }
+    final plain = s.widget.plain;
+    s._snack(plain
+        ? (unbond ? StakeWords.takeBack : StakeWords.returnToWallet)
+        : '${unbond ? 'Unbonding' : 'Returning to your wallet'} · ${txid.substring(0, 16)}…');
+    await s._load();
+  }
+
+  @override
+  void say(String words) => s._snack(words);
+}
+
 class _Pool {
   _Pool(this.signer, this.weight, this.delegators, this.payout, this.reliability,
       this.eligible, this.pendingBlocks, this.pendingMode, this.declared, this.policyInForce);
@@ -844,6 +890,350 @@ PoolState boardReadState(PoolState st, {required bool boardRead}) =>
 /// stops a step whose review did not say so; nothing else changes the step.
 bool shareStillAsShown(PoolShare? now, {required bool shownLarge}) => shownLarge || !(now?.overThird ?? false);
 
+/// What Confirm may do with a reviewed step ([confirmStep]).
+enum ConfirmVerdict {
+  /// Build, note and send it.
+  send,
+
+  /// Show the review again with the new facts.
+  again,
+
+  /// The state no longer allows the step: nothing is sent.
+  notNow,
+
+  /// The prompt for the PIN or fingerprint was not passed: nothing is sent.
+  cancelled,
+}
+
+/// Confirm, as the staking rule has it. The state read again ([read]) must still allow the step
+/// ([allowed]) and be the state its review was made from ([holds]). Then the person authenticates
+/// ([authenticate]: the prompt for the PIN or fingerprint, open as long as the person leaves it; none
+/// for a step that asks for none), and after that pause the state is read and held against the
+/// review once more. Only [ConfirmVerdict.send] lets the step be built, noted and sent; what follows
+/// it (building, signing, the note and the broadcast) has no person in it, and the core's own scan
+/// when it builds a join refuses a step of this key that arrived since and the family does not name.
+Future<(ConfirmVerdict, PoolState?)> confirmStep({
+  required Future<PoolState> Function() read,
+  required bool Function(PoolState now) allowed,
+  required bool Function(PoolState now) holds,
+  Future<bool> Function()? authenticate,
+}) async {
+  ConfirmVerdict? judge(PoolState now) => !allowed(now) ? ConfirmVerdict.notNow : (holds(now) ? null : ConfirmVerdict.again);
+  var now = await read();
+  final first = judge(now);
+  if (first != null) return (first, now);
+  if (authenticate == null) return (ConfirmVerdict.send, now);
+  if (!await authenticate()) return (ConfirmVerdict.cancelled, now);
+  now = await read();
+  return (judge(now) ?? ConfirmVerdict.send, now);
+}
+
+/// Whether a move or a leave reviewed from [reviewed] may be sent now that the state reads [now]:
+/// the same row, on the same record in force.
+bool stepReviewHolds(PoolState reviewed, PoolState now) =>
+    reviewed.row == now.row && reviewed.record?.txid == now.record?.txid;
+
+/// How a step with a pool ended ([joinFlow], [moveFlow], [leaveFlow]).
+enum StepEnd {
+  /// Sent (or its answer lost), or refused by the node with its sentence said.
+  done,
+
+  /// Nothing sent, and nothing more to do: said already, or the person stopped.
+  stopped,
+
+  /// Changed since its review: said, then reviewed again with today's figures.
+  again,
+
+  /// Reviewed again with no word said (a payment moved out of the Ark is now on the chain).
+  fresh,
+}
+
+/// A step's review, as its confirmation shows it: title, body, rows, a line after them, the button.
+class PoolReview {
+  const PoolReview(
+      {required this.key, required this.title, required this.body, required this.rows, this.after, required this.action});
+  final String key;
+  final String title;
+  final String body;
+  final List<(String, String)> rows;
+  final String? after;
+  final String action;
+}
+
+/// Everything a step with a pool reaches outside itself: the node and the core, the confirmation,
+/// the prompt for the PIN or fingerprint, the notes, the words said. The Stake screen gives the real
+/// ones; a test gives its own and reads what each flow did, in order.
+abstract class PoolStepPort {
+  bool get plain;
+  Future<core.FeeAsset?> rates();
+  Future<PoolState> readNow();
+  Future<bool> authenticate();
+  Future<bool> review(PoolReview r);
+  PoolShare? shareOf(String target);
+  Future<bool> feeHolds(String raw, core.FeeAsset now);
+  Future<void> refuse(String words);
+  Future<void> failed(Object e);
+  Future<NoteStore> notes();
+  Future<String> stakerKey();
+  Future<void> rememberSigner(String signer);
+  Future<String> buildSpend(String? rotateTo, core.FeeAsset fee);
+  Future<BigInt> feeOf(String raw);
+  Future<String> txIdOf(String raw);
+  Future<int?> expiryOf(String raw);
+  Future<core.StepSent> sendStep(String raw);
+  Future<void> capFor(String txid, BigInt most, int? at);
+  Future<core.JoinPlan> joinPlan(core.FeeAsset fee, List<core.FamilyJoin> family);
+  Future<BigInt?> moveOutNeed(core.JoinPlan plan);
+  Future<bool> moveOut(BigInt need);
+  Future<core.JoinBuilt> buildJoin(String target, core.JoinPlan plan, core.FeeAsset fee, List<core.FamilyJoin> family);
+  Future<core.JoinSent> sendJoin(core.JoinBuilt built, List<core.FamilyJoin> family);
+
+  /// The one sentence a refused join adds under its row, until a reading at a later block.
+  void answered(String sentence);
+
+  /// The step went out (or its answer was lost): said, and the screen read again.
+  Future<void> sent(String words);
+}
+
+String _atoms(BigInt atoms) => formatAtoms(atoms.toString(), 8);
+
+/// Whether a refusal is the core's "changed since its review".
+bool isStepChanged(Object e) => (refusalText(e) ?? '').startsWith('Something changed since this was shown');
+
+/// Confirm for a step ([confirmStep]) through [p]: the words said when nothing may be sent.
+Future<ConfirmVerdict> confirmThrough(PoolStepPort p, PoolState reviewed, {String? recordTxid}) async {
+  final join = recordTxid == null;
+  final (verdict, now) = await confirmStep(
+    read: p.readNow,
+    allowed: (s) => join ? (s.canJoin || s.canJoinAgain) : (s.canMoveOrLeave && s.record?.txid == recordTxid),
+    holds: (s) => join ? joinReviewHolds(reviewed, s) : stepReviewHolds(reviewed, s),
+    authenticate: join ? p.authenticate : null,
+  );
+  if (verdict == ConfirmVerdict.notNow) {
+    await p.refuse(now?.phase == PoolPhase.unknown ? StakeWords.couldNotRead : StakeWords.stepNotNow);
+  } else if (verdict == ConfirmVerdict.cancelled) {
+    await p.failed(Exception('Authentication failed or cancelled.'));
+  }
+  return verdict;
+}
+
+/// A join to [target] from the state [st] its review is made from: today's rate read first (it prices
+/// the review), planned (from every live family's coins, R3), reviewed, then Confirm ([confirmThrough]: read again, the prompt,
+/// read again), then authenticated build, the note written whole, and the send of exactly what was
+/// built and noted, with the family. An answer adds one sentence and never touches the note.
+Future<StepEnd> joinFlow(PoolStepPort p, {required PoolState st, required String target}) async {
+  final plain = p.plain;
+  final fee = await p.rates();
+  if (fee == null) return StepEnd.stopped;
+  final family = st.canJoinAgain ? st.family : const <core.FamilyJoin>[];
+  final core.JoinPlan plan;
+  final BigInt? moveOutNeed;
+  try {
+    plan = await p.joinPlan(fee, family);
+    moveOutNeed = await p.moveOutNeed(plan);
+  } catch (e) {
+    await p.failed(e);
+    return StepEnd.stopped;
+  }
+  // A payment the chain cannot make now, with nothing to move out of the Ark: said, and no review.
+  final cannotPay = plan.paymentRefused;
+  if (plan.coin == null && plan.paymentCoins.isEmpty && moveOutNeed == null) {
+    await (cannotPay != null ? p.failed(cannotPay) : p.refuse(StakeWords.stepNotNow));
+    return StepEnd.stopped;
+  }
+  final name = StakeWords.poolName(target);
+  final share = p.shareOf(target);
+  final shownLarge = share?.overThird ?? false;
+  final ok = await p.review(PoolReview(
+    key: 'joinConfirm',
+    title: plain ? StakeWords.joinTitle(name) : 'Delegate to this pool?',
+    body: [
+      plain
+          ? StakeWords.joinBody
+          : 'Your stake’s block-signing rights go to ${target.length >= 16 ? target.substring(0, 16) : target}…\n\n'
+              'Your stake does NOT move, and this pool can never spend it: only this wallet can. '
+              'The amount kept with the pool is a separate coin of this wallet’s staking key; it comes '
+              'back when you leave.\n\n'
+              'What you are trusting it for is the reward. Check what it has committed to paying.',
+      if (moveOutNeed != null) StakeWords.joinMovesOut,
+    ].join('\n\n'),
+    rows: joinReviewRows(plan, share: share),
+    action: plain ? StakeWords.join : 'Delegate',
+  ));
+  if (!ok) return StepEnd.stopped;
+  // Today's rate, for the core: the fees shown are paid while they clear the network's minimum at
+  // it; past that the step is refused and reviewed again.
+  final now = await p.rates();
+  if (now == null) return StepEnd.stopped;
+  // The payment's tSEQ moved out of the Ark first: then reviewed again with its coins and its fee.
+  if (moveOutNeed != null) return await p.moveOut(moveOutNeed) ? StepEnd.fresh : StepEnd.stopped;
+  // Confirm sends only what was reviewed against the state as it is now, read again after the
+  // prompt for the PIN or fingerprint.
+  final verdict = await confirmThrough(p, st);
+  if (verdict == ConfirmVerdict.again) return StepEnd.again;
+  if (verdict != ConfirmVerdict.send) return StepEnd.stopped;
+  if (!shareStillAsShown(p.shareOf(target), shownLarge: shownLarge)) return StepEnd.again;
+  await p.rememberSigner(target);
+  try {
+    final key = await p.stakerKey();
+    final notes = await p.notes();
+    // Built and signed, nothing sent (the core's own scan refuses a step that arrived since).
+    final built = await p.buildJoin(target, plan, now, family);
+    // The note written whole before anything is sent: the record's id and coin, the payment that
+    // made that coin and its coins, the last block.
+    await noteBuiltJoin(notes, key: key, signer: target, at: st.tip, built: built, family: family);
+    // Exactly the bytes built and noted, checked against the note and the family first (R1, R3).
+    final out = await p.sendJoin(built, family);
+    final reason = out.reason;
+    if (reason != null) {
+      p.answered(out.conflict ? StakeWords.earlierWaits : StakeWords.notTaken(StakeWords.reasonWords(reason)));
+      return StepEnd.done;
+    }
+    await p.sent(out.recordOutcome == core.StepOutcome.unknown
+        ? StakeWords.sentNotSure
+        : plain
+            ? StakeWords.joined(name)
+            : 'Delegated · ${out.record.txid.length >= 16 ? out.record.txid.substring(0, 16) : out.record.txid}…');
+    return StepEnd.done;
+  } catch (e) {
+    if (isStepChanged(e)) return StepEnd.again;
+    await p.failed(e);
+    return StepEnd.stopped;
+  }
+}
+
+/// A move of the record in force [d] to [target], from the state [st]: today's rate read first, built
+/// before its review (so a
+/// move the membership cannot pay is refused then), reviewed, its fee checked at today's rate,
+/// Confirm's reading, the pool's share read again, noted, then sent.
+Future<StepEnd> moveFlow(PoolStepPort p, {required PoolState st, required core.DelegationRecord d, required String target}) async {
+  final plain = p.plain;
+  final fee = await p.rates();
+  if (fee == null) return StepEnd.stopped;
+  final name = StakeWords.poolName(target);
+  final String raw;
+  final BigInt paid;
+  try {
+    raw = await p.buildSpend(target, fee);
+    paid = await p.feeOf(raw);
+  } catch (e) {
+    await p.failed(e);
+    return StepEnd.stopped;
+  }
+  final share = p.shareOf(target);
+  final ok = await p.review(PoolReview(
+    key: 'moveConfirm',
+    title: plain ? StakeWords.moveTitle(name) : 'Move to this pool?',
+    body: plain
+        ? StakeWords.moveBody
+        : 'Your stake’s block-signing rights go to ${target.length >= 16 ? target.substring(0, 16) : target}… instead. '
+            'Your stake does NOT move; the fee comes out of what is kept with the pool.',
+    rows: [
+      (StakeWords.rowFee, StakeWords.moveFee(_atoms(paid))),
+      (StakeWords.rowKept, StakeWords.keptAfter(_atoms(d.value - paid))),
+      if (share != null && share.overThird) (StakeWords.rowPoolSize, StakeWords.poolLarge(share.pct)),
+      (StakeWords.rowStake, StakeWords.rowStakeValue),
+    ],
+    action: plain ? StakeWords.move : 'Move',
+  ));
+  if (!ok) return StepEnd.stopped;
+  final today = await p.rates();
+  if (today == null) return StepEnd.stopped;
+  if (!await p.feeHolds(raw, today)) return StepEnd.again;
+  final verdict = await confirmThrough(p, st, recordTxid: d.txid);
+  if (verdict == ConfirmVerdict.again) return StepEnd.again;
+  if (verdict != ConfirmVerdict.send) return StepEnd.stopped;
+  if (!shareStillAsShown(p.shareOf(target), shownLarge: share?.overThird ?? false)) return StepEnd.again;
+  await p.rememberSigner(target);
+  try {
+    final key = await p.stakerKey();
+    final notes = await p.notes();
+    // Noted before it is sent: a step that may be out is never taken for one that is not.
+    await noteSent(notes,
+        key: key,
+        txid: await p.txIdOf(raw),
+        expiry: await p.expiryOf(raw),
+        kind: 'move',
+        signer: target,
+        coin: '${d.txid}:${d.vout}',
+        at: st.tip);
+    // A refusal never changes the note's life: the screen shows where things stand.
+    final step = await p.sendStep(raw);
+    await p.sent(!step.surely
+        ? StakeWords.sentNotSure
+        : plain
+            ? StakeWords.moved(name)
+            : 'Moving pool · ${step.txid.length >= 16 ? step.txid.substring(0, 16) : step.txid}…');
+    return StepEnd.done;
+  } catch (e) {
+    await p.failed(e);
+    return StepEnd.stopped;
+  }
+}
+
+/// A leave of the record in force [d], from the state [st]: today's rate read first, built before
+/// its review (a leave the membership cannot pay is refused then, in full), reviewed with the most
+/// the speed-up may add, its fee checked at today's rate, Confirm's reading, the speed-up's cap set
+/// and the note written, then sent.
+Future<StepEnd> leaveFlow(PoolStepPort p, {required PoolState st, required core.DelegationRecord d}) async {
+  final plain = p.plain;
+  final fee = await p.rates();
+  if (fee == null) return StepEnd.stopped;
+  final String raw;
+  final BigInt paid;
+  try {
+    raw = await p.buildSpend(null, fee);
+    paid = await p.feeOf(raw);
+  } catch (e) {
+    await p.failed(e);
+    return StepEnd.stopped;
+  }
+  final most = leaveSpeedUpMost(rate: fee.rate, paid: paid);
+  final ok = await p.review(PoolReview(
+    key: 'leaveConfirm',
+    title: plain ? StakeWords.leaveTitle : 'Leave this pool?',
+    body: plain
+        ? StakeWords.leaveBody
+        : 'Your stake’s weight counts for you again from the next confirmation, and the pool loses it.\n\n'
+            'This does NOT unstake: your stake was never moved by delegating and is not moved now.',
+    rows: [
+      (StakeWords.rowBack, StakeWords.leaveBack(_atoms(d.value - paid))),
+      (StakeWords.rowFee, '${_atoms(paid)} tSEQ'),
+      (StakeWords.rowStake, StakeWords.rowStakeStays),
+    ],
+    // One line: the most the wallet's speed-up may add while it waits.
+    after: StakeWords.leaveSpeedUp(_atoms(most)),
+    action: 'Leave',
+  ));
+  if (!ok) return StepEnd.stopped;
+  final today = await p.rates();
+  if (today == null) return StepEnd.stopped;
+  if (!await p.feeHolds(raw, today)) return StepEnd.again;
+  final verdict = await confirmThrough(p, st, recordTxid: d.txid);
+  if (verdict == ConfirmVerdict.again) return StepEnd.again;
+  if (verdict != ConfirmVerdict.send) return StepEnd.stopped;
+  try {
+    final key = await p.stakerKey();
+    final notes = await p.notes();
+    final leaveId = await p.txIdOf(raw);
+    // The most its review showed the speed-up may add: the speed-up never pays more.
+    await p.capFor(leaveId, most, st.tip);
+    // Noted before it is sent: a step that may be out is never taken for one that is not.
+    await noteSent(notes, key: key, txid: leaveId, kind: 'leave', signer: d.signer, coin: '${d.txid}:${d.vout}', at: st.tip);
+    // A refusal never changes the note's life: the screen shows where things stand.
+    final step = await p.sendStep(raw);
+    await p.sent(!step.surely
+        ? StakeWords.sentNotSure
+        : plain
+            ? StakeWords.left
+            : 'Left the pool · ${step.txid.length >= 16 ? step.txid.substring(0, 16) : step.txid}…');
+    return StepEnd.done;
+  } catch (e) {
+    await p.failed(e);
+    return StepEnd.stopped;
+  }
+}
+
 /// Whether a join reviewed from [reviewed] may be sent as reviewed now that the state reads [now]:
 /// the same row and the same family (every join of it, by its record, coins and payment).
 bool joinReviewHolds(PoolState reviewed, PoolState now) {
@@ -857,18 +1247,23 @@ List<String> rowWords(PoolState? st) {
   if (st == null) return const [];
   final pool = StakeWords.poolName(st.pool ?? st.record?.signer);
   final leave = st.stepKind == 'leave';
-  return switch (st.row) {
-    PoolRow.couldNotRead => [StakeWords.couldNotRead],
-    PoolRow.stepWaiting => [leave ? StakeWords.leavingPool(pool) : StakeWords.movingTo(pool)],
-    PoolRow.stepUnseen => [leave ? StakeWords.leaveUnseen : StakeWords.moveUnseen, StakeWords.doItAgain],
-    PoolRow.inPool => [StakeWords.inPoolNamed(pool)],
-    PoolRow.joining => [StakeWords.joiningPool(pool)],
-    PoolRow.notInTime => [StakeWords.joinNotInTime],
-    PoolRow.paymentInBlock => [StakeWords.paymentInBlock],
-    PoolRow.paymentWaiting => [StakeWords.paymentWaiting],
-    PoolRow.joinUnseen => [StakeWords.joinUnseen],
-    PoolRow.notInPool => [StakeWords.notInPool],
-  };
+  final kept = st.keptStep;
+  return [
+    ...switch (st.row) {
+      PoolRow.couldNotRead => [st.incomplete ? StakeWords.notesIncomplete : StakeWords.couldNotRead],
+      PoolRow.stepWaiting => [leave ? StakeWords.leavingPool(pool) : StakeWords.movingTo(pool)],
+      PoolRow.stepUnseen => [leave ? StakeWords.leaveUnseen : StakeWords.moveUnseen, StakeWords.doItAgain],
+      PoolRow.inPool => [StakeWords.inPoolNamed(pool)],
+      PoolRow.joining => [StakeWords.joiningPool(pool)],
+      PoolRow.notInTime => [StakeWords.joinNotInTime],
+      PoolRow.paymentInBlock => [StakeWords.paymentInBlock],
+      PoolRow.paymentWaiting => [StakeWords.paymentWaiting],
+      PoolRow.joinUnseen => [StakeWords.joinUnseen],
+      PoolRow.notInPool => [StakeWords.notInPool],
+    },
+    // A move or a leave noted earlier that spends no record in force: one true line under the row.
+    if (kept != null) StakeWords.keptStep(kept),
+  ];
 }
 
 /// The buttons of the row of R4 shown, in the table's order. In the rows where a join can be made
@@ -878,7 +1273,7 @@ List<String> rowButtons(PoolState? st) {
   if (st == null) return const [];
   final leave = st.stepKind == 'leave';
   return switch (st.row) {
-    PoolRow.couldNotRead => [StakeWords.reload],
+    PoolRow.couldNotRead => [StakeWords.reload, if (st.incomplete) StakeWords.sendAllToSelf],
     PoolRow.stepWaiting || PoolRow.joining => const [],
     // Again, and the other step: Move again beside Leave; Leave again beside Move.
     PoolRow.stepUnseen => leave ? [StakeWords.leaveAgain, StakeWords.rowMove] : [StakeWords.moveAgain, StakeWords.rowLeave],
@@ -956,7 +1351,216 @@ Future<void> _rememberSigner(String signer) async {
   } catch (_) { /* a hint that cannot be stored simply is not used */ }
 }
 
+/// Everything a stake (a bond) reaches outside itself; the screen gives the real ones, a test its own.
+abstract class BondPort {
+  bool get plain;
+
+  /// The network's fees read for this session: false when they could not be (said).
+  Future<bool> readRates();
+
+  /// The stake's tSEQ moved out of the Ark first (default mode): false when it could not be (said).
+  Future<bool> moveOut(BigInt need);
+
+  /// Whether the wallet holds more tSEQ on the chain than [atoms] (developer mode).
+  bool holdsMoreThan(BigInt atoms);
+  Future<bool> review(BigInt atoms);
+  Future<void> send(BigInt atoms);
+  void say(String words);
+}
+
+/// A stake of [atoms]: no review before this session has read the network's fees (the stake's fee is
+/// priced from them), then its tSEQ on the chain ([margin] for its fee), the review, the send.
+Future<void> bondFlow(BondPort p, BigInt atoms, {required BigInt margin}) async {
+  if (!await p.readRates()) return;
+  if (p.plain) {
+    if (!await p.moveOut(atoms + margin)) return;
+  } else if (!p.holdsMoreThan(atoms)) {
+    return p.say('Not enough tSEQ. You need the staked amount plus a network fee.');
+  }
+  if (!await p.review(atoms)) return;
+  await p.send(atoms);
+}
+
+/// Everything taking a stake back, or returning it to the wallet, reaches outside itself.
+abstract class StakeStepPort {
+  /// Today's rate for tSEQ, which prices the step's fee: null when it could not be read (said).
+  Future<core.FeeAsset?> rates();
+  Future<bool> review({required bool unbond});
+  Future<bool> authenticate();
+  Future<String> build(core.FeeAsset fee, {required bool unbond});
+  Future<String> broadcast(String raw);
+  Future<void> after(String txid, {required bool unbond});
+  void say(String words);
+}
+
+/// Taking a stake back ([unbond]) or returning it: no review before today's rate for tSEQ is read,
+/// then the review, the prompt for the PIN or fingerprint, the build at that rate and the send.
+Future<bool> stakeStepFlow(StakeStepPort p, {required bool unbond}) async {
+  final fee = await p.rates();
+  if (fee == null) return false;
+  if (!await p.review(unbond: unbond)) return false;
+  if (!await p.authenticate()) {
+    p.say('Authentication failed or cancelled.');
+    return false;
+  }
+  try {
+    final txid = await p.broadcast(await p.build(fee, unbond: unbond));
+    await p.after(txid, unbond: unbond);
+    return true;
+  } catch (e) {
+    p.say('Failed: ${friendlyError(e)}');
+    return false;
+  }
+}
+
+/// The Stake screen's [PoolStepPort]: the node through the core, the confirmation sheet, the prompt
+/// for the PIN or fingerprint, the notes in SharedPreferences, the screen's own words.
+class _ScreenPort implements PoolStepPort {
+  _ScreenPort(this.s, this.m);
+  final _PoolSectionState s;
+  final String m;
+
+  Future<T> _busy<T>(Future<T> Function() work) async {
+    s._set(() => s._busy = true);
+    try {
+      return await work();
+    } finally {
+      s._set(() => s._busy = false);
+    }
+  }
+
+  @override
+  bool get plain => s.widget.plain;
+  @override
+  Future<core.FeeAsset?> rates() => s._rates();
+  @override
+  Future<PoolState> readNow() => s._readNow();
+  @override
+  Future<bool> authenticate() => WalletRepository.instance.requirePaymentAuth();
+  @override
+  Future<bool> review(PoolReview r) async =>
+      s.mounted &&
+      await confirmWithRows(s.context,
+          key: ValueKey(r.key), title: r.title, body: r.body, rows: r.rows, after: r.after, action: r.action);
+  @override
+  PoolShare? shareOf(String target) => s._shareOf(target);
+  @override
+  Future<bool> feeHolds(String raw, core.FeeAsset now) async {
+    try {
+      await core.stepFeeHolds(txHex: raw, rate: now.rate);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<void> refuse(String words) => s._refuse(words);
+  @override
+  Future<void> failed(Object e) => s._failed(e);
+  @override
+  Future<NoteStore> notes() => PrefsNoteStore.open();
+  @override
+  Future<String> stakerKey() => core.stakerPublicKey(mnemonic: m);
+  @override
+  Future<void> rememberSigner(String signer) => _rememberSigner(signer);
+  @override
+  Future<String> buildSpend(String? rotateTo, core.FeeAsset fee) => _busy(() async => core.buildDelegationSpend(
+      mnemonic: m, esploraUrl: Backend.esplora, rotateTo: rotateTo, probeSigners: await s._probeSigners(), fee: fee));
+  @override
+  Future<BigInt> feeOf(String raw) => core.stakeTxFee(txHex: raw);
+  @override
+  Future<String> txIdOf(String raw) => core.txIdOf(txHex: raw);
+  @override
+  Future<int?> expiryOf(String raw) => core.stakeTxExpiry(txHex: raw);
+  @override
+  Future<core.StepSent> sendStep(String raw) => _busy(() async {
+        final step = await core.sendStep(esploraUrl: Backend.esplora, txHex: raw);
+        core.viewSentTx(mnemonic: m, esploraUrl: Backend.esplora, txid: step.txid);
+        return step;
+      });
+  @override
+  Future<void> capFor(String txid, BigInt most, int? at) => SpeedUpService.instance.capFor(txid, most, at: at);
+  @override
+  Future<core.JoinPlan> joinPlan(core.FeeAsset fee, List<core.FamilyJoin> family) =>
+      _busy(() => core.joinPlan(mnemonic: m, esploraUrl: Backend.esplora, fee: fee, family: family));
+  @override
+  Future<BigInt?> moveOutNeed(core.JoinPlan plan) async =>
+      joinMoveOutNeed(plain: plain, plan: plan, onChain: plan.coin == null ? await _tseqOnChain() : null);
+  @override
+  Future<bool> moveOut(BigInt need) => _busy(() async {
+        try {
+          await ensureOnChain(
+            asset: SeqAssets.policy,
+            ticker: 'tSEQ',
+            precision: 8,
+            need: need,
+            onChain: _tseqOnChain,
+            purpose: StakeWords.purposeJoin,
+            say: (t) {
+              s._set(() => s._status = t);
+            },
+          );
+          s._set(() => s._status = null);
+          return s.mounted;
+        } on OnChainRefusal catch (e) {
+          s._set(() => s._status = e.message);
+          return false;
+        } catch (e) {
+          s._set(() => s._status = friendlyError(e));
+          return false;
+        }
+      });
+  @override
+  Future<core.JoinBuilt> buildJoin(String target, core.JoinPlan plan, core.FeeAsset fee, List<core.FamilyJoin> family) =>
+      _busy(() async {
+        // Authenticated at Confirm ([confirmStep]); the core's own scan here refuses a step that
+        // arrived since that reading and that the family does not name.
+        if (plan.coin != null) {
+          return core.buildJoinWithCoin(
+              mnemonic: m, esploraUrl: Backend.esplora, signerPubkey: target, fee: fee, plan: plan, family: family);
+        }
+        final pset = await core.buildDelegateTx(
+            mnemonic: m,
+            esploraUrl: Backend.esplora,
+            signerPubkey: target,
+            // It spends tSEQ coins only, so it pays its fee in tSEQ, at the node's rate.
+            feeAsset: fee,
+            poolFee: fee,
+            plan: plan,
+            family: family);
+        final signed = await core.signPset(mnemonic: m, pset: pset);
+        return core.buildJoinWithPayment(
+            mnemonic: m, esploraUrl: Backend.esplora, pset: signed, signerPubkey: target, fee: fee, plan: plan);
+      });
+  @override
+  Future<core.JoinSent> sendJoin(core.JoinBuilt built, List<core.FamilyJoin> family) =>
+      _busy(() => core.sendJoin(mnemonic: m, esploraUrl: Backend.esplora, built: built, family: family));
+  @override
+  void answered(String sentence) {
+    if (s.mounted) {
+      s._set(() {
+        s._after = sentence;
+        s._afterTip = s._state?.tip;
+      });
+    }
+    unawaited(s._load());
+  }
+
+  @override
+  Future<void> sent(String words) async {
+    s._snack(words);
+    await s._load();
+    await StakeHoldings.instance.refresh(m, force: true, readDelegation: false);
+  }
+}
+
 class _PoolSectionState extends State<_PoolSection> {
+  /// setState for this section's port, while it is on the screen.
+  void _set(VoidCallback f) {
+    if (mounted) setState(f);
+  }
+
   /// Join (or move to) [signer] through the usual step and its one confirmation. Whether it was sent.
   Future<bool> joinPool(String signer) async {
     if (!mounted) return false;
@@ -1117,7 +1721,6 @@ class _PoolSectionState extends State<_PoolSection> {
     if (mounted) setState(() => _status = friendlyError(e));
   }
 
-  String _t(BigInt atoms) => formatAtoms(atoms.toString(), 8);
 
   /// Today's rate for tSEQ, read now; no staking step is shown or built without it.
   Future<core.FeeAsset?> _rates() async {
@@ -1134,29 +1737,16 @@ class _PoolSectionState extends State<_PoolSection> {
     }
   }
 
-  /// Whether the step this review was for may still be taken: read again now.
-  /// At Confirm, the state read again. For a join, whether it may go on ([joinReviewHolds] against
-  /// the state its review was made from, [reviewed]): null when nothing may be sent, false when the
-  /// review must be shown again with the new facts, true to send.
-  Future<bool?> _stillAllowed({required bool join, String? recordTxid, PoolState? reviewed}) async {
+  /// The state as it is now, the pool board read again with it ([readPoolStateLive]).
+  Future<PoolState> _readNow() async {
     final m = await WalletRepository.instance.readMnemonic();
-    if (m == null) return null;
+    if (m == null) return const PoolState(PoolRow.couldNotRead);
     final boardRead = await _readBoard();
     final st = boardReadState(await readPoolStateLive(m, await _probeSigners()), boardRead: boardRead);
     if (mounted) setState(() => _state = st);
-    final ok = join ? (st.canJoin || st.canJoinAgain) : (st.canMoveOrLeave && st.record?.txid == recordTxid);
-    if (!ok) {
-      await _refuse(st.phase == PoolPhase.unknown ? StakeWords.couldNotRead : StakeWords.stepNotNow);
-      return null;
-    }
-    if (join && reviewed != null && !joinReviewHolds(reviewed, st)) return false;
-    return true;
+    return st;
   }
 
-  /// After [_stillAllowed] read the board again: whether the pool's share still lets the step go on
-  /// as reviewed ([shareStillAsShown]).
-  bool _shareHolds(String target, {required bool shownLarge}) =>
-      shareStillAsShown(_shareOf(target), shownLarge: shownLarge);
 
   /// The way out of a live join family (the quiet third choice of its rows), or of tSEQ a join
   /// cannot spend: all of the wallet's tSEQ sent to its own address in the clear, through the Send
@@ -1171,27 +1761,12 @@ class _PoolSectionState extends State<_PoolSection> {
     }
   }
 
-  /// Whether a built move or leave still pays at least the network's minimum at today's rate. A
-  /// rate that cannot be read stops the step ([_rates] says so).
-  Future<bool> _feeStillHolds(String raw) async {
-    final now = await _rates();
-    if (now == null || !mounted) return false;
-    try {
-      await core.stepFeeHolds(txHex: raw, rate: now.rate);
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
-
   /// A step that changed since its review: said, then reviewed again with today's figures.
   Future<bool> _again() async {
     await _refuse(StakeWords.stepChanged);
     if (!mounted) return false;
     return _delegate();
   }
-
-  bool _isChanged(Object e) => (refusalText(e) ?? '').startsWith('Something changed since this was shown');
 
   Future<bool> _delegate() async {
     final plain = widget.plain;
@@ -1214,249 +1789,24 @@ class _PoolSectionState extends State<_PoolSection> {
       await _refuse(st?.phase == PoolPhase.unknown ? StakeWords.couldNotRead : StakeWords.stepNotNow);
       return false;
     }
-    // A live family: the join is made again from its coins (R3).
-    final family = st.canJoinAgain ? st.family : const <core.FamilyJoin>[];
     final m = await WalletRepository.instance.readMnemonic();
     if (m == null || !mounted) return false;
-    final fee = await _rates();
-    if (fee == null || !mounted) return false;
-    if (st.canMoveOrLeave) return _move(m, target, fee);
-
-    // A first membership, as its review shows it ([core.JoinPlan]): a coin already at the staking
-    // address, or else a payment; what is kept with the pool; the fees. When the payment's tSEQ is
-    // in the Ark it is moved out after the join is confirmed, and the review says so.
-    final core.JoinPlan plan;
-    BigInt? moveOutNeed;
-    setState(() => _busy = true);
-    try {
-      plan = await core.joinPlan(mnemonic: m, esploraUrl: Backend.esplora, fee: fee, family: family);
-      moveOutNeed = joinMoveOutNeed(plain: plain, plan: plan, onChain: plan.coin == null ? await _tseqOnChain() : null);
-    } catch (e) {
-      await _failed(e);
-      return false;
-    } finally {
-      if (mounted) setState(() => _busy = false);
+    final port = _ScreenPort(this, m);
+    final StepEnd end;
+    if (st.canMoveOrLeave) {
+      end = await moveFlow(port, st: st, d: d!, target: target);
+    } else {
+      end = await joinFlow(port, st: st, target: target);
     }
     if (!mounted) return false;
-    // A payment the chain cannot make now, with nothing to move out of the Ark: said, and no review.
-    final cannotPay = plan.paymentRefused;
-    if (plan.coin == null && plan.paymentCoins.isEmpty && moveOutNeed == null) {
-      await (cannotPay != null ? _failed(cannotPay) : _refuse(StakeWords.stepNotNow));
-      return false;
-    }
-    final name = StakeWords.poolName(target);
-    final shownLarge = _shareOf(target)?.overThird ?? false;
-    final ok = await confirmWithRows(
-      context,
-      key: const ValueKey('joinConfirm'),
-      title: plain ? StakeWords.joinTitle(name) : 'Delegate to this pool?',
-      body: [
-        plain
-            ? StakeWords.joinBody
-            : 'Your stake’s block-signing rights go to ${target.substring(0, 16)}…\n\n'
-                'Your stake does NOT move, and this pool can never spend it: only this wallet can. '
-                'The amount kept with the pool is a separate coin of this wallet’s staking key; it comes '
-                'back when you leave.\n\n'
-                'What you are trusting it for is the reward. Check what it has committed to paying.',
-        if (moveOutNeed != null) StakeWords.joinMovesOut,
-      ].join('\n\n'),
-      rows: joinReviewRows(plan, share: _shareOf(target)),
-      action: plain ? StakeWords.join : 'Delegate',
-    );
-    if (!ok || !mounted) return false;
-    // Today's rate, for the core: the fees shown are paid while they clear the network's minimum at
-    // it; past that the step is refused and reviewed again.
-    final now = await _rates();
-    if (now == null || !mounted) return false;
-
-    final need = moveOutNeed;
-    if (need != null) {
-      setState(() => _busy = true);
-      try {
-        await ensureOnChain(
-          asset: SeqAssets.policy,
-          ticker: 'tSEQ',
-          precision: 8,
-          need: need,
-          onChain: _tseqOnChain,
-          purpose: StakeWords.purposeJoin,
-          say: (t) {
-            if (mounted) setState(() => _status = t);
-          },
-        );
-        if (mounted) setState(() => _status = null);
-      } on OnChainRefusal catch (e) {
-        if (mounted) setState(() => _status = e.message);
-        return false;
-      } catch (e) {
-        if (mounted) setState(() => _status = friendlyError(e));
-        return false;
-      } finally {
-        if (mounted) setState(() => _busy = false);
-      }
-      if (!mounted) return false;
-      // The payment is now made from the chain: reviewed again with its coins and its own fee.
-      return _delegate();
-    }
-    // Confirm sends only what was reviewed against the state as it is now: a changed row or family
-    // (another device's payment found, a family ended) shows the review again with the new facts.
-    final holds = await _stillAllowed(join: true, reviewed: st);
-    if (holds == null) return false;
-    if (!holds) return _again();
-    if (!_shareHolds(target, shownLarge: shownLarge)) return _again();
-
-    setState(() => _busy = true);
-    await _rememberSigner(target);
-    try {
-      final key = await core.stakerPublicKey(mnemonic: m);
-      final notes = await PrefsNoteStore.open();
-      // Authenticated, then both transactions built and signed, nothing sent: an error here leaves
-      // nothing to note.
-      final built = await _buildJoin(m, target, plan, now, family);
-      // The note written whole before anything is sent: the record's id and coin, the payment's id
-      // and the coins it spends, the last block. The app dying from here on leaves a note the
-      // chain's facts end.
-      await noteBuiltJoin(notes, key: key, signer: target, at: _state?.tip, built: built, family: family);
-      // Exactly the bytes built and noted, checked against the note and the family first (R1, R3).
-      final out = await core.sendJoin(mnemonic: m, esploraUrl: Backend.esplora, built: built, family: family);
-      final sent = out.record;
-      // An answer never changes a note's life: a refusal adds one sentence until a later block.
-      final reason = out.reason;
-      if (reason != null) {
-        if (mounted) {
-          setState(() {
-            _after = out.conflict ? StakeWords.earlierWaits : StakeWords.notTaken(StakeWords.reasonWords(reason));
-            _afterTip = _state?.tip;
-          });
-        }
-        await _load();
-        return false;
-      }
-      if (out.recordOutcome == core.StepOutcome.unknown) {
-        _snack(StakeWords.sentNotSure);
-        await _load();
-        return true;
-      }
-      _snack(plain ? StakeWords.joined(name) : 'Delegated · ${sent.txid.substring(0, 16)}…');
-      await _load();
-      await StakeHoldings.instance.refresh(m, force: true, readDelegation: false);
-      return true;
-    } catch (e) {
-      if (_isChanged(e)) {
-        if (mounted) setState(() => _busy = false);
-        return _again();
-      }
-      await _failed(e);
-      await _load();
-      return false;
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  /// A move, built before its confirmation opens, so a move the membership cannot afford is refused
-  /// then, in full; the confirmation shows its fee, what stays with the pool, and the new pool's size
-  /// when it would hold a third or more of all stake. Moving spends the old record and creates the
-  /// new one in ONE transaction: consensus permits at most one live record per staking key.
-  Future<bool> _move(String m, String target, core.FeeAsset fee) async {
-    final plain = widget.plain;
-    final d = _deleg!;
-    final name = StakeWords.poolName(target);
-    final String raw;
-    final BigInt paid;
-    setState(() => _busy = true);
-    try {
-      raw = await core.buildDelegationSpend(
-          mnemonic: m, esploraUrl: Backend.esplora, rotateTo: target, probeSigners: await _probeSigners(), fee: fee);
-      paid = await core.stakeTxFee(txHex: raw);
-    } catch (e) {
-      await _failed(e);
-      return false;
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-    if (!mounted) return false;
-    final share = _shareOf(target);
-    final ok = await confirmWithRows(
-      context,
-      key: const ValueKey('moveConfirm'),
-      title: plain ? StakeWords.moveTitle(name) : 'Move to this pool?',
-      body: plain
-          ? StakeWords.moveBody
-          : 'Your stake’s block-signing rights go to ${target.substring(0, 16)}… instead. Your stake does NOT '
-              'move; the fee comes out of what is kept with the pool.',
-      rows: [
-        (StakeWords.rowFee, StakeWords.moveFee(_t(paid))),
-        (StakeWords.rowKept, StakeWords.keptAfter(_t(d.value - paid))),
-        if (share != null && share.overThird) (StakeWords.rowPoolSize, StakeWords.poolLarge(share.pct)),
-        (StakeWords.rowStake, StakeWords.rowStakeValue),
-      ],
-      action: plain ? StakeWords.move : 'Move',
-    );
-    if (!ok || !mounted) return false;
-    if (!await _feeStillHolds(raw)) return _again();
-    if (await _stillAllowed(join: false, recordTxid: d.txid) != true) return false;
-    if (!_shareHolds(target, shownLarge: share?.overThird ?? false)) return _again();
-    setState(() => _busy = true);
-    await _rememberSigner(target);
-    try {
-      final key = await core.stakerPublicKey(mnemonic: m);
-      final notes = await PrefsNoteStore.open();
-      final coin = '${d.txid}:${d.vout}';
-      // Noted before it is sent: a step that may be out is never taken for one that is not.
-      await noteSent(notes,
-          key: key,
-          txid: await core.txIdOf(txHex: raw),
-          expiry: await core.stakeTxExpiry(txHex: raw),
-          kind: 'move',
-          signer: target,
-          coin: coin,
-          at: _state?.tip);
-      // A refusal never changes the note's life: the screen shows where things stand.
-      final step = await core.sendStep(esploraUrl: Backend.esplora, txHex: raw);
-      final txid = step.txid;
-      core.viewSentTx(mnemonic: m, esploraUrl: Backend.esplora, txid: txid);
-
-      _snack(!step.surely ? StakeWords.sentNotSure : plain ? StakeWords.moved(name) : 'Moving pool · ${txid.substring(0, 16)}…');
-      await _load();
-      return true;
-    } catch (e) {
-      await _failed(e);
-      return false;
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  /// A first delegation, exactly as [plan] says, authenticated first, then built and signed with
-  /// nothing sent: from the coin at the staking address it names, or with its payment and then the
-  /// record. The core refuses a plan the chain no longer matches ([_isChanged]).
-  Future<core.JoinBuilt> _buildJoin(
-      String m, String target, core.JoinPlan plan, core.FeeAsset fee, List<core.FamilyJoin> family) async {
-    final ok = await WalletRepository.instance.requirePaymentAuth();
-    if (!ok) throw Exception('Authentication failed or cancelled.');
-    if (plan.coin != null) {
-      return core.buildJoinWithCoin(
-          mnemonic: m, esploraUrl: Backend.esplora, signerPubkey: target, fee: fee, plan: plan, family: family);
-    }
-    final pset = await core.buildDelegateTx(
-        mnemonic: m,
-        esploraUrl: Backend.esplora,
-        signerPubkey: target,
-        // It spends tSEQ coins only, so it pays its fee in tSEQ, at the node's rate.
-        feeAsset: fee,
-        poolFee: fee,
-        plan: plan,
-        family: family);
-    final signed = await core.signPset(mnemonic: m, pset: pset);
-    return core.buildJoinWithPayment(
-        mnemonic: m, esploraUrl: Backend.esplora, pset: signed, signerPubkey: target, fee: fee, plan: plan);
+    if (end == StepEnd.again) return _again();
+    if (end == StepEnd.fresh) return _delegate();
+    return end == StepEnd.done;
   }
 
   /// Leaving: built before its confirmation opens, so a leave the membership cannot pay even at the
   /// network's minimum is refused then, in full; the confirmation shows what comes back and the fee.
   Future<void> _leave() async {
-    final plain = widget.plain;
     final d = _deleg;
     final st = _state;
     final m = await WalletRepository.instance.readMnemonic();
@@ -1465,72 +1815,11 @@ class _PoolSectionState extends State<_PoolSection> {
       await _refuse(StakeWords.stepNotNow);
       return;
     }
-    final fee = await _rates();
-    if (fee == null || !mounted) return;
-    final String raw;
-    final BigInt paid;
-    setState(() => _busy = true);
-    try {
-      raw = await core.buildDelegationSpend(
-          mnemonic: m, esploraUrl: Backend.esplora, rotateTo: null, probeSigners: await _probeSigners(), fee: fee);
-      paid = await core.stakeTxFee(txHex: raw);
-    } catch (e) {
-      await _failed(e);
-      return;
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
+    final end = await leaveFlow(_ScreenPort(this, m), st: st, d: d);
     if (!mounted) return;
-    final ok = await confirmWithRows(
-      context,
-      key: const ValueKey('leaveConfirm'),
-      title: plain ? StakeWords.leaveTitle : 'Leave this pool?',
-      body: plain
-          ? StakeWords.leaveBody
-          : 'Your stake’s weight counts for you again from the next confirmation, and the pool loses it.\n\n'
-              'This does NOT unstake: your stake was never moved by delegating and is not moved now.',
-      rows: [
-        (StakeWords.rowBack, StakeWords.leaveBack(_t(d.value - paid))),
-        (StakeWords.rowFee, '${_t(paid)} tSEQ'),
-        (StakeWords.rowStake, StakeWords.rowStakeStays),
-      ],
-      // One line: the most the wallet's speed-up may add while it waits.
-      after: StakeWords.leaveSpeedUp(_t(leaveSpeedUpMost(rate: fee.rate, paid: paid))),
-      action: 'Leave',
-    );
-    if (!ok || !mounted) return;
-    if (!await _feeStillHolds(raw)) {
+    if (end == StepEnd.again) {
       await _refuse(StakeWords.stepChanged);
       return _leave();
-    }
-    if (await _stillAllowed(join: false, recordTxid: d.txid) != true) return;
-    setState(() => _busy = true);
-    try {
-      final key = await core.stakerPublicKey(mnemonic: m);
-      final notes = await PrefsNoteStore.open();
-      final coin = '${d.txid}:${d.vout}';
-      final leaveId = await core.txIdOf(txHex: raw);
-      // The most its review showed the speed-up may add: the speed-up never pays more.
-      await SpeedUpService.instance.capFor(leaveId, leaveSpeedUpMost(rate: fee.rate, paid: paid), at: _state?.tip);
-      // Noted before it is sent: a step that may be out is never taken for one that is not.
-      await noteSent(notes,
-          key: key,
-          txid: leaveId,
-          kind: 'leave',
-          signer: d.signer,
-          coin: coin,
-          at: _state?.tip);
-      // A refusal never changes the note's life: the screen shows where things stand.
-      final step = await core.sendStep(esploraUrl: Backend.esplora, txHex: raw);
-      final txid = step.txid;
-      core.viewSentTx(mnemonic: m, esploraUrl: Backend.esplora, txid: txid);
-
-      _snack(!step.surely ? StakeWords.sentNotSure : plain ? StakeWords.left : 'Left the pool · ${txid.substring(0, 16)}…');
-      await _load();
-    } catch (e) {
-      await _failed(e);
-    } finally {
-      if (mounted) setState(() => _busy = false);
     }
   }
 

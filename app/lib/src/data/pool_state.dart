@@ -69,7 +69,15 @@ class WaitingStep {
 
 class PoolState {
   const PoolState(this.row,
-      {this.record, this.waiting, this.tip, this.notice = false, this.pool, this.stepKind, this.family = const []});
+      {this.record,
+      this.waiting,
+      this.tip,
+      this.notice = false,
+      this.pool,
+      this.stepKind,
+      this.family = const [],
+      this.keptStep,
+      this.incomplete = false});
 
   /// The row of R4 shown.
   final PoolRow row;
@@ -92,6 +100,14 @@ class PoolState {
 
   /// Rows 6 to 9: the live family's joins, as a join made again needs them (the newest last).
   final List<core.FamilyJoin> family;
+
+  /// A move or a leave noted, live, read nowhere, that does not spend the record in force ("move" or
+  /// "leave"): kept (only a block ends a note) and said in one line under the row, never as the row.
+  final String? keptStep;
+
+  /// Row 1 because a note this phone kept is not whole (it names no coin, and its transaction is
+  /// known nowhere): said in its own words, with the way out.
+  final bool incomplete;
 
   PoolPhase get phase => switch (row) {
         PoolRow.couldNotRead => PoolPhase.unknown,
@@ -173,13 +189,41 @@ class NotesUnreadable implements Exception {
 List<Map<String, dynamic>> _notesIn(NoteStore notes) {
   final raw = notes.get(kPoolNotesKey);
   final one = raw == null ? notes.get(kLastRecordKey) : null;
+  final List<Map<String, dynamic>> list;
   try {
-    if (raw != null) return [for (final n in jsonDecode(raw) as List) Map<String, dynamic>.from(n as Map)];
-    if (one != null) return [Map<String, dynamic>.from(jsonDecode(one) as Map)];
+    if (raw != null) {
+      list = [for (final n in jsonDecode(raw) as List) Map<String, dynamic>.from(n as Map)];
+    } else if (one != null) {
+      list = [Map<String, dynamic>.from(jsonDecode(one) as Map)];
+    } else {
+      return [];
+    }
   } catch (_) {
     throw const NotesUnreadable();
   }
-  return [];
+  if (!list.every(_wellTyped)) throw const NotesUnreadable();
+  return list;
+}
+
+/// Whether every field of a stored note has the type the reading uses: a note that parses but holds
+/// a field of another type is unreadable too, never half read.
+bool _wellTyped(Map<String, dynamic> n) {
+  bool str(Object? v) => v == null || v is String;
+  bool integer(Object? v) => v == null || v is int;
+  bool flag(Object? v) => v == null || v is bool;
+  final ins = n['payIns'];
+  final ended = n['ended'];
+  return ['key', 'txid', 'kind', 'signer', 'coin', 'pay', 'notice'].every((k) => str(n[k])) &&
+      integer(n['expiry']) &&
+      integer(n['at']) &&
+      flag(n['told']) &&
+      flag(n['found']) &&
+      (ins == null || (ins is List && ins.every((e) => e is String))) &&
+      (ended == null ||
+          (ended is Map &&
+              ['by', 'coin', 'via'].every((k) => str(ended[k])) &&
+              integer(ended['at']) &&
+              flag(ended['other'])));
 }
 
 Future<void> _writeNotes(NoteStore notes, List<Map<String, dynamic>> list) async {
@@ -436,6 +480,7 @@ Future<PoolState> readPoolState({
   final ownRecords = {
     if (r.live != null) r.live!.txid,
     if (r.waiting != null) r.waiting!.txid,
+    ...r.records,
     for (final s in r.steps)
       if (s.kind != 'payment') s.txid,
   };
@@ -464,8 +509,14 @@ Future<PoolState> readPoolState({
           note['coin'] = c;
           changed = true;
         }
-      } catch (_) {/* the coin stays unknown this reading */}
+      } catch (_) {
+        return const PoolState(PoolRow.couldNotRead);
+      }
     }
+    // A note that names no coin, its transaction known nowhere, is not whole (R1): nothing can end
+    // it and nothing can be planned from it. Where this wallet stands cannot be read; nothing is
+    // written over it, and the way out still works.
+    if (note['coin'] is! String && note['ended'] == null) return const PoolState(PoolRow.couldNotRead, incomplete: true);
     final coin = note['coin'] is String ? (note['coin'] as String).split(':') : null;
     final hasCoin = coin != null && coin.length == 2;
     // An ending by a block, read again: still in a block, it stands; otherwise the note is live
@@ -620,8 +671,16 @@ Future<PoolState> readPoolState({
       w == null ? null : WaitingStep(txid: w.txid, signer: w.signer, expiry: w.expiry, moves: w.moves, vout: w.vout, value: w.value);
   final waiting = waitingOf(r.waiting);
   final live = [for (var i = list.length - 1; i >= 0; i--) if (reads[i]?.live ?? false) i];
+  String? kept;
   PoolState row(PoolRow row, {String? pool, String? stepKind, List<core.FamilyJoin> family = const []}) => PoolState(row,
-      record: r.live, waiting: waiting, tip: r.tip, notice: notice, pool: pool, stepKind: stepKind, family: family);
+      record: r.live,
+      waiting: waiting,
+      tip: r.tip,
+      notice: notice,
+      pool: pool,
+      stepKind: stepKind,
+      family: family,
+      keptStep: row == PoolRow.stepUnseen ? null : kept);
   // 2. A move or a leave in the mempool.
   if (waiting != null && waiting.moves) return row(PoolRow.stepWaiting, pool: waiting.signer, stepKind: 'move');
   for (final i in live) {
@@ -630,11 +689,15 @@ Future<PoolState> readPoolState({
       return row(PoolRow.stepWaiting, pool: '${list[i]['signer']}', stepKind: k);
     }
   }
-  // 3. A move or a leave noted, its note live, read nowhere.
+  // 3. A move or a leave noted, its note live, read nowhere, that spends the record in force. One
+  // that spends another record (undone, or never noted here) stays noted and is said under the row
+  // the chain gives.
+  final inForce = r.live == null ? null : '${r.live!.txid}:${r.live!.vout}';
   for (final i in live) {
     final k = '${list[i]['kind']}';
     if ((k == 'move' || k == 'leave') && !reads[i]!.known) {
-      return row(PoolRow.stepUnseen, pool: '${list[i]['signer']}', stepKind: k);
+      if (list[i]['coin'] == inForce) return row(PoolRow.stepUnseen, pool: '${list[i]['signer']}', stepKind: k);
+      kept ??= k;
     }
   }
   // 4. A record of this wallet in a block.

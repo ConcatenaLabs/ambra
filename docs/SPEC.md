@@ -245,7 +245,14 @@ Generated bindings live in `app/lib/src/rust/`; the Rust source of truth is
   chooses one sentence; it never changes a note's life (`staking::answer_class` reads the
   node's code; "already known", -27 and `txn-same-nonwitness-data-in-mempool` mean the node
   holds it; with no code, as this network's public explorer passes on only the last line of the
-  node's error, that line is the node's refusal when it is in the node's own words). `spender_in_block` corroborates the explorer's spender of a coin (its
+  node's error, that line is the node's refusal when it is in the node's own words). A conflict is
+  read from one list, `staking::CONFLICT_WORDS` (the replacement forms only), which the Send tab
+  reads too (`is_conflict_refusal`). `build_join_with_coin` and `build_delegate_tx` take a scan of
+  their own after the prompt for the PIN or fingerprint and refuse (`staking::STEP_CHANGED`) when
+  it holds a step of this key not in a block that the family passed does not name
+  (`staking::steps_all_named`). A join again with no free family coin is refused with
+  `staking::FAMILY_COINS_IN_USE`, no node having answered. `staking_state` also gives every
+  record of this key in the wallet's history (`records`). `spender_in_block` corroborates the explorer's spender of a coin (its
   transaction spends that coin and names a block; one the explorer no longer holds is in no
   block; any other answer is could not read), and `first_input` reads the coin a transaction
   spends first. `step_fee_holds` applies the

@@ -9,7 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 String sig(String b) => '02${b * 32}';
 final kKey = sig('99');
 
-core.StakingStateRead st({int tip = 100}) => core.StakingStateRead(live: null, waiting: null, tip: tip, steps: const []);
+core.StakingStateRead st({int tip = 100}) => core.StakingStateRead(live: null, waiting: null, tip: tip, steps: const [], records: const []);
 
 Future<PoolState> readAt(MapNoteStore notes, int tip, {Set<String> mined = const {}, Map<String, String> spent = const {}}) =>
     readPoolState(

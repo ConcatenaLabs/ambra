@@ -41,6 +41,16 @@ const expected = <String, List<(String, PoolRow, bool)>>{
     ('found', PoolRow.paymentWaiting, false),
     ('record_mined', PoolRow.inPool, false),
   ],
+  // Its record mined and then moved, or left, before this phone read again: this key's own record,
+  // never "did not go through".
+  'run_found_then_move': [
+    ('found', PoolRow.paymentWaiting, false),
+    ('record_mined_then_move', PoolRow.inPool, false),
+  ],
+  'run_found_then_leave': [
+    ('found', PoolRow.paymentWaiting, false),
+    ('record_mined_then_leave', PoolRow.notInPool, false),
+  ],
 };
 
 /// What a reading made of one phase, drawn: the words and buttons on the screen, in order.
@@ -78,6 +88,7 @@ Future<PoolState> replay(Map<String, dynamic> p, MapNoteStore notes, int? bind, 
   return readPoolState(
     key: kKey,
     read: () async => core.StakingStateRead(
+      records: ((r['records'] as List?) ?? const []).cast<String>(),
       tip: r['tip'] as int,
       steps: [
         for (final s in (p['steps'] as List).cast<Map<String, dynamic>>())

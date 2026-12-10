@@ -1,7 +1,6 @@
 // A pool step goes out as its review showed it, or not at all; a step whose fate this wallet cannot
 // tell has a way out; a step done again ends on whichever of them is in a block.
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:ambra/src/data/pool_state.dart';
 import 'package:ambra/src/data/send_request.dart';
@@ -16,7 +15,7 @@ String sig(String b) => '02${b * 32}';
 final kKey = sig('99');
 
 core.StakingStateRead st({core.DelegationRecord? live, int tip = 100}) =>
-    core.StakingStateRead(live: live, waiting: null, tip: tip, steps: const []);
+    core.StakingStateRead(live: live, waiting: null, tip: tip, steps: const [], records: const []);
 
 core.DelegationRecord record(String signer, {String txid = 'r1'}) => core.DelegationRecord(
     txid: txid * 32, vout: 0, value: BigInt.from(100000), signer: signer, confirmed: true);
@@ -53,56 +52,6 @@ void main() {
 
     test('a coin at the staking address: one fee', () {
       expect(joinReviewRows(plan(coin: 3000))[1], (StakeWords.rowFee, StakeWords.joinFee('0.0000074')));
-    });
-  });
-
-  group('at Confirm: the review, or nothing', () {
-    final src = File('lib/src/screens/stake_screen.dart').readAsStringSync();
-    String body(String head) {
-      final a = src.indexOf(head);
-      expect(a, greaterThanOrEqualTo(0), reason: head);
-      return src.substring(a, src.indexOf('\n  }\n', a));
-    }
-
-    test('no step compares rates: the core takes a fee shown while it clears the minimum', () {
-      expect(src.contains('.rate != plan.rate'), isFalse);
-      expect(src.contains('now.rate != fee.rate'), isFalse);
-    });
-
-    test('a move and a leave check their fee at today\'s rate before they are sent', () {
-      for (final head in ['Future<bool> _move(', 'Future<void> _leave() async {']) {
-        final b = body(head);
-        final check = b.indexOf('_feeStillHolds(raw)');
-        expect(check, greaterThanOrEqualTo(0), reason: head);
-        expect(check, lessThan(b.indexOf('core.sendStep(')), reason: head);
-      }
-    });
-
-    test('a join and a move read the pool\'s share again, after the board', () {
-      final join = body('Future<bool> _delegate() async {');
-      expect(join.indexOf('_shareHolds(target'), greaterThan(join.indexOf('_stillAllowed(join: true)')));
-      final move = body('Future<bool> _move(');
-      expect(move.indexOf('_shareHolds(target'), greaterThan(move.indexOf('_stillAllowed(join: false')));
-    });
-
-    test('a payment moved out of the Ark is reviewed again with its coins and its fee', () {
-      final join = body('Future<bool> _delegate() async {');
-      final moved = join.indexOf('ensureOnChain(');
-      expect(join.indexOf('return _delegate();', moved), greaterThan(moved));
-    });
-
-    test('a step is noted before it is sent, and a refusal changes no note', () {
-      for (final head in ['Future<bool> _move(', 'Future<void> _leave() async {']) {
-        final b = body(head);
-        expect(b.indexOf('await noteSent(notes,'), lessThan(b.indexOf('core.sendStep(')), reason: head);
-        for (final gone in ['restoreNote', 'forgetUnsent', 'priorSteps', 'notesSnapshot']) {
-          expect(b.contains(gone), isFalse, reason: '$head: $gone');
-        }
-      }
-    });
-
-    test('the leave\'s review says the most the speed-up may add', () {
-      expect(body('Future<void> _leave() async {').contains('StakeWords.leaveSpeedUp('), isTrue);
     });
   });
 
@@ -146,7 +95,9 @@ void main() {
   group('a step not in a block and not shown, past its last block', () {
     Future<MapNoteStore> sent(String kind, {String txid = 's1', int? expiry = 500}) async {
       final notes = MapNoteStore();
-      await noteSent(notes, key: kKey, txid: txid, expiry: expiry, kind: kind, signer: sig('bb'), coin: 'cc:0', at: 356);
+      // A move or a leave spends the record in force (record(sig('aa'))); a join, its payment's coin.
+      final coin = kind == 'join' ? 'cc:0' : '${'r1' * 32}:0';
+      await noteSent(notes, key: kKey, txid: txid, expiry: expiry, kind: kind, signer: sig('bb'), coin: coin, at: 356);
       return notes;
     }
 

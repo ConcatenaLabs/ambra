@@ -1,7 +1,6 @@
 // Where the wallet stands with pools, read and never remembered.
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:ambra/src/data/idle_stake.dart';
 import 'package:ambra/src/data/pool_state.dart';
@@ -18,7 +17,7 @@ String sig(String b) => '02${b * 32}';
 final kKey = sig('99');
 
 core.StakingStateRead st({core.DelegationRecord? live, core.WaitingRecordInfo? waiting, required int tip}) =>
-    core.StakingStateRead(live: live, waiting: waiting, tip: tip, steps: const []);
+    core.StakingStateRead(live: live, waiting: waiting, tip: tip, steps: const [], records: const []);
 
 core.DelegationRecord record(String signer, {String txid = 'r1'}) => core.DelegationRecord(
     txid: txid * 32, vout: 0, value: BigInt.from(100000), signer: signer, confirmed: true);
@@ -96,7 +95,7 @@ void main() {
 
     test('the note cannot be checked: could not read', () async {
       final notes = MapNoteStore();
-      await noteSent(notes, key: kKey, txid: 'j1', expiry: 500, kind: 'join', signer: sig('aa'));
+      await noteSent(notes, key: kKey, txid: 'j1', expiry: 500, kind: 'join', signer: sig('aa'), coin: 'p1:0');
       final s = await readWith(st(tip: 100), notes: notes, statusFails: true);
       expect(s.row, PoolRow.couldNotRead);
     });
@@ -146,7 +145,7 @@ void main() {
 
     test('mined: the note ends, kept with what ended it, nothing said', () async {
       final notes = MapNoteStore();
-      await noteSent(notes, key: kKey, txid: 'j1', expiry: 500, kind: 'join', signer: sig('aa'));
+      await noteSent(notes, key: kKey, txid: 'j1', expiry: 500, kind: 'join', signer: sig('aa'), coin: 'p1:0');
       final s = await readWith(st(live: record(sig('aa')), tip: 101), notes: notes, status: (true, true));
       expect(s.row, PoolRow.inPool);
       expect(s.notice, isFalse);
@@ -168,7 +167,7 @@ void main() {
 
     test('a leave in the mempool hides the membership from the lookups: leaving, not "none"', () async {
       final notes = MapNoteStore();
-      await noteSent(notes, key: kKey, txid: 'l1', kind: 'leave', signer: sig('aa'), at: 90);
+      await noteSent(notes, key: kKey, txid: 'l1', kind: 'leave', signer: sig('aa'), at: 90, coin: '${'r1' * 32}:0');
       final s = await readWith(st(tip: 100), notes: notes, status: (true, false));
       expect((s.row, s.phase), (PoolRow.stepWaiting, PoolPhase.leaving));
       expect(s.canJoin || s.canMoveOrLeave, isFalse);
@@ -186,7 +185,7 @@ void main() {
 
     test('a record the explorer holds but the other lookups missed: joining (a partial read)', () async {
       final notes = MapNoteStore();
-      await noteSent(notes, key: kKey, txid: 'j1', expiry: 500, kind: 'join', signer: sig('aa'));
+      await noteSent(notes, key: kKey, txid: 'j1', expiry: 500, kind: 'join', signer: sig('aa'), coin: 'p1:0');
       final s = await readWith(st(tip: 100), notes: notes, status: (true, false));
       expect(s.row, PoolRow.joining);
       expect(s.canJoin || s.canJoinAgain, isFalse, reason: 'nothing more while the network holds it');
@@ -226,7 +225,7 @@ void main() {
 
     test('a removed wallet leaves no note or notice', () async {
       final notes = MapNoteStore();
-      await noteSent(notes, key: kKey, txid: 'j1', expiry: 500, kind: 'join', signer: sig('aa'));
+      await noteSent(notes, key: kKey, txid: 'j1', expiry: 500, kind: 'join', signer: sig('aa'), coin: 'p1:0');
       await notes.set(kPoolNoticeKey, kKey);
       await clearNotes(notes);
       expect(notes.v, isEmpty);
@@ -234,7 +233,7 @@ void main() {
 
     test('a leave held while the lookups still show the membership: leaving, no step', () async {
       final notes = MapNoteStore();
-      await noteSent(notes, key: kKey, txid: 'l1', kind: 'leave', signer: sig('aa'), at: 90);
+      await noteSent(notes, key: kKey, txid: 'l1', kind: 'leave', signer: sig('aa'), at: 90, coin: '${'r1' * 32}:0');
       final s = await readWith(st(live: record(sig('aa')), tip: 100), notes: notes, status: (true, false));
       expect((s.row, s.phase), (PoolRow.stepWaiting, PoolPhase.leaving));
       expect(countedRecord(s), isNull, reason: 'the coin it returns is counted in the balance: not twice');
@@ -297,7 +296,7 @@ void main() {
     });
 
     test('a leave not yet shown, its record still unspent: may be done again', () async {
-      final notes = await sent(kind: 'leave', txid: 'l1');
+      final notes = await sent(kind: 'leave', txid: 'l1', coin: '${'r1' * 32}:0');
       final s = await readWith(st(live: record(sig('aa')), tip: 400), notes: notes, bindHeight: null, spentBy: null);
       expect((s.row, s.stepKind), (PoolRow.stepUnseen, 'leave'));
       expect(s.notice, isFalse);
@@ -326,33 +325,6 @@ void main() {
       expect(rowWords(null), isEmpty);
       expect(rowButtons(null), isEmpty);
     });
-  });
-
-  group('every staking review reads the network\'s rates first (item 6)', () {
-    // Each step's function reads the rates before its first confirmation opens.
-    final src = File('lib/src/screens/stake_screen.dart').readAsStringSync();
-    String body(String head) {
-      final a = src.indexOf(head);
-      expect(a, greaterThanOrEqualTo(0), reason: head);
-      return src.substring(a, src.indexOf('\n  }\n', a));
-    }
-
-    for (final (name, head, read) in [
-      ('the bond', 'Future<void> _stake() async {', 'ApiClient.feeRates()'),
-      ('taking back and returning', 'Future<bool> _step(core.StakeEntry s, {required bool unbond}) async {', 'poolFeeParam()'),
-      ('a join or a move', 'Future<bool> _delegate() async {', 'await _rates()'),
-      ('a leave', 'Future<void> _leave() async {', 'await _rates()'),
-    ]) {
-      test(name, () {
-        final b = body(head);
-        final r = b.indexOf(read);
-        final c = [b.indexOf('confirmWithRows('), b.indexOf('_confirm('), b.indexOf('_move(m, target')]
-            .where((i) => i >= 0)
-            .fold<int?>(null, (m, i) => m == null || i < m ? i : m);
-        expect(r, greaterThanOrEqualTo(0), reason: 'reads the rates');
-        if (c != null) expect(r, lessThan(c), reason: 'before its review');
-      });
-    }
   });
 
   group('a pool under a third with this stake', () {

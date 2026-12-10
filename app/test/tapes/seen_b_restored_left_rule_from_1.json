@@ -1,0 +1,65 @@
+{
+  "phases": [
+    {
+      "add": [],
+      "inBlock": {},
+      "phase": "restored",
+      "read": {
+        "live": null,
+        "tip": 4,
+        "waiting": null
+      },
+      "spender": {},
+      "status": {},
+      "steps": []
+    },
+    {
+      "add": [
+        {
+          "at": 4,
+          "coin": "a7559bd32044b9ac83cef7843633d4f5f598d7c546d846dfc07ff2e105eca80b:0",
+          "expiry": 148,
+          "kind": "join",
+          "pay": "a7559bd32044b9ac83cef7843633d4f5f598d7c546d846dfc07ff2e105eca80b",
+          "payIns": [
+            "9de800663500bd0dd2328366d451d1c1d8aa13af2986813893eb0cf769925916:1"
+          ],
+          "signer": "038a4f5fc39a0d364c33c3c844baf46baa94b53ae1d7ad6b9f068ccd3462d8efbe",
+          "txid": "ed8fd0d773c1e3d95756194f19f555648120646148b1fbbc0c4b24e4871e4201"
+        }
+      ],
+      "inBlock": {
+        "a7559bd32044b9ac83cef7843633d4f5f598d7c546d846dfc07ff2e105eca80b|9de800663500bd0dd2328366d451d1c1d8aa13af2986813893eb0cf769925916:1": true,
+        "ed8fd0d773c1e3d95756194f19f555648120646148b1fbbc0c4b24e4871e4201|a7559bd32044b9ac83cef7843633d4f5f598d7c546d846dfc07ff2e105eca80b:0": true
+      },
+      "phase": "joined",
+      "read": {
+        "live": {
+          "confirmed": true,
+          "signer": "038a4f5fc39a0d364c33c3c844baf46baa94b53ae1d7ad6b9f068ccd3462d8efbe",
+          "txid": "ed8fd0d773c1e3d95756194f19f555648120646148b1fbbc0c4b24e4871e4201",
+          "value": 100000,
+          "vout": 0
+        },
+        "tip": 5,
+        "waiting": null
+      },
+      "spender": {
+        "9de800663500bd0dd2328366d451d1c1d8aa13af2986813893eb0cf769925916:1": "a7559bd32044b9ac83cef7843633d4f5f598d7c546d846dfc07ff2e105eca80b",
+        "a7559bd32044b9ac83cef7843633d4f5f598d7c546d846dfc07ff2e105eca80b:0": "ed8fd0d773c1e3d95756194f19f555648120646148b1fbbc0c4b24e4871e4201"
+      },
+      "status": {
+        "a7559bd32044b9ac83cef7843633d4f5f598d7c546d846dfc07ff2e105eca80b": [
+          true,
+          true
+        ],
+        "ed8fd0d773c1e3d95756194f19f555648120646148b1fbbc0c4b24e4871e4201": [
+          true,
+          true
+        ]
+      },
+      "steps": []
+    }
+  ],
+  "rule": "rule from block 1"
+}

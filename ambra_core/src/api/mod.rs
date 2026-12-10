@@ -67,6 +67,13 @@ fn btc_params() -> lwk_wollet::btc::addr::ChainAddressParams {
     lwk_wollet::btc::addr::ChainAddressParams::testnet()
 }
 
+/// Whether a refused send is the network holding another transaction on the same coins
+/// ([`crate::staking::CONFLICT_WORDS`], the one list the Stake screen also reads).
+#[flutter_rust_bridge::frb(sync)]
+pub fn is_conflict_refusal(why: String) -> bool {
+    crate::staking::refused_for_conflict(&why)
+}
+
 /// The active Sequentia network's identifier, e.g. `"sequentia-testnet"`.
 #[flutter_rust_bridge::frb(sync)]
 pub fn network_name() -> String {
@@ -2457,7 +2464,7 @@ fn join_payment(
             all.iter()
                 .find(|u| u.outpoint == *o)
                 .map(|u| (*o, u.unblinded.value))
-                .ok_or_else(|| crate::staking::refusal(crate::staking::EARLIER_WAITS))
+                .ok_or_else(|| crate::staking::refusal(crate::staking::FAMILY_COINS_IN_USE))
         })
         .collect::<Result<_>>()?;
     let pset = crate::staking::pay_with(&forced, &funds.candidates, funds.short_because(payment), payment, least_fee, |picked| {
@@ -2535,6 +2542,21 @@ fn anchor_of(wollet: &lwk_wollet::Wollet, esplora_url: &str, newest: &crate::sta
         pay_readable,
         pay_ins: newest.pay_ins.iter().map(|c| outpoint_of(c)).collect::<Result<_>>()?,
     })
+}
+
+/// The steps of the key `controller` the wallet holds that are not in a block yet and spend only its
+/// coins ([`crate::staking::mempool_steps`]).
+fn steps_now(w: &lwk_wollet::Wollet, controller: &[u8]) -> Result<Vec<crate::staking::MempoolStep>> {
+    let txs: Vec<_> = w
+        .transactions()
+        .map_err(rerr)?
+        .into_iter()
+        .map(|t| {
+            let own = t.inputs.iter().map(|i| i.is_some()).collect();
+            (t.txid, t.height, t.tx, own)
+        })
+        .collect();
+    Ok(crate::staking::mempool_steps(&txs, controller))
 }
 
 /// The plan of a join made now (R3): with no live family, as any join; otherwise from every live
@@ -2677,11 +2699,15 @@ pub fn join_plan(mnemonic: String, esplora_url: String, fee: FeeAsset, family: V
 fn same_plan(mnemonic: &str, esplora_url: &str, fee: &FeeAsset, plan: &JoinPlan, family: &[FamilyJoin]) -> Result<()> {
     crate::staking::fee_holds(plan.create_fee, crate::staking::CREATE_VB, fee.rate)?;
     let reviewed = reviewed_fee(plan)?;
-    let planned = synced_now(mnemonic, esplora_url, |w| {
+    let controller = crate::staking::public_bytes(&crate::staking::staker_secret(mnemonic)?);
+    let (planned, steps) = synced_now(mnemonic, esplora_url, |w| {
         let coins = record_coins(w)?;
-        Ok(family_plan(w, esplora_url, family, &coins, &reviewed))
-    })??;
-    crate::staking::planned_as_reviewed(&planned, &shape_of(plan)?)
+        Ok((family_plan(w, esplora_url, family, &coins, &reviewed), steps_now(w, &controller)?))
+    })?;
+    // This scan is taken after the prompt for the PIN or fingerprint: a step of this key that
+    // arrived since the review and that the family does not name stops the join here.
+    crate::staking::steps_all_named(&steps, &family_of(family))?;
+    crate::staking::planned_as_reviewed(&planned?, &shape_of(plan)?)
 }
 
 /// A record this wallet just sent: its transaction, the expiry signed into its statement and the
@@ -3023,6 +3049,10 @@ pub struct StakingStateRead {
     /// Steps of this key the wallet holds that are not in a block yet and spend only its coins
     /// ([`crate::staking::mempool_steps`]): each is treated as a noted step.
     pub steps: Vec<MempoolStep>,
+    /// Every record of this key in the wallet's history, in a block or not
+    /// ([`crate::staking::records_in_wallet_history`]): a transaction among them is this key's own
+    /// record, never "another payment".
+    pub records: Vec<String>,
 }
 
 /// A step of this wallet's staking key not in a block yet ([`crate::staking::MempoolStep`]).
@@ -3038,19 +3068,12 @@ pub struct MempoolStep {
 pub fn staking_state(mnemonic: String, esplora_url: String, probe_signers: Vec<String>) -> Result<StakingStateRead> {
     let controller = crate::staking::public_bytes(&crate::staking::staker_secret(&mnemonic)?);
     let (history, steps) = with_synced_wollet(&mnemonic, &esplora_url, |wollet| {
-        let txs: Vec<_> = wollet
-            .transactions()
-            .map_err(rerr)?
-            .into_iter()
-            .map(|t| {
-                let own = t.inputs.iter().map(|i| i.is_some()).collect();
-                (t.txid, t.height, t.tx, own)
-            })
-            .collect();
-        Ok((crate::staking::records_in_wallet_history(wollet, &controller)?, crate::staking::mempool_steps(&txs, &controller)))
+        Ok((crate::staking::records_in_wallet_history(wollet, &controller)?, steps_now(wollet, &controller)?))
     })?;
+    let records: Vec<String> = history.iter().map(|(_, r)| r.txid.clone()).collect();
     let r = crate::staking::read_staking(&esplora_url, &controller, history, probe_signers)?;
     Ok(StakingStateRead {
+        records,
         live: r.live,
         waiting: r.waiting.map(|w| WaitingRecordInfo {
             txid: w.txid,

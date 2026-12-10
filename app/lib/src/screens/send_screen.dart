@@ -2089,8 +2089,8 @@ class _Row extends StatelessWidget {
 String sendErrorText(Object e, {bool heldStep = false}) => _pretty(e, heldStep: heldStep);
 
 /// Whether the network refused a send for a transaction it already holds on the same coins.
-bool _isConflict(String s) =>
-    ['txn-mempool-conflict', 'rejecting replacement', 'not enough additional fees'].any(s.toLowerCase().contains);
+/// The core's one list of the node's words for it ([core.isConflictRefusal]), the Stake screen's too.
+bool _isConflict(String s) => core.isConflictRefusal(why: s);
 
 /// [_pretty] for a broadcast that failed: a conflict over a coin a held step with a pool stands on
 /// (the way out while that step waits) says so, naming the Stake screen.

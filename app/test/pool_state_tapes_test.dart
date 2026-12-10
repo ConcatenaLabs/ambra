@@ -40,6 +40,7 @@ Future<PoolState> readPhase(Map<String, dynamic> p, MapNoteStore notes, int? bin
   return readPoolState(
     key: kKey,
     read: () async => core.StakingStateRead(
+      records: const [],
       steps: const [],
       tip: r['tip'] as int,
       live: live == null

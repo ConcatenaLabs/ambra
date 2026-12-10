@@ -823,6 +823,12 @@ pub fn floor_at(rate: u64) -> Result<StakeFee> {
 
 /// What a step says when the network refused it because an earlier step of this wallet with the
 /// pool, spending the same coin, is still waiting for the network.
+/// What a join made again says when the wallet cannot plan it: none of its family's coins is free
+/// to spend, because another payment of this wallet not yet in a block uses them. No node answered;
+/// the row stays, and that payment's block ends the family.
+pub const FAMILY_COINS_IN_USE: &str = "Another payment from this wallet is using the coins of this join. Once that \
+payment is in a block, this join ends, and you can join again.";
+
 pub const EARLIER_WAITS: &str = "The network is already holding an earlier step from this wallet that uses these \
 coins. This screen shows where you stand once it reaches a block.";
 
@@ -894,20 +900,23 @@ pub fn step_refused(why: &str) -> anyhow::Error {
     anyhow!("the network refused it: {}", why.trim())
 }
 
+/// The node's words for a transaction it refused because it holds another spending the same coin
+/// (or this one pays too little to replace it): the replacement forms only. A bare "insufficient
+/// fee" is also how a plain fee refusal reads, so it is not one of them. The one list: the Stake
+/// screen and the Send tab both read it ([`refused_for_conflict`]).
+pub const CONFLICT_WORDS: &[&str] = &[
+    "txn-mempool-conflict",
+    "rejecting replacement",
+    "not enough additional fees",
+    "replacement-adds-unconfirmed",
+    "too many potential replacements",
+];
+
 /// Whether the network's refusal of a step is the conflict with an earlier step spending the same
 /// coin, still waiting ([`EARLIER_WAITS`]).
 pub fn refused_for_conflict(why: &str) -> bool {
     let w = why.to_lowercase();
-    [
-        "txn-mempool-conflict",
-        "rejecting replacement",
-        "insufficient fee",
-        "not enough additional fees",
-        "replacement-adds-unconfirmed",
-        "too many potential replacements",
-    ]
-        .iter()
-        .any(|c| w.contains(c))
+    CONFLICT_WORDS.iter().any(|c| w.contains(c))
 }
 
 /// A join at its Confirm: the plan made again from the coins at the staking address now
@@ -1039,7 +1048,7 @@ pub fn plan_join_in(coins: &[KeyCoin], anchor: Option<&FamilyAnchor>, fee: &Stak
         fee: costs.join_create_fee(fee),
     };
     if !a.has_pay || a.pay_readable {
-        let k = a.record_coin.clone().ok_or_else(|| refusal(EARLIER_WAITS))?;
+        let k = a.record_coin.clone().ok_or_else(|| refusal(FAMILY_COINS_IN_USE))?;
         if k.value >= costs.least_record() + costs.create {
             return Ok(JoinPlanned {
                 shape: JoinShape { coin: Some(k.clone()), payment: 0, record: k.value - costs.create, fee: costs.create },
@@ -1049,6 +1058,22 @@ pub fn plan_join_in(coins: &[KeyCoin], anchor: Option<&FamilyAnchor>, fee: &Stak
         return Ok(JoinPlanned { shape: payment, forced: vec![lwk_wollet::elements::OutPoint::new(k.txid, k.vout)] });
     }
     Ok(JoinPlanned { shape: payment, forced: a.pay_ins.clone() })
+}
+
+/// The last check before a join is signed, on a scan taken after the last pause a person can hold
+/// open (the prompt for the PIN or fingerprint): every step of this key the scan finds not yet in a
+/// block ([`mempool_steps`]) must be one the family the join was planned from names, by its record
+/// or by its payment. A step that arrived since (another device's payment or record) changes the
+/// join: nothing is built ([`STEP_CHANGED`]), and the review is shown again with it. What follows
+/// this check (signing, the note, the broadcast) has no person in it.
+pub fn steps_all_named(steps: &[MempoolStep], family: &[FamilyJoin]) -> Result<()> {
+    for s in steps {
+        let named = family.iter().any(|f| f.record.as_deref() == Some(s.txid.as_str()) || f.pay.as_deref() == Some(s.txid.as_str()));
+        if !named {
+            return Err(refusal(STEP_CHANGED));
+        }
+    }
+    Ok(())
 }
 
 /// The joins of `all` grouped into families: joins whose transactions conflict ([`joins_conflict`]),
@@ -1102,7 +1127,7 @@ pub fn plan_join_families(
             .iter()
             .filter_map(|a| plan_join_in(coins, Some(a), fee).ok())
             .find(|p| p.forced.iter().all(|o| spendable(o)))
-            .ok_or_else(|| refusal(EARLIER_WAITS))?;
+            .ok_or_else(|| refusal(FAMILY_COINS_IN_USE))?;
         plans.push(p);
     }
     if plans.len() == 1 {
@@ -3408,6 +3433,8 @@ mod tests {
             assert_eq!(node_reason(words), words);
         }
         assert!(refused_for_conflict("insufficient fee, rejecting replacement ab; new feerate 0.00002005 RFU/kvB <= old feerate 0.00002005 RFU/kvB"));
+        assert!(!refused_for_conflict("insufficient fee"), "a plain fee refusal is no conflict");
+        assert!(!refused_for_conflict("min relay fee not met, 10 < 37"));
         assert_eq!(answer_class("invalid transaction hex"), Unknown, "the explorer's own check: the node never saw it");
         assert_eq!(answer_class("Transaction already in block chain"), Accepted);
     }
@@ -3486,6 +3513,17 @@ mod tests {
     }
 
     #[test]
+    fn a_step_that_arrived_since_the_review_stops_the_join() {
+        let step = |kind: &str, txid: &str| MempoolStep { kind: kind.into(), txid: txid.into(), signer: None, coin: None, pay_ins: vec![] };
+        let family = vec![fj("r1", "p1:0", Some("p1"), &["a:0"])];
+        assert!(steps_all_named(&[], &[]).is_ok(), "nothing held, no family: a first join");
+        assert!(steps_all_named(&[step("payment", "p1"), step("join", "r1")], &family).is_ok(), "the family's own steps");
+        assert!(steps_all_named(&[step("payment", "p9")], &[]).is_err(), "another device's payment, a first join reviewed");
+        assert!(steps_all_named(&[step("payment", "p1"), step("payment", "p9")], &family).is_err(), "one the family does not name");
+        assert!(steps_all_named(&[step("join", "r9")], &family).is_err(), "a record that arrived");
+    }
+
+    #[test]
     fn joins_are_grouped_into_families_by_conflict() {
         let j1 = fj("r1", "p1:0", Some("p1"), &["a:0"]);
         let j2 = fj("r2", "p2:0", Some("p2"), &["a:0", "c:0"]);
@@ -3524,7 +3562,9 @@ mod tests {
         assert_eq!(plan_join_families(&[], &[gone.clone()], &fee, &not5).unwrap().forced, vec![op(6, 0)]);
         // None of a family's joins has its coins: nothing is planned.
         let none = |_: &lwk_wollet::elements::OutPoint| false;
-        assert!(plan_join_families(&[], &[gone], &fee, &none).is_err());
+        // Refused here, with no node's answer: its own words, never R5's.
+        let refused = plan_join_families(&[], &[gone], &fee, &none).unwrap_err().to_string();
+        assert_eq!(refused, format!("{REFUSAL_MARK}{FAMILY_COINS_IN_USE}"));
         assert!(plan_join_families(&[], &[one, two], &fee, &none).is_err());
     }
 
@@ -3571,7 +3611,7 @@ mod tests {
     /// staking key's coin.
     #[test]
     fn refusals_are_in_plain_words() {
-        for t in [MOVE_UNAFFORDABLE, LEAVE_UNAFFORDABLE, STEP_CHANGED, POOL_STEP_NOT_REPLACED, COINS_ARRIVING, COINS_CONFIDENTIAL, EARLIER_WAITS] {
+        for t in [MOVE_UNAFFORDABLE, LEAVE_UNAFFORDABLE, STEP_CHANGED, POOL_STEP_NOT_REPLACED, COINS_ARRIVING, COINS_CONFIDENTIAL, EARLIER_WAITS, FAMILY_COINS_IN_USE] {
             for w in ["atom", "record", "staking key"] {
                 assert!(!t.to_lowercase().contains(w), "{t:?} says {w}");
             }

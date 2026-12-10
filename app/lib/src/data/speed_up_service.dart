@@ -77,6 +77,11 @@ class SpeedUpService {
   static void pruneCaps(Map<String, dynamic> caps, int tip) =>
       caps.removeWhere((id, c) => c is Map && c['at'] is int && tip > (c['at'] as int) + 10080);
 
+  /// The caps after a pass at [tip], told which transactions are in a block now ([inBlock]): only
+  /// age ends a cap ([pruneCaps]); one whose transaction is in a block is kept, since a replaced
+  /// block puts it back in the mempool and the cap must hold again.
+  static void capsAfterPass(Map<String, dynamic> caps, int tip, {required Set<String> inBlock}) => pruneCaps(caps, tip);
+
   /// The most a capped transaction's children have paid so far: the largest of them, as each
   /// replaces the last.
   static BigInt paidSoFar(BigInt before, BigInt child) => child > before ? child : before;
@@ -177,7 +182,7 @@ class SpeedUpService {
       // A cap is kept until the kit's ceiling past the tip its transaction was sent at, even once it
       // is in a block: a replaced block puts it back in the mempool, and the cap must hold again.
       final caps = _readCaps(p);
-      pruneCaps(caps, s.tipHeight);
+      capsAfterPass(caps, s.tipHeight, inBlock: {for (final t in txs) if (t.height != null) t.txid});
       await p.setString(_kCaps, jsonEncode(caps));
       await p.setString(_kBook, jsonEncode(book));
     } catch (err) {

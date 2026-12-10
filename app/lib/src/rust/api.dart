@@ -6,9 +6,14 @@
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `anchor_of`, `apply_fee_and_finish`, `base64_encode`, `btc_params`, `checked_wollet`, `clear_scan_marks`, `coins_of`, `controller_and_signer`, `covenant_display_ids`, `ct_str`, `ct_u64`, `derive_maker_payout`, `derive_maker_secret`, `enclave_prevout_to_txout`, `enclave_prevouts_to_txouts`, `enclave_sighash_inner`, `err`, `esplora_client`, `family_of`, `family_plan`, `fetch_utxo`, `find_own_stakes`, `forget_scan`, `fresh_unblinded_spk`, `hexbytes`, `hexstr_bytes`, `join_built`, `join_payment`, `join_sent`, `last_scan`, `maker_identity_priv`, `mark_scanned`, `openamp_keypair`, `order_from_terms`, `outpoint_of`, `own_stake`, `parse_openamp_tx`, `policy_native_rate`, `priv32`, `record_coins`, `recoverable_signature`, `refuse_pool_step`, `refuse_speed_up`, `rerr`, `rev_hex`, `reviewed_fee`, `same_plan`, `scan_into`, `scanned_recently`, `select_taker_inputs`, `seq_addr_params`, `sequence_fee`, `shape_of`, `synced_now`, `thresholds_at`, `tohex`, `view_sent`, `with_synced_wollet`, `wollet_cache`
+// These functions are ignored because they are not marked as `pub`: `anchor_of`, `apply_fee_and_finish`, `base64_encode`, `btc_params`, `checked_wollet`, `clear_scan_marks`, `coins_of`, `controller_and_signer`, `covenant_display_ids`, `ct_str`, `ct_u64`, `derive_maker_payout`, `derive_maker_secret`, `enclave_prevout_to_txout`, `enclave_prevouts_to_txouts`, `enclave_sighash_inner`, `err`, `esplora_client`, `family_of`, `family_plan`, `fetch_utxo`, `find_own_stakes`, `forget_scan`, `fresh_unblinded_spk`, `hexbytes`, `hexstr_bytes`, `join_built`, `join_payment`, `join_sent`, `last_scan`, `maker_identity_priv`, `mark_scanned`, `openamp_keypair`, `order_from_terms`, `outpoint_of`, `own_stake`, `parse_openamp_tx`, `policy_native_rate`, `priv32`, `record_coins`, `recoverable_signature`, `refuse_pool_step`, `refuse_speed_up`, `rerr`, `rev_hex`, `reviewed_fee`, `same_plan`, `scan_into`, `scanned_recently`, `select_taker_inputs`, `seq_addr_params`, `sequence_fee`, `shape_of`, `steps_now`, `synced_now`, `thresholds_at`, `tohex`, `view_sent`, `with_synced_wollet`, `wollet_cache`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `cpfp_child`
+
+/// Whether a refused send is the network holding another transaction on the same coins
+/// ([`crate::staking::CONFLICT_WORDS`], the one list the Stake screen also reads).
+bool isConflictRefusal({required String why}) =>
+    RustLib.instance.api.crateApiIsConflictRefusal(why: why);
 
 /// The active Sequentia network's identifier, e.g. `"sequentia-testnet"`.
 String networkName() => RustLib.instance.api.crateApiNetworkName();
@@ -2711,16 +2716,26 @@ class StakingStateRead {
   /// ([`crate::staking::mempool_steps`]): each is treated as a noted step.
   final List<MempoolStep> steps;
 
+  /// Every record of this key in the wallet's history, in a block or not
+  /// ([`crate::staking::records_in_wallet_history`]): a transaction among them is this key's own
+  /// record, never "another payment".
+  final List<String> records;
+
   const StakingStateRead({
     this.live,
     this.waiting,
     required this.tip,
     required this.steps,
+    required this.records,
   });
 
   @override
   int get hashCode =>
-      live.hashCode ^ waiting.hashCode ^ tip.hashCode ^ steps.hashCode;
+      live.hashCode ^
+      waiting.hashCode ^
+      tip.hashCode ^
+      steps.hashCode ^
+      records.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -2730,7 +2745,8 @@ class StakingStateRead {
           live == other.live &&
           waiting == other.waiting &&
           tip == other.tip &&
-          steps == other.steps;
+          steps == other.steps &&
+          records == other.records;
 }
 
 /// What became of one transaction of a join ([`crate::staking::StepOutcome`]).

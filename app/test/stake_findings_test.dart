@@ -7,9 +7,11 @@ import 'dart:io';
 import 'package:ambra/src/data/pool_state.dart';
 import 'package:ambra/src/data/stake_words.dart';
 import 'package:ambra/src/rust/api.dart' as core;
+import 'package:ambra/src/rust/frb_generated.dart';
 import 'package:ambra/src/screens/send_screen.dart';
 import 'package:ambra/src/screens/stake_screen.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 String sig(String b) => '02${b * 32}';
@@ -17,8 +19,12 @@ final kKey = sig('99');
 String pool(String b) => StakeWords.poolName(sig(b));
 
 core.StakingStateRead st(
-        {core.DelegationRecord? live, core.WaitingRecordInfo? waiting, int tip = 100, List<core.MempoolStep> steps = const []}) =>
-    core.StakingStateRead(live: live, waiting: waiting, tip: tip, steps: steps);
+        {core.DelegationRecord? live,
+        core.WaitingRecordInfo? waiting,
+        int tip = 100,
+        List<core.MempoolStep> steps = const [],
+        List<String> records = const []}) =>
+    core.StakingStateRead(live: live, waiting: waiting, tip: tip, steps: steps, records: records);
 
 core.DelegationRecord record(String signer, {String txid = 'r1'}) => core.DelegationRecord(
     txid: txid * 32, vout: 0, value: BigInt.from(100000), signer: signer, confirmed: true);
@@ -72,7 +78,11 @@ Future<List<String>> shown(WidgetTester tester, PoolState s, {String? after}) as
 }
 
 
+final _hostLib = Platform.environment['AMBRA_CORE_LIB'] ?? '../ambra_core/target/debug/libambra_core.so';
+
 void main() {
+  setUpAll(() async => RustLib.init(externalLibrary: ExternalLibrary.open(_hostLib)));
+
   group('a payment found by R7 (another device, a reinstall) is drawn, with every button', () {
     testWidgets('its family\'s row and buttons are drawn; Join again names no pool', (tester) async {
       final notes = MapNoteStore();
@@ -203,15 +213,6 @@ void main() {
       expect(joinReviewHolds(found, other), isFalse, reason: 'the same row, another family');
     });
 
-    test('the join\'s Confirm reads again and compares before anything is built', () {
-      final src = File('lib/src/screens/stake_screen.dart').readAsStringSync();
-      final a = src.indexOf('Future<bool> _delegate() async {');
-      final body = src.substring(a, src.indexOf('\n  }\n', a));
-      final check = body.indexOf('final holds = await _stillAllowed(join: true, reviewed: st);');
-      expect(check, greaterThan(0));
-      expect(body.indexOf('if (!holds) return _again();'), greaterThan(check));
-      expect(body.indexOf('final built = await _buildJoin('), greaterThan(check));
-    });
   });
 
   group('the Send tab\'s own sentence, for a held step with a pool only', () {

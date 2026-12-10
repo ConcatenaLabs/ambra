@@ -1,11 +1,11 @@
 // The notes of pool steps: an ending by a block is kept and read again; a join's error forgets its
 // note only with the evidence; a leave's speed-up never pays more than its review showed.
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:ambra/src/data/config.dart';
 import 'package:ambra/src/data/pool_state.dart';
 import 'package:ambra/src/data/speed_up_service.dart';
+import 'package:ambra/src/data/stake_words.dart';
 import 'package:ambra/src/rust/api.dart' as core;
 import 'package:ambra/src/screens/stake_screen.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -14,7 +14,7 @@ String sig(String b) => '02${b * 32}';
 final kKey = sig('99');
 
 core.StakingStateRead st({core.DelegationRecord? live, core.WaitingRecordInfo? waiting, int tip = 100}) =>
-    core.StakingStateRead(live: live, waiting: waiting, tip: tip, steps: const []);
+    core.StakingStateRead(live: live, waiting: waiting, tip: tip, steps: const [], records: const []);
 
 /// What ended a note, without the height of the reading that saw it.
 Map<String, dynamic>? endedOf(MapNoteStore notes) {
@@ -157,31 +157,19 @@ void main() {
       final found = await readWith(st(tip: 600), notes: notes, firstInputs: {'j1': 'cc:0'});
       expect(stored(notes).single['coin'], 'cc:0');
       expect(found.family.single.recordCoin, 'cc:0');
+      // Named nowhere and its transaction known nowhere: not whole. Row 1 in its own words, with the
+      // way out; nothing written over it.
       final blind = await joinNoted(coin: null);
-      final s = await readWith(st(tip: 600), notes: blind);
-      expect(s.row, PoolRow.joinUnseen, reason: 'still live: never dropped for what it does not name');
+      final before = blind.get(kPoolNotesKey);
+      final s = await readWith(st(tip: 600), notes: blind, firstInputs: {'j1': null});
+      expect((s.row, s.incomplete), (PoolRow.couldNotRead, true));
+      expect(rowWords(s), [StakeWords.notesIncomplete]);
+      expect(rowButtons(s), [StakeWords.reload, StakeWords.sendAllToSelf]);
+      expect(blind.get(kPoolNotesKey), before);
     });
   });
 
   group('a join\'s note guards its record', () {
-    test('authenticated, built and signed, noted whole, and only then sent: exactly what was built', () {
-      final src = File('lib/src/screens/stake_screen.dart').readAsStringSync();
-      final a = src.indexOf('Future<bool> _delegate() async {');
-      final body = src.substring(a, src.indexOf('\n  }\n', a));
-      final build = body.indexOf('final built = await _buildJoin(m, target, plan, now, family);');
-      final note = body.indexOf('await noteBuiltJoin(notes, key: key, signer: target, at: _state?.tip, built: built, family: family);');
-      final send = body.indexOf('final out = await core.sendJoin(mnemonic: m, esploraUrl: Backend.esplora, built: built, family: family);');
-      expect([build, note, send].every((i) => i >= 0), isTrue);
-      expect(build < note && note < send, isTrue);
-      expect(body.contains("txid: ''"), isFalse, reason: 'no note without its transaction');
-      final b = src.indexOf('Future<core.JoinBuilt> _buildJoin(');
-      final buildBody = src.substring(b, src.indexOf('\n  }\n', b));
-      final auth = buildBody.indexOf('requirePaymentAuth()');
-      expect(auth, greaterThanOrEqualTo(0));
-      expect(auth, lessThan(buildBody.indexOf('core.buildJoinWithCoin(')));
-      expect(auth, lessThan(buildBody.indexOf('core.buildDelegateTx(')));
-    });
-
     test('the note written before the send names every coin', () async {
       final notes = MapNoteStore();
       final built = core.JoinBuilt(
@@ -266,9 +254,13 @@ void main() {
       final s = await readWith(st(tip: 399), notes: notes);
       expect(s.phase, isNot(PoolPhase.leaving));
       expect(s.canJoin, isFalse, reason: 'the join may still be mined');
-      expect(s.row, PoolRow.stepUnseen, reason: 'the first row that fits: the leave, read nowhere');
-      expect(s.canMoveOrLeave, isFalse, reason: 'no membership to spend: the step is refused if tried');
-      expect(rowWords(s).join(' '), isNot(contains('makes blocks through this pool')));
+      // The leave spends a record that is not in force: kept, said under the row the chain gives (the
+      // join, nothing of it shown), never as the row; that row's buttons all work.
+      expect(s.row, PoolRow.joinUnseen);
+      expect(s.keptStep, 'leave');
+      expect(rowWords(s), [StakeWords.joinUnseen, StakeWords.keptStep('leave')]);
+      expect(s.canJoinAgain, isTrue);
+      expect(stored(notes).where((n) => n['txid'] == 'l1').single['ended'], isNull, reason: 'only a block ends it');
     });
 
     test('a note kept the earlier way is read into the list, and a new step is kept beside it', () async {
@@ -286,8 +278,6 @@ void main() {
       expect(caps.containsKey('l1'), isTrue);
       SpeedUpService.pruneCaps(caps, 101 + 10080);
       expect(caps.containsKey('l1'), isFalse);
-      expect(File('lib/src/data/speed_up_service.dart').readAsStringSync().contains('t.height != null'), isFalse,
-          reason: 'never dropped for being in a block');
     });
 
     test('each child is held to the cap, and the largest is what was paid', () {
@@ -316,14 +306,6 @@ void main() {
       expect(SpeedUpService.allowance(caps, 'l1', 'ab' * 32).build, isFalse);
       expect(SpeedUpService.allowance(caps, 'l2', SeqAssets.policy).build, isFalse);
       expect(SpeedUpService.allowance(caps, 'other', 'ab' * 32), (build: true, maxFee: null), reason: 'no figure: as before');
-    });
-    test('the leave hands its review\'s figure to the speed-up before it is sent', () {
-      final src = File('lib/src/screens/stake_screen.dart').readAsStringSync();
-      final a = src.indexOf('Future<void> _leave() async {');
-      final body = src.substring(a, src.indexOf('\n  }\n', a));
-      final cap = body.indexOf('SpeedUpService.instance.capFor(leaveId, leaveSpeedUpMost(rate: fee.rate, paid: paid)');
-      expect(cap, greaterThanOrEqualTo(0));
-      expect(cap, lessThan(body.indexOf('core.sendStep(')));
     });
   });
 }

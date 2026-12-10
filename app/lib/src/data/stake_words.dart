@@ -132,6 +132,13 @@ class StakeWords {
   static const notInPool = 'You are not in a pool.';
   // The buttons the rows offer.
   static const reload = 'Reload';
+  // Row 1 when a note this phone kept of an earlier step is not whole.
+  static const notesIncomplete =
+      'A note this phone kept of an earlier step with a pool is incomplete, so where this wallet stands cannot be read, '
+      'and no step with a pool is sent. Sending all of your tSEQ to yourself still works.';
+  // Under the row: a move or a leave noted earlier that does not spend the membership in force.
+  static String keptStep(String kind) =>
+      'A ${kind == 'leave' ? 'leave' : 'move'} noted earlier is still kept; it does nothing now.';
   // The Send tab, when the network refused a send because it holds a step with a pool of this
   // wallet that uses the same coins.
   static const sendHeldStep =
@@ -357,6 +364,9 @@ class StakeWords {
         notInPool,
         notTaken(reasonFee),
         sendHeldStep,
+        notesIncomplete,
+        keptStep('move'),
+        keptStep('leave'),
         reasonSpent,
         reasonMember,
         reasonUnread,

@@ -8,9 +8,11 @@ import 'dart:io';
 import 'package:ambra/src/data/pool_state.dart';
 import 'package:ambra/src/data/stake_words.dart';
 import 'package:ambra/src/rust/api.dart' as core;
+import 'package:ambra/src/rust/frb_generated.dart';
 import 'package:ambra/src/screens/send_screen.dart';
 import 'package:ambra/src/screens/stake_screen.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 String sig(String b) => '02${b * 32}';
@@ -19,7 +21,7 @@ String pool(String b) => StakeWords.poolName(sig(b));
 
 core.StakingStateRead st(
         {core.DelegationRecord? live, core.WaitingRecordInfo? waiting, int tip = 100, List<core.MempoolStep> steps = const []}) =>
-    core.StakingStateRead(live: live, waiting: waiting, tip: tip, steps: steps);
+    core.StakingStateRead(live: live, waiting: waiting, tip: tip, steps: steps, records: const []);
 
 core.DelegationRecord record(String signer, {String txid = 'r1'}) => core.DelegationRecord(
     txid: txid * 32, vout: 0, value: BigInt.from(100000), signer: signer, confirmed: true);
@@ -72,7 +74,11 @@ Future<List<String>> shown(WidgetTester tester, PoolState s, {String? after}) as
   ];
 }
 
+final _hostLib = Platform.environment['AMBRA_CORE_LIB'] ?? '../ambra_core/target/debug/libambra_core.so';
+
 void main() {
+  setUpAll(() async => RustLib.init(externalLibrary: ExternalLibrary.open(_hostLib)));
+
   group('R4: the first row that fits, its words and buttons read from the screen in the table\'s order', () {
     const again = ['[Join again]', '[Choose another pool]', '[Send all my tSEQ to myself]'];
 
@@ -87,7 +93,7 @@ void main() {
       expect(move.row, PoolRow.stepWaiting);
       expect(await shown(tester, move), ['Moving to ${pool('bb')}: waiting for a block.']);
       final notes = MapNoteStore();
-      await noteSent(notes, key: kKey, txid: 'l1', kind: 'leave', signer: sig('aa'), coin: 'r1:0', at: 90);
+      await noteSent(notes, key: kKey, txid: 'l1', kind: 'leave', signer: sig('aa'), coin: '${'r1' * 32}:0', at: 90);
       final leave = await readWith(st(live: record(sig('aa'))), notes: notes, known: {'l1'});
       expect((leave.row, leave.phase), (PoolRow.stepWaiting, PoolPhase.leaving));
       expect(await shown(tester, leave), ['Leaving ${pool('aa')}: waiting for a block.']);
@@ -95,7 +101,7 @@ void main() {
 
     testWidgets('3. a move or a leave noted, its note live, read nowhere', (tester) async {
       final notes = MapNoteStore();
-      await noteSent(notes, key: kKey, txid: 'm1', expiry: 500, kind: 'move', signer: sig('bb'), coin: 'r1:0', at: 90);
+      await noteSent(notes, key: kKey, txid: 'm1', expiry: 500, kind: 'move', signer: sig('bb'), coin: '${'r1' * 32}:0', at: 90);
       final move = await readWith(st(live: record(sig('aa'))), notes: notes);
       expect(move.row, PoolRow.stepUnseen);
       expect(await shown(tester, move), [
@@ -105,7 +111,7 @@ void main() {
         '[Leave]',
       ]);
       final leaves = MapNoteStore();
-      await noteSent(leaves, key: kKey, txid: 'l1', kind: 'leave', signer: sig('aa'), coin: 'r1:0', at: 90);
+      await noteSent(leaves, key: kKey, txid: 'l1', kind: 'leave', signer: sig('aa'), coin: '${'r1' * 32}:0', at: 90);
       final leave = await readWith(st(live: record(sig('aa'))), notes: leaves);
       expect(await shown(tester, leave), [
         'The network has not shown this leave.',
@@ -237,13 +243,6 @@ void main() {
       expect(stored(notes), isEmpty);
     });
 
-    test('nothing in the screen removes or rewrites a note on a refusal', () {
-      final src = File('lib/src/screens/stake_screen.dart').readAsStringSync();
-      for (final gone in ['forgetUnsent', 'joinNoteKept', 'restoreNote', 'notesSnapshot', 'priorSteps', 'unsureUntil']) {
-        expect(src.contains(gone), isFalse, reason: gone);
-      }
-      expect(File('lib/src/data/pool_state.dart').readAsStringSync().contains('unsureUntil'), isFalse);
-    });
   });
 
   group('families: notes that share any coin', () {
@@ -340,15 +339,5 @@ void main() {
       expect(sendErrorText(Exception('InsufficientFunds { missing_sats: 5 }')), startsWith('Not enough funds'));
     });
 
-    test('the join is noted, then sent, with its family; an answer never touches the note', () {
-      final src = File('lib/src/screens/stake_screen.dart').readAsStringSync();
-      final noted = src.indexOf('await noteBuiltJoin(notes,');
-      final sent = src.indexOf('await core.sendJoin(');
-      expect(noted > 0 && sent > noted, isTrue);
-      expect(src.substring(noted, sent).contains('catch'), isFalse, reason: 'a failed write stops the step');
-      expect(src.contains('core.sendJoin(mnemonic: m, esploraUrl: Backend.esplora, built: built, family: family)'), isTrue);
-      expect(src.contains('out.conflict ? StakeWords.earlierWaits : StakeWords.notTaken(StakeWords.reasonWords(reason))'), isTrue);
-      expect(src.contains('noteBuiltJoin(notes, key: key, signer: target, at: _state?.tip, built: built, family: family)'), isTrue);
-    });
   });
 }

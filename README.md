@@ -958,10 +958,12 @@ module that implements it.
     its last block, and the transaction that made that coin with every coin it spends: the join's
     own payment, or, for a join made again from its family's record coin, the family payment
     that made that coin. A note that cannot be written stops the step, and notes that are stored
-    but cannot be read are never taken for none: the Stake screen says it could not read where the
+    but cannot be read (or hold a field of another type) are never taken for none: the Stake screen says it could not read where the
     wallet stands, and no step with a pool is sent (nothing is written over them) until they read;
-    every other part of the wallet, the Send tab included, works as usual. What is sent is checked
-    against the note first, from the signed bytes.
+    every other part of the wallet, the Send tab included, works as usual. A note that names no
+    coin and whose transaction is known nowhere is not whole: the Stake screen says so, with the
+    way out, and nothing is written over it. What is sent is checked against the note first, from
+    the signed bytes.
   - **A note is kept until a block ends it:** its record in a block, or the coin its record
     spends spent by another transaction in a block, or, while its payment is in no block, one of
     the payment's coins spent so. Every ending is read again at every reading (a block can be
@@ -978,9 +980,14 @@ module that implements it.
     device's payment found beside this wallet's own), one payment spends a coin of each. Before
     sending, the wallet checks on the signed bytes that the new join conflicts with every earlier
     join of every live family, so at most one of their records can ever be in a block; otherwise
-    nothing is sent. At Confirm the wallet reads again: if the row or a family changed since the
-    review, nothing is sent and the review is shown again with the new facts. A coin at the staking address that is not in a block and
-    is not the family's own never funds a record.
+    nothing is sent. At Confirm the wallet reads again, asks for the PIN or fingerprint, and reads
+    once more: if the row or a family changed since the review, nothing is sent and the review is
+    shown again with the new facts. The build that follows takes its own scan and refuses a step
+    of this key, not yet in a block, that the family does not name. What is left after that check
+    (signing, the note and the broadcast) has no person in it. When none of a family's coins is
+    free (another payment of this wallet uses them), the join again is not planned and the wallet
+    says so; that payment's block ends the family. A coin at the staking address that is not in a
+    block and is not the family's own never funds a record.
   - **A step of this key found in the mempool**, spending only this wallet's coins and named by
     no note (another device, a reinstall), is noted as if this wallet had sent it. A payment found so
     names no pool: its row says "a pool this phone does not know" wherever it would name one, and
@@ -988,8 +995,9 @@ module that implements it.
   - **The Stake screen** shows the first of these that fits, with its buttons: the reading
     failed ("Could not read where this wallet stands.", Reload); a move or a leave in the
     mempool ("Moving to POOL: waiting for a block." / "Leaving POOL: …"); a move or a leave
-    noted and read nowhere ("The network has not shown this move." … "You can do it again: only
-    one can go through.", Move again beside Leave, or Leave again beside Move); a record in a block ("In
+    noted and read nowhere that spends the membership in force ("The network has not shown this
+    move." … "You can do it again: only one can go through.", Move again beside Leave, or Leave
+    again beside Move); a record in a block ("In
     POOL.", Move, Leave); a join's record in the mempool ("Joining POOL: waiting for a block.");
     a live family not included in time where records expire, its payment in a block, its
     payment waiting for a block, or nothing of it shown (each says so, and that joining again
@@ -1000,7 +1008,13 @@ module that implements it.
     holding an earlier step from this wallet that uses these coins. This screen shows where you
     stand once it reaches a block." The node's answer is read by its words, since the public
     explorer passes on only the last line of the node's error, and it only chooses that sentence.
-    A family ended because its coins went to another payment of this wallet says so once.
+    A family ended because its coins went to another payment of this wallet says so once; a record
+    of this key from the wallet's history is never that other payment. A move or a leave noted
+    earlier that spends no membership in force stays noted, and is said in one line under the
+    row: "A move noted earlier is still kept; it does nothing now."
+    The network's words for a conflict are one list, which the Stake screen and the Send tab both
+    read: the replacement forms only, since a bare "insufficient fee" is also how a plain fee
+    refusal reads.
   - **The way out**, **Send all my tSEQ to myself**, opens the Send tab with Max of tSEQ to the
     wallet's own address in the clear and its ordinary review. It ends a family only when nothing
     of the family is held, so that its coins read unspent: in a block, it spends them. A step held

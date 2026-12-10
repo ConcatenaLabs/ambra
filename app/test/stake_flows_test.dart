@@ -1,0 +1,462 @@
+// The steps with a pool, the stake and its return, driven through their flows ([joinFlow],
+// [moveFlow], [leaveFlow], [bondFlow], [stakeStepFlow]) with a port that answers as the network and
+// the person would and records what each flow did, in order. Each test names what it would catch.
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:ambra/src/data/format.dart';
+import 'package:ambra/src/data/pool_state.dart';
+import 'package:ambra/src/data/speed_up_service.dart';
+import 'package:ambra/src/data/stake_words.dart';
+import 'package:ambra/src/rust/api.dart' as core;
+import 'package:ambra/src/screens/stake_screen.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+String sig(String b) => '02${b * 32}';
+final kKey = sig('99');
+final kFee = core.FeeAsset(assetId: 'aa' * 32, rate: BigInt.from(100000000));
+
+core.PoolThresholds thresholds() => core.PoolThresholds(
+      createFee: BigInt.from(740),
+      moveFee: BigInt.from(826),
+      leaveFee: BigInt.from(470),
+      floorLeaveFee: BigInt.from(24),
+      leastRecord: BigInt.from(1826),
+      joinRecord: BigInt.from(100000),
+      joinPayment: BigInt.from(100740),
+      joinCreateFee: BigInt.from(740),
+      leastJoinCoin: BigInt.from(2566),
+    );
+
+core.JoinPlan plan() => core.JoinPlan(
+      payment: BigInt.from(100740),
+      paymentCoins: ['${'bb' * 32}:1'],
+      paymentFee: BigInt.from(380),
+      familyCoins: const [],
+      record: BigInt.from(100000),
+      createFee: BigInt.from(740),
+      rate: BigInt.from(100000000),
+      thresholds: thresholds(),
+    );
+
+core.DelegationRecord record(String signer) =>
+    core.DelegationRecord(txid: 'r1' * 32, vout: 0, value: BigInt.from(100000), signer: signer, confirmed: true);
+
+final rowTen = const PoolState(PoolRow.notInPool, tip: 100);
+final rowFour = PoolState(PoolRow.inPool, record: record(sig('aa')), pool: sig('aa'), tip: 100);
+final found = core.FamilyJoin(pay: 'p9', recordCoin: 'p9:0', payIns: const ['c:0']);
+final rowEight = PoolState(PoolRow.paymentWaiting, tip: 100, family: [found]);
+
+/// A note store that records each write in the port's log.
+class LoggedNotes implements NoteStore {
+  LoggedNotes(this.log);
+  final List<String> log;
+  final MapNoteStore inner = MapNoteStore();
+  @override
+  String? get(String key) => inner.get(key);
+  @override
+  Future<void> set(String key, String? value) async {
+    log.add('note');
+    await inner.set(key, value);
+  }
+}
+
+class FakePort implements PoolStepPort {
+  FakePort({required this.readings, this.share, this.shareAtConfirm});
+  final log = <String>[];
+  late final notes_ = LoggedNotes(log);
+
+  /// What each reading answers, in turn (the last one again once the list is used up).
+  final List<PoolState> readings;
+  int _reads = 0;
+
+  /// The prompt for the PIN or fingerprint: open until the test completes it.
+  Completer<bool> prompt = Completer<bool>()..complete(true);
+  PoolShare? share;
+  PoolShare? shareAtConfirm;
+  bool confirmed = true;
+  bool feeStillHolds = true;
+  BigInt? moveOutWanted;
+  core.JoinSent? answer;
+  Object? sendFails;
+  core.FeeAsset? rate = kFee;
+
+  /// When set, the rates each reading of them answers, in turn.
+  List<core.FeeAsset>? rateSeq;
+  int _rated = 0;
+  final reviews = <PoolReview>[];
+  final caps = <(String, BigInt)>[];
+  List<core.FamilyJoin>? sentFamily;
+  String? sentence;
+
+  @override
+  bool get plain => true;
+  @override
+  Future<core.FeeAsset?> rates() async {
+    log.add('rates');
+    final seq = rateSeq;
+    if (seq == null) return rate;
+    final i = _rated < seq.length ? _rated : seq.length - 1;
+    _rated++;
+    return seq[i];
+  }
+
+  @override
+  Future<PoolState> readNow() async {
+    log.add('read');
+    final s = readings[_reads < readings.length ? _reads : readings.length - 1];
+    _reads++;
+    return s;
+  }
+
+  @override
+  Future<bool> authenticate() {
+    log.add('prompt');
+    return prompt.future;
+  }
+
+  @override
+  Future<bool> review(PoolReview r) async {
+    log.add('review');
+    reviews.add(r);
+    return confirmed;
+  }
+
+  @override
+  PoolShare? shareOf(String target) => log.contains('read') ? (shareAtConfirm ?? share) : share;
+  @override
+  Future<bool> feeHolds(String raw, core.FeeAsset now) async {
+    log.add('feeHolds');
+    return feeStillHolds;
+  }
+
+  @override
+  Future<void> refuse(String words) async => log.add('refuse: $words');
+  @override
+  Future<void> failed(Object e) async => log.add('failed: $e');
+  @override
+  Future<NoteStore> notes() async => notes_;
+  @override
+  Future<String> stakerKey() async => kKey;
+  @override
+  Future<void> rememberSigner(String signer) async {}
+  @override
+  Future<String> buildSpend(String? rotateTo, core.FeeAsset fee) async {
+    log.add('build');
+    return 'raw';
+  }
+
+  @override
+  Future<BigInt> feeOf(String raw) async => BigInt.from(470);
+  @override
+  Future<String> txIdOf(String raw) async => 's1';
+  @override
+  Future<int?> expiryOf(String raw) async => 600;
+  @override
+  Future<core.StepSent> sendStep(String raw) async {
+    log.add('send');
+    if (sendFails != null) throw sendFails!;
+    return const core.StepSent(txid: 's1', surely: true);
+  }
+
+  @override
+  Future<void> capFor(String txid, BigInt most, int? at) async {
+    log.add('cap');
+    caps.add((txid, most));
+  }
+
+  @override
+  Future<core.JoinPlan> joinPlan(core.FeeAsset fee, List<core.FamilyJoin> family) async {
+    log.add('plan');
+    return plan();
+  }
+
+  @override
+  Future<BigInt?> moveOutNeed(core.JoinPlan plan) async => moveOutWanted;
+  @override
+  Future<bool> moveOut(BigInt need) async {
+    log.add('moveOut');
+    return true;
+  }
+
+  @override
+  Future<core.JoinBuilt> buildJoin(String target, core.JoinPlan plan, core.FeeAsset fee, List<core.FamilyJoin> family) async {
+    log.add('build');
+    return core.JoinBuilt(
+        record: const core.SentRecord(txid: 'r2', expiry: 600, spends: 'p2:0'),
+        recordHex: '00',
+        coinValue: BigInt.from(100740),
+        paymentHex: '00',
+        paymentTxid: 'p2',
+        paymentCoins: const ['c:0']);
+  }
+
+  @override
+  Future<core.JoinSent> sendJoin(core.JoinBuilt built, List<core.FamilyJoin> family) async {
+    log.add('send');
+    sentFamily = family;
+    return answer ??
+        core.JoinSent(
+            record: const core.SentRecord(txid: 'r2', expiry: 600, spends: 'p2:0'),
+            conflict: false,
+            payment: core.StepOutcome.accepted,
+            recordOutcome: core.StepOutcome.accepted,
+            paymentCoins: const ['c:0']);
+  }
+
+  @override
+  void answered(String s) {
+    log.add('answered');
+    sentence = s;
+  }
+
+  @override
+  Future<void> sent(String words) async => log.add('sent');
+
+  List<Map<String, dynamic>> get stored =>
+      [for (final n in jsonDecode(notes_.get(kPoolNotesKey) ?? '[]') as List) Map<String, dynamic>.from(n as Map)];
+}
+
+void main() {
+  group('Confirm: read again, the prompt, read again (catches: no reading after the prompt; a reading that compares nothing)', () {
+    test('a family that arrives while the prompt is open stops the join: nothing built, noted or sent', () async {
+      final p = FakePort(readings: [rowTen, rowEight]);
+      p.prompt = Completer<bool>();
+      final done = joinFlow(p, st: rowTen, target: sig('bb'));
+      // The person leaves the prompt open; another device's payment arrives meanwhile.
+      await pumpEventQueue();
+      expect(p.log.last, 'prompt', reason: 'held at the prompt');
+      p.prompt.complete(true);
+      expect(await done, StepEnd.again);
+      expect(p.log.where((e) => e == 'read'), hasLength(2), reason: 'read again after the prompt');
+      for (final e in ['build', 'note', 'send']) {
+        expect(p.log, isNot(contains(e)));
+      }
+    });
+
+    test('the same family with another row also stops it', () async {
+      final p = FakePort(readings: [rowTen, PoolState(PoolRow.joinUnseen, tip: 101, family: [found])]);
+      expect(await joinFlow(p, st: rowTen, target: sig('bb')), StepEnd.again);
+      expect(p.log, isNot(contains('build')));
+    });
+
+    test('confirmStep alone: changed after the prompt, again; unchanged, send; not passed, cancelled', () async {
+      var n = 0;
+      final states = [rowTen, rowEight];
+      Future<PoolState> read() async => states[n++ < 1 ? 0 : 1];
+      final (v, _) = await confirmStep(
+          read: read, allowed: (s) => s.canJoin || s.canJoinAgain, holds: (s) => joinReviewHolds(rowTen, s), authenticate: () async => true);
+      expect(v, ConfirmVerdict.again);
+      final (same, _) = await confirmStep(
+          read: () async => rowTen, allowed: (s) => s.canJoin, holds: (s) => joinReviewHolds(rowTen, s), authenticate: () async => true);
+      expect(same, ConfirmVerdict.send);
+      final (no, _) = await confirmStep(
+          read: () async => rowTen, allowed: (s) => s.canJoin, holds: (s) => true, authenticate: () async => false);
+      expect(no, ConfirmVerdict.cancelled);
+    });
+  });
+
+  group('a join', () {
+    test('rates, plan, review, rates, read, prompt, read, build, note, send, in that order, with its family '
+        '(catches: a review before the rate; a send before the note; a build before the prompt)', () async {
+      final p = FakePort(readings: [rowEight]);
+      expect(await joinFlow(p, st: rowEight, target: sig('bb')), StepEnd.done);
+      expect(p.log, ['rates', 'plan', 'review', 'rates', 'read', 'prompt', 'read', 'build', 'note', 'send', 'sent']);
+      expect(p.sentFamily!.single.pay, 'p9', reason: 'the family it was planned from');
+      expect(p.stored.single['pay'], 'p2', reason: 'the note names what was built');
+    });
+
+    test('an answer adds one sentence and never touches the note (catches: a refusal that rewrites or drops notes)', () async {
+      for (final (conflict, words) in [(true, StakeWords.earlierWaits), (false, StakeWords.notTaken(StakeWords.reasonFee))]) {
+        final p = FakePort(readings: [rowTen])
+          ..answer = core.JoinSent(
+              record: const core.SentRecord(txid: 'r2', expiry: 600, spends: 'p2:0'),
+              reason: conflict ? 'insufficient fee, rejecting replacement x' : 'min relay fee not met, 10 < 37',
+              conflict: conflict,
+              payment: core.StepOutcome.refused,
+              recordOutcome: core.StepOutcome.notAttempted,
+              paymentCoins: const ['c:0']);
+        expect(await joinFlow(p, st: rowTen, target: sig('bb')), StepEnd.done);
+        expect(p.sentence, words);
+        expect(p.log.where((e) => e == 'note'), hasLength(1), reason: 'written once, before the send, and left');
+        expect(p.stored.single['txid'], 'r2');
+      }
+    });
+
+    test('a payment moved out of the Ark first is reviewed again with its coins (catches: building without that review)', () async {
+      final p = FakePort(readings: [rowTen])..moveOutWanted = BigInt.from(100740);
+      expect(await joinFlow(p, st: rowTen, target: sig('bb')), StepEnd.fresh);
+      expect(p.reviews.single.body, contains(StakeWords.joinMovesOut));
+      expect(p.log, ['rates', 'plan', 'review', 'rates', 'moveOut']);
+    });
+
+    test('the pool\'s share read again at Confirm: a third or more now stops it (catches: the share not read again)', () async {
+      final small = PoolShare(after: BigInt.from(20), all: BigInt.from(100), min: BigInt.one);
+      final large = PoolShare(after: BigInt.from(40), all: BigInt.from(100), min: BigInt.one);
+      final p = FakePort(readings: [rowTen], share: small, shareAtConfirm: large);
+      expect(await joinFlow(p, st: rowTen, target: sig('bb')), StepEnd.again);
+      expect(p.log, isNot(contains('build')));
+    });
+
+    test('no rate compared: the rate read at Confirm goes to the core, which takes a fee shown while it clears '
+        'the minimum (catches: refusing because the rate moved)', () async {
+      final moved = core.FeeAsset(assetId: kFee.assetId, rate: BigInt.from(90000000));
+      final p = FakePort(readings: [rowTen])..rateSeq = [kFee, moved];
+      expect(await joinFlow(p, st: rowTen, target: sig('bb')), StepEnd.done);
+      expect(p.log, contains('send'));
+    });
+  });
+
+  group('a move and a leave', () {
+    test('a move: rates, build, review, rates, fee check, read, note, send (catches: a send before its note, or '
+        'before the fee is checked at today\'s rate)', () async {
+      final p = FakePort(readings: [rowFour]);
+      expect(await moveFlow(p, st: rowFour, d: record(sig('aa')), target: sig('bb')), StepEnd.done);
+      expect(p.log, ['rates', 'build', 'review', 'rates', 'feeHolds', 'read', 'note', 'send', 'sent']);
+    });
+
+    test('a move whose fee no longer clears today\'s minimum: reviewed again, nothing noted or sent', () async {
+      final p = FakePort(readings: [rowFour])..feeStillHolds = false;
+      expect(await moveFlow(p, st: rowFour, d: record(sig('aa')), target: sig('bb')), StepEnd.again);
+      expect(p.log, isNot(anyOf(contains('note'), contains('send'))));
+    });
+
+    test('a move whose pool now holds a third or more: reviewed again', () async {
+      final small = PoolShare(after: BigInt.from(20), all: BigInt.from(100), min: BigInt.one);
+      final large = PoolShare(after: BigInt.from(40), all: BigInt.from(100), min: BigInt.one);
+      final p = FakePort(readings: [rowFour], share: small, shareAtConfirm: large);
+      expect(await moveFlow(p, st: rowFour, d: record(sig('aa')), target: sig('bb')), StepEnd.again);
+      expect(p.log, isNot(contains('note')));
+    });
+
+    test('a refused send changes no note', () async {
+      final p = FakePort(readings: [rowFour])..sendFails = Exception('the network refused it: bad-txns-inputs-missingorspent');
+      expect(await moveFlow(p, st: rowFour, d: record(sig('aa')), target: sig('bb')), StepEnd.stopped);
+      expect(p.stored.single['txid'], 's1', reason: 'kept as written');
+      expect(p.log.where((e) => e == 'note'), hasLength(1));
+    });
+
+    test('a leave: rates first, its review says the most the speed-up may add, the cap set and the note written '
+        'before the send (catches: no cap, or a cap after the send; the line missing)', () async {
+      final p = FakePort(readings: [rowFour]);
+      expect(await leaveFlow(p, st: rowFour, d: record(sig('aa'))), StepEnd.done);
+      expect(p.log, ['rates', 'build', 'review', 'rates', 'feeHolds', 'read', 'cap', 'note', 'send', 'sent']);
+      final most = leaveSpeedUpMost(rate: kFee.rate, paid: BigInt.from(470));
+      expect(p.caps.single, ('s1', most));
+      expect(p.reviews.single.after, StakeWords.leaveSpeedUp(formatAtoms(most.toString(), 8)));
+    });
+
+    test('no review before today\'s rate: a rate that cannot be read stops each step before its review', () async {
+      for (final run in [
+        (FakePort p) => joinFlow(p, st: rowTen, target: sig('bb')),
+        (FakePort p) => moveFlow(p, st: rowFour, d: record(sig('aa')), target: sig('bb')),
+        (FakePort p) => leaveFlow(p, st: rowFour, d: record(sig('aa'))),
+      ]) {
+        final p = FakePort(readings: [rowFour])..rate = null;
+        expect(await run(p), StepEnd.stopped);
+        expect(p.log, ['rates']);
+      }
+    });
+  });
+
+  group('a stake and its return read the rates before their review (catches: a review before the rates)', () {
+    test('the stake', () async {
+      for (final ok in [true, false]) {
+        final p = _Bond(ratesOk: ok);
+        await bondFlow(p, BigInt.from(4000000000000), margin: BigInt.from(1000));
+        expect(p.log, ok ? ['rates', 'moveOut', 'review', 'send'] : ['rates']);
+      }
+    });
+
+    test('taking back and returning', () async {
+      for (final unbond in [true, false]) {
+        for (final ok in [true, false]) {
+          final p = _Step(ratesOk: ok);
+          expect(await stakeStepFlow(p, unbond: unbond), ok);
+          expect(p.log, ok ? ['rates', 'review', 'prompt', 'build', 'broadcast', 'after'] : ['rates']);
+        }
+      }
+    });
+  });
+
+  test('a speed-up cap is kept while its transaction is in a block, until the kit\'s ceiling '
+      '(catches: a cap dropped for being in a block)', () {
+    final caps = <String, dynamic>{'l1': {'cap': '4881', 'spent': '0', 'at': 100}};
+    SpeedUpService.capsAfterPass(caps, 100 + 10080, inBlock: {'l1'});
+    expect(caps.containsKey('l1'), isTrue);
+    SpeedUpService.capsAfterPass(caps, 101 + 10080, inBlock: {'l1'});
+    expect(caps.containsKey('l1'), isFalse);
+  });
+}
+
+class _Bond implements BondPort {
+  _Bond({required this.ratesOk});
+  final bool ratesOk;
+  final log = <String>[];
+  @override
+  bool get plain => true;
+  @override
+  Future<bool> readRates() async {
+    log.add('rates');
+    return ratesOk;
+  }
+
+  @override
+  Future<bool> moveOut(BigInt need) async {
+    log.add('moveOut');
+    return true;
+  }
+
+  @override
+  bool holdsMoreThan(BigInt atoms) => true;
+  @override
+  Future<bool> review(BigInt atoms) async {
+    log.add('review');
+    return true;
+  }
+
+  @override
+  Future<void> send(BigInt atoms) async => log.add('send');
+  @override
+  void say(String words) => log.add('say');
+}
+
+class _Step implements StakeStepPort {
+  _Step({required this.ratesOk});
+  final bool ratesOk;
+  final log = <String>[];
+  @override
+  Future<core.FeeAsset?> rates() async {
+    log.add('rates');
+    return ratesOk ? kFee : null;
+  }
+
+  @override
+  Future<bool> review({required bool unbond}) async {
+    log.add('review');
+    return true;
+  }
+
+  @override
+  Future<bool> authenticate() async {
+    log.add('prompt');
+    return true;
+  }
+
+  @override
+  Future<String> build(core.FeeAsset fee, {required bool unbond}) async {
+    log.add('build');
+    return 'raw';
+  }
+
+  @override
+  Future<String> broadcast(String raw) async {
+    log.add('broadcast');
+    return 'tx';
+  }
+
+  @override
+  Future<void> after(String txid, {required bool unbond}) async => log.add('after');
+  @override
+  void say(String words) => log.add('say');
+}
