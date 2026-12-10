@@ -106,16 +106,23 @@ class SecureStore {
   }
 
   /// The way out for one value that stays unreadable ([UnreadableLists.useSavedCopy]): the plugin's
-  /// file and its backup copy are copied aside first (kept, each under its own name), then that one
-  /// entry is removed from the store. While an earlier write is still being applied the main file can
-  /// be half written, and the value's only other copy is in the backup, which the plugin then deletes.
+  /// backup copy and then its file are copied aside (kept, each under its own name), and only then is
+  /// that one entry removed from the store. While an earlier write is still being applied the main file
+  /// can be half written, and the value's only whole copy is in the backup, which the plugin then
+  /// deletes: so the backup is copied first, and if a copy of either file that exists cannot be made,
+  /// nothing is removed.
   Future<void> setAsideUnreadable(SecureKey key) async {
     if (!SecureSession.canWrite) throw SecureStoreUnavailable(key.name);
     final path = await StoreFile.path();
     if (path != null) {
       final stamp = utcStamp();
-      for (final p in [path, '$path.bak']) {
-        if (File(p).existsSync()) File(p).copySync('$p.kept-${key.name}-$stamp');
+      for (final p in ['$path.bak', path]) {
+        if (!File(p).existsSync()) continue;
+        try {
+          File(p).copySync('$p.kept-${key.name}-$stamp');
+        } catch (_) {
+          throw SecureStoreUnavailable(key.name, unreadable: true);
+        }
       }
     }
     await _plugin.delete(key: key.name);
@@ -142,6 +149,27 @@ enum StoreFileVerdict {
 
   /// The file is missing or unreadable, or holds a name of a form not recognised: no verdict.
   unknown,
+}
+
+/// What the plugin's file holds ([StoreFile.read]).
+class StoreReading {
+  const StoreReading(
+      {required this.encrypted, required this.plain, required this.known, this.entries = const {}, this.backup = false});
+
+  /// How many encrypted entries it holds.
+  final int encrypted;
+
+  /// The keys its plain entries are under.
+  final Set<String> plain;
+
+  /// Every name in it is of a known form.
+  final bool known;
+
+  /// Each encrypted entry's stored text, by its (encrypted) name.
+  final Map<String, String> entries;
+
+  /// A backup copy (`.bak`) is beside the main file: a write is still being applied, or was cut off.
+  final bool backup;
 }
 
 class StoreFile {
@@ -177,8 +205,9 @@ class StoreFile {
       .replaceAll('&amp;', '&');
 
   /// What one text of the plugin's file holds: its encrypted entries' count, its plain entries' keys,
-  /// and whether every name in it is of a known form. Null when [xml] is not a whole preferences file.
-  static ({int encrypted, Set<String> plain, bool known})? parse(String xml) {
+  /// every entry's stored text by name, and whether every name in it is of a known form. Null when
+  /// [xml] is not a whole preferences file.
+  static StoreReading? parse(String xml) {
     final t = xml.trim();
     if (!(t.contains('<map>') && t.contains('</map>')) && !t.contains('<map />') && !t.contains('<map/>')) {
       return null;
@@ -186,6 +215,7 @@ class StoreFile {
     var encrypted = 0;
     var known = true;
     final plain = <String>{};
+    final entries = <String, String>{};
     for (final m in _entry.allMatches(t)) {
       final name = _unescape(m.group(2)!);
       if (keysetNames.contains(name) || algorithmNames.contains(name)) continue;
@@ -193,11 +223,13 @@ class StoreFile {
         plain.add(name.substring(keyPrefix.length + 1));
       } else if (_base64.hasMatch(name) && name.length >= 16) {
         encrypted++;
+        final end = t.indexOf('<', m.end);
+        entries[name] = end < 0 ? '' : t.substring(m.end, end);
       } else {
         known = false; // a name of no known form
       }
     }
-    return (encrypted: encrypted, plain: plain, known: known);
+    return StoreReading(encrypted: encrypted, plain: plain, known: known, entries: entries);
   }
 
   /// The plugin's file, read in one place: every reader of it goes through here. Android writes the
@@ -207,22 +239,100 @@ class StoreFile {
   /// whole is the write it interrupted, which Android drops; a whole one counts too, as the plugin may
   /// have loaded it already. The reading holds the entries of both. Null where neither file exists, or
   /// the one Android would load cannot be read.
-  static ({int encrypted, Set<String> plain, bool known})? read(String p) {
-    ({int encrypted, Set<String> plain, bool known})? of(File f) => parse(f.readAsStringSync());
+  static StoreReading? read(String p) {
+    StoreReading? of(File f) => parse(f.readAsStringSync());
     final main = File(p), backup = File('$p.bak');
     if (backup.existsSync()) {
       final b = of(backup);
       if (b == null) return null;
       final m = main.existsSync() ? of(main) : null;
-      if (m == null) return b;
-      return (encrypted: b.encrypted + m.encrypted, plain: {...b.plain, ...m.plain}, known: b.known && m.known);
+      if (m == null) return StoreReading(encrypted: b.encrypted, plain: b.plain, known: b.known, entries: b.entries, backup: true);
+      return StoreReading(
+          encrypted: b.encrypted + m.encrypted,
+          plain: {...b.plain, ...m.plain},
+          known: b.known && m.known,
+          entries: {...m.entries, ...b.entries},
+          backup: true);
     }
     return main.existsSync() ? of(main) : null;
   }
 
+  static StoreReading? _readOrNull(String p) {
+    try {
+      return read(p);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// How long a write is waited for, from the moment the plugin's write call returns, measured by a
+  /// stopwatch in the app ([landed], [durable]), and how often the file is read meanwhile.
+  @visibleForTesting
+  static Duration landingWait = const Duration(seconds: 3);
+  @visibleForTesting
+  static Duration landingPoll = const Duration(milliseconds: 50);
+
+  /// The file now, once no backup is beside the main file (an earlier write still being applied), or
+  /// as it is after [landingWait]. Null where the platform keeps no plain store or nothing is there.
+  static Future<StoreReading?> snapshot() async {
+    final p = await path();
+    if (p == null) return null;
+    final watch = Stopwatch()..start();
+    var r = _readOrNull(p);
+    while (r != null && r.backup && watch.elapsed < landingWait) {
+      await Future<void>.delayed(landingPoll);
+      r = _readOrNull(p);
+    }
+    return r;
+  }
+
+  /// An encrypted entry that is new or changed since [before].
+  static bool _changed(StoreReading? before, StoreReading now) =>
+      now.entries.entries.any((e) => before?.entries[e.key] != e.value);
+
+  /// After the first write ([key]) to a store not proven open: whether it reached the disk in the
+  /// encrypted store, so that the store is proven open as at a start. True where the platform keeps no
+  /// plain store. False at once when [key] shows as a plain entry; true when a whole file with no backup
+  /// beside it shows a new or changed encrypted entry since [before], and still does when read again
+  /// after [settle]; false when neither shows within [landingWait].
+  static Future<bool> landed(String key, StoreReading? before) async {
+    final p = await path();
+    if (p == null) return true;
+    bool ok(StoreReading? r) => r != null && !r.backup && !r.plain.contains(key) && _changed(before, r);
+    final watch = Stopwatch()..start();
+    while (watch.elapsed < landingWait) {
+      final r = _readOrNull(p);
+      if (r != null && r.plain.contains(key)) return false;
+      if (ok(r)) {
+        await Future<void>.delayed(settle);
+        return ok(_readOrNull(p));
+      }
+      await Future<void>.delayed(landingPoll);
+    }
+    return false;
+  }
+
+  /// Whether a write has become durable: Android writes the file by renaming the main file to `.bak`,
+  /// writing the new main file, syncing it, and only then deleting `.bak`, and at its next load a
+  /// `.bak` that exists replaces the main file. So a write is durable once a whole main file with NO
+  /// backup beside it shows a new or changed encrypted entry since [before]. True where the platform
+  /// keeps no plain store (its writes are not queued); false when that does not show within
+  /// [landingWait].
+  static Future<bool> durable(StoreReading? before) async {
+    final p = await path();
+    if (p == null) return true;
+    final watch = Stopwatch()..start();
+    while (watch.elapsed < landingWait) {
+      final r = _readOrNull(p);
+      if (r != null && !r.backup && _changed(before, r)) return true;
+      await Future<void>.delayed(landingPoll);
+    }
+    return false;
+  }
+
   /// The verdict from the file's reading ([read]; null when it could not be read) and the keys the
   /// plugin's `readAll` returned this session.
-  static StoreFileVerdict verdict(({int encrypted, Set<String> plain, bool known})? r, Set<String> returned) {
+  static StoreFileVerdict verdict(StoreReading? r, Set<String> returned) {
     if (r == null || !r.known) return StoreFileVerdict.unknown;
     // Neither the main file nor its backup holds an encrypted entry: nothing encrypted could be missed.
     if (r.encrypted == 0) return StoreFileVerdict.opened;

@@ -8,6 +8,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:ambra/src/data/price_service.dart';
 import 'package:ambra/src/data/secure_store.dart';
 import 'package:ambra/src/data/stored_registry.dart';
 import 'package:ambra/src/data/subswap_service.dart';
@@ -72,6 +73,8 @@ void main() {
     addTearDown(() => made.deleteSync(recursive: true));
     WalletRepository.supportDir = () async => made.path;
     StoreFile.settle = Duration.zero;
+    StoreFile.landingWait = const Duration(milliseconds: 300);
+    StoreFile.landingPoll = const Duration(milliseconds: 10);
     StoreFile.path = () async {
       final f = File('${made.path}/FlutterSecureStorage.xml');
       switch (file) {
@@ -114,7 +117,7 @@ void main() {
   String offers() => repo.hasWallet
       ? 'the wallet'
       : !repo.storageUnavailable
-          ? 'Create'
+          ? (repo.walletWasHere ? 'Restore, then Create' : 'Create')
           : repo.phraseUnreadable
               ? 'Restore'
               : repo.canSetUpAgain
@@ -325,7 +328,7 @@ void main() {
   });
 
   test('11. the phrase\'s plain entry still on disk, the check value reads, an unrelated value refused: the '
-      'wallet, and not degraded', () async {
+      'wallet; the price service\'s refused read then pauses automatic resumes', () async {
     // The check value is the first value with no plain entry: it proves the store open, so the plugin is
     // not asked to list its keys, and the refused value stays unread at this start.
     SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true, kOneModeUpgradedKey.name: true});
@@ -336,8 +339,12 @@ void main() {
     file = _File.lagging;
     await start();
     expect(offers(), 'the wallet');
-    expect(SecureSession.state, SecureState.healthy);
-    expect(SecureSession.degraded, isFalse, reason: 'automatic resumes run');
+    expect(SecureSession.state, SecureState.healthy, reason: 'the start alone');
+    // The start goes on to load the reference currency, which is the refused value.
+    await PriceService.instance.load();
+    expect(SecureSession.state, SecureState.refused);
+    expect(SecureSession.degraded, isTrue, reason: 'automatic resumes are off in this session');
+    expect(SecureSession.canWrite, isTrue, reason: 'the person\'s own actions still write');
   });
 
   // A start with no file there never counts toward Set up again, which would have nothing to move.
@@ -425,11 +432,12 @@ void main() {
       seen.add('b$n ${whole ? 'whole' : 'not whole'}: ${offers()}');
     }
     // The whole file holds nothing encrypted that could be missed: the start is healthy and offers the
-    // welcome screen, which clears the failure ledger; the next failures count from one again.
+    // welcome screen (Restore first: the marker says a wallet was here), which clears the failure ledger;
+    // the next failures count from one again.
     expect(seen, [
       'b1 not whole: restart',
       'b2 not whole: Set up again',
-      'b3 whole: Create',
+      'b3 whole: Restore, then Create',
       'b4 not whole: restart',
       'b5 not whole: Set up again',
     ]);
@@ -447,6 +455,139 @@ void main() {
     expect(kept.singleWhere((x) => x.path.startsWith('${f.path}.kept-')).readAsBytesSync(), f.readAsBytesSync());
     expect(kept.singleWhere((x) => x.path.startsWith('${b.path}.kept-')).readAsBytesSync(), b.readAsBytesSync());
     expect(sim.enc.containsKey(kRefCurrencyKey.name), isFalse, reason: 'the one entry removed');
+  });
+
+  test('16b. a copy that cannot be made: the backup is copied first, and nothing is removed', () async {
+    final f = File('${dir.path}/FlutterSecureStorage.xml')..writeAsStringSync('<map><string name="m">1</string></map>');
+    final b = File('${f.path}.bak')..writeAsStringSync('<map><string name="b">2</string></map>');
+    StoreFile.path = () async => f.path;
+    sim.enc[kRefCurrencyKey.name] = 'USD';
+    expect(Process.runSync('chmod', ['000', b.path]).exitCode, 0);
+    addTearDown(() => Process.runSync('chmod', ['644', b.path]));
+    await expectLater(kSecureStorage.setAsideUnreadable(kRefCurrencyKey), throwsA(isA<SecureStoreUnavailable>()));
+    expect(dir.listSync().whereType<File>().where((x) => x.path.contains('.kept-')), isEmpty,
+        reason: 'the backup came first, so the main file was not copied either');
+    expect(sim.enc[kRefCurrencyKey.name], 'USD', reason: 'nothing removed');
+  });
+
+  // Saving a phrase on a store that keeps nothing: the check value first, proven as at a start.
+  for (final restore in [false, true]) {
+    final label = restore ? 'Restore' : 'Create';
+    test('17. nothing kept, the encrypted store failing, $label: no phrase on disk, the plain store left empty, '
+        'the storage screen', () async {
+      SharedPreferences.setMockInitialValues({});
+      file = _File.asLeft;
+      await start(fail: true);
+      expect(offers(), 'Create');
+      expect(SecureSession.openedProven, isFalse);
+      await expectLater(repo.persistNewWallet(restore ? kTestPhrase : _other), throwsA(isA<StoreNotProven>()));
+      expect(sim.enc.containsKey(kMnemonicKey.name), isFalse);
+      expect(sim.plain, isEmpty, reason: 'the check value written to the plain store is removed again');
+      expect(sim.log.where((l) => l.contains(kMnemonicKey.name) && l.startsWith('write')), isEmpty);
+      expect(offers(), 'restart');
+      expect(repo.phraseNotSaved, isTrue);
+      expect((await SharedPreferences.getInstance()).getBool(kWalletPresentKey.name), isNot(isTrue));
+    });
+
+    test('18. nothing kept, the store healthy, $label: the wallet, the phrase encrypted, the check value present',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      await start();
+      expect(offers(), 'Create');
+      await repo.persistNewWallet(restore ? kTestPhrase : _other);
+      expect(offers(), 'the wallet');
+      expect(sim.enc[kMnemonicKey.name], restore ? kTestPhrase : _other);
+      expect(sim.enc[kOneModeCheckKey.name], kOneModeCheckValue);
+      expect(sim.plain, isEmpty);
+      expect((await SharedPreferences.getInstance()).getBool(kWalletPresentKey.name), isTrue);
+      final first = sim.log.indexWhere((l) => l.startsWith('write'));
+      expect(sim.log[first], contains(kOneModeCheckKey.name), reason: 'the first write is the check value');
+    });
+  }
+
+  test('19. a wallet is reported saved only once its phrase is durable: a backup still beside the main file, '
+      'not reported and no marker; the backup gone, reported', () async {
+    // A store proved open at the start by its check value, holding no phrase.
+    SharedPreferences.setMockInitialValues({kOneModeUpgradedKey.name: true});
+    sim.enc[kOneModeCheckKey.name] = kOneModeCheckValue;
+    await start();
+    expect(SecureSession.openedProven, isTrue);
+    expect(offers(), 'Create');
+    var backup = true;
+    StoreFile.path = () async {
+      final f = File('${dir.path}/FlutterSecureStorage.xml')..writeAsStringSync(sim.toXml());
+      final b = File('${f.path}.bak');
+      if (backup) {
+        b.writeAsStringSync(sim.toXml());
+      } else if (b.existsSync()) {
+        b.deleteSync();
+      }
+      return f.path;
+    };
+    await expectLater(repo.persistNewWallet(kTestPhrase), throwsA(isA<WalletNotSavedYet>()));
+    expect((await SharedPreferences.getInstance()).getBool(kWalletPresentKey.name), isNull);
+    expect(repo.hasWallet, isFalse);
+    backup = false;
+    await repo.persistNewWallet(kTestPhrase);
+    expect((await SharedPreferences.getInstance()).getBool(kWalletPresentKey.name), isTrue);
+    expect(repo.hasWallet, isTrue);
+  });
+
+  for (final healthy in [true, false]) {
+    test('20. Set up again with a balances cache and a scan store left: a fresh phone; the store '
+        '${healthy ? 'healthy: Create saves the wallet' : 'still failing: Create refuses, nothing written'}',
+        () async {
+      SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true, 'ambra.cache.balances': '[]'});
+      Directory('${dir.path}/liquid-testnet/enc_cache/w1').createSync(recursive: true);
+      sim.enc[kMnemonicKey.name] = kTestPhrase;
+      await start(fail: true);
+      boot = 'i1:b2';
+      await start(fail: true);
+      expect(offers(), 'Set up again');
+      await repo.setUpAgain();
+      sim.enc.clear(); // the renamed file is no longer the plugin's
+      expect((await SharedPreferences.getInstance()).getBool(kWalletPresentKey.name), isFalse);
+      boot = 'i1:b3';
+      await start(fail: !healthy);
+      expect(offers(), 'Create', reason: 'a fresh phone: Create and Restore');
+      if (healthy) {
+        await repo.persistNewWallet(_other);
+        expect(offers(), 'the wallet');
+        expect(sim.enc[kMnemonicKey.name], _other);
+      } else {
+        await expectLater(repo.persistNewWallet(_other), throwsA(isA<StoreNotProven>()));
+        expect(sim.plain, isEmpty);
+        expect(sim.enc.containsKey(kMnemonicKey.name), isFalse);
+      }
+    });
+  }
+
+  test('21. the marker set, the store open, no phrase in it: Restore first, then Create', () async {
+    SharedPreferences.setMockInitialValues({kWalletPresentKey.name: true, kOneModeUpgradedKey.name: true});
+    sim.enc[kOneModeCheckKey.name] = kOneModeCheckValue;
+    await start();
+    expect(offers(), 'Restore, then Create');
+    expect(repo.walletWasHere, isTrue);
+    expect(SecureSession.canWrite, isTrue);
+  });
+
+  test('22. the file changing between the two reads of a settle: no verdict; the plain names of the second read',
+      () async {
+    final f = File('${dir.path}/FlutterSecureStorage.xml');
+    StoreFile.path = () async => f.path;
+    StoreFile.settle = const Duration(milliseconds: 60);
+    const p = StoreFile.keyPrefix;
+    const enc = '<string name="QUJDREVGR0hJSktMTU5PUFFSU1RVVg">v</string>';
+    f.writeAsStringSync('<map>$enc<string name="${p}_ambra.refccy">v</string></map>');
+    final verdict = StoreFile.check({});
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    f.writeAsStringSync('<map>$enc</map>');
+    expect(await verdict, StoreFileVerdict.unknown);
+    f.writeAsStringSync('<map>$enc<string name="${p}_ambra.refccy">v</string></map>');
+    final names = StoreFile.plainNames();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    f.writeAsStringSync('<map>$enc</map>');
+    expect(await names, isEmpty, reason: 'the second read');
   });
 
   group('the plugin\'s file and its backup, read in one place', () {

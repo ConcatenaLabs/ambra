@@ -665,7 +665,12 @@ void main() {
       await faultAcrossARestart();
       await setUpAgainAndReopen();
       final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getKeys().where((k) => kSecureLayerPrefixes.any(k.startsWith) && !k.startsWith('ambra.storage.failures')), isEmpty);
+      // Everything is cleared but the wallet marker, which now says no wallet is here.
+      expect(
+          prefs.getKeys().where((k) =>
+              kSecureLayerPrefixes.any(k.startsWith) && !k.startsWith('ambra.storage.failures') && k != kWalletPresentKey.name),
+          isEmpty);
+      expect(prefs.getBool(kWalletPresentKey.name), isFalse);
       await WalletRepository.instance.persistNewWallet(kTestPhrase);
       expect(await ChannelMoveStore.list(), isEmpty, reason: 'no stale marker blocks the list');
 
@@ -760,16 +765,21 @@ void main() {
       expect(left, contains('theirs'), reason: 'the other wallet\'s was not driven');
     });
 
-    test('a start whose only sign is the file (no wallet) does not count toward the way out', () async {
+    test('a start whose only sign is the file (no wallet) counts like any failed start: Set up again at the '
+        'second boot', () async {
+      // The plugin's own move into the encrypted store is written by the process that made it; a later
+      // process finds it on disk or not at all, and the settle covers the start that made it.
       StoreFile.settle = const Duration(milliseconds: 1);
       await setUpPhone(H.h0);
+      SharedPreferences.setMockInitialValues({kWalletPresentKey.name: false});
       sim.enc['ambra.node.origin'] = 'https://a.example';
       sim.restartEngine(fail: true); // what the file shows: encrypted entries, nothing returned
       for (var n = 1; n <= 3; n++) {
         if (n == 3) boot = 'i1:b2';
-        await start();
+        expect(await start(), Shows.sc, reason: 'start $n');
+        expect(WalletRepository.instance.canSetUpAgain, n == 3, reason: 'start $n');
+        expect(SecureSession.canWrite, isFalse, reason: 'start $n');
       }
-      expect(WalletRepository.instance.canSetUpAgain, isFalse);
     });
 
     test('a list refused at every start: it is not driven or written; the other lists work as built', () async {

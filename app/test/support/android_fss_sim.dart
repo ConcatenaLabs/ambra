@@ -27,6 +27,9 @@ class AndroidFssSim {
   bool _failedLatched = false;
   final List<String> log = [];
 
+  /// How many times each key was written: an encrypted value's stored text differs at every write.
+  final Map<String, int> _writes = {};
+
   bool Function(String key) encryptedKey = (_) => true;
 
   /// Keys whose read the plugin refuses (a value it cannot decrypt): read throws, and so does readAll
@@ -73,6 +76,7 @@ class AndroidFssSim {
         return store.containsKey(key);
       case 'write':
         store[key!] = args['value'] as String;
+        _writes[key] = (_writes[key] ?? 0) + 1;
         refuse.remove(key); // a new value is encrypted with the current key, so it reads
         return null;
       case 'delete':
@@ -87,9 +91,10 @@ class AndroidFssSim {
     return null;
   }
 
-  /// The plugin's file as it would be on disk now (synthetic: names only matter). Plain-mode entries
-  /// are named `<prefix>_<key>`; encrypted entries get a base64 name, as the encrypted mode's
-  /// encrypted names are; the two keyset entries are there once the encrypted mode has run.
+  /// The plugin's file as it would be on disk now (synthetic: the names, and a stored text that changes
+  /// with the value and at every write). Plain-mode entries are named `<prefix>_<key>`; encrypted entries get a base64
+  /// name, as the encrypted mode's encrypted names are; the two keyset entries are there once the
+  /// encrypted mode has run.
   String toXml({bool keysets = true}) {
     const prefix = 'VGhpcyBpcyB0aGUgcHJlZml4IGZvciBhIHNlY3VyZSBzdG9yYWdlCg';
     String esc(String v) => v.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
@@ -98,12 +103,14 @@ class AndroidFssSim {
       b.writeln('    <string name="__androidx_security_crypto_encrypted_prefs_key_keyset__">x</string>');
       b.writeln('    <string name="__androidx_security_crypto_encrypted_prefs_value_keyset__">x</string>');
     }
-    for (final k in enc.keys) {
-      final name = base64Encode(utf8.encode('encrypted-name:$k')).replaceAll('=', '');
-      b.writeln('    <string name="$name">v</string>');
+    // Each stored text changes with its value and at every write, as a ciphertext with a fresh nonce.
+    String text(MapEntry<String, String> e) => base64Encode(utf8.encode('${e.value}#${_writes[e.key] ?? 0}'));
+    for (final e in enc.entries) {
+      final name = base64Encode(utf8.encode('encrypted-name:${e.key}')).replaceAll('=', '');
+      b.writeln('    <string name="$name">${text(e)}</string>');
     }
-    for (final k in plain.keys) {
-      b.writeln('    <string name="${esc('${prefix}_$k')}">v</string>');
+    for (final e in plain.entries) {
+      b.writeln('    <string name="${esc('${prefix}_${e.key}')}">${text(e)}</string>');
     }
     b.write('</map>\n');
     return b.toString();

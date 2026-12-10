@@ -5,6 +5,7 @@
 import 'package:ambra/src/data/secure_store.dart';
 import 'package:ambra/src/data/trade_slots.dart';
 import 'package:ambra/src/screens/found_again_card.dart';
+import 'package:ambra/src/screens/onboarding.dart' show WelcomeScreen;
 import 'package:ambra/src/data/wallet_repository.dart';
 import 'package:ambra/src/screens/storage_unavailable_screen.dart';
 import 'package:ambra/src/data/stored_registry.dart';
@@ -137,5 +138,30 @@ void main() {
     expect(find.text('Restore from recovery phrase'), findsNothing);
     WalletRepository.instance.storageUnchecked = false;
     SecureSession.reset();
+  });
+
+  testWidgets('a wallet was here and its phrase is gone: the welcome screen says so and offers Restore first',
+      (t) async {
+    // The test font draws every glyph as a full square, wider than any real font: the welcome screen's
+    // own layout overflows in it with or without this sentence, which takes the description's place.
+    final orig = FlutterError.onError;
+    FlutterError.onError = (d) {
+      if ('${d.exception}'.contains('overflowed')) return;
+      orig?.call(d);
+    };
+    addTearDown(() => FlutterError.onError = orig);
+    WalletRepository.instance.walletWasHere = true;
+    addTearDown(() => WalletRepository.instance.walletWasHere = false);
+    await t.pumpWidget(const MaterialApp(home: WelcomeScreen()));
+    await t.pumpAndSettle();
+    expect(find.text(WelcomeScreen.walletGone), findsOneWidget);
+    final restore = t.getTopLeft(find.text('Import a recovery phrase')).dy;
+    final create = t.getTopLeft(find.text('Create new wallet')).dy;
+    expect(restore, lessThan(create), reason: 'Restore first');
+    WalletRepository.instance.walletWasHere = false;
+    await t.pumpWidget(const MaterialApp(home: WelcomeScreen(key: ValueKey('fresh'))));
+    await t.pumpAndSettle();
+    expect(find.text(WelcomeScreen.walletGone), findsNothing);
+    expect(t.getTopLeft(find.text('Create new wallet')).dy, lessThan(t.getTopLeft(find.text('Import a recovery phrase')).dy));
   });
 }

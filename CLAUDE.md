@@ -123,8 +123,11 @@ away whenever the encrypted mode is used, so a store in another mode loses what 
 `app/test/secure_store_test.dart` fails on any of it.
 
 `kSecureStorage` writes nothing in a session where no value proved its encrypted store open (a value
-read back under a key with no entry in the plugin's plain store) unless nothing at all is kept, nor
-from the background job's engine (`SecureSession`, decided once at start by `WalletRepository.load`), and never
+read back under a key with no entry in the plugin's plain store) unless nothing at all is kept, and
+there the first write is the check value, never the phrase: `persistNewWallet` writes the phrase only
+once the check value has reached the disk in the encrypted store, and reports a wallet saved only once
+the phrase's write is durable (no backup left beside the plugin's file). Nor does it write from the
+background job's engine (`SecureSession`, decided once at start by `WalletRepository.load`), and never
 writes or deletes a value whose read was refused in the session (`SecureSession.unreadable`). A resume
 takes `byPerson` and `onlyId`: an automatic one stays off in a degraded session, the person's own runs
 wherever the store can be written and drives only the record opened.

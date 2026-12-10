@@ -63,13 +63,33 @@ boots, "Set up again" renames the main file and its backup aside.
   welcome screen offers Create.
 - Not proven, and nothing reads, no read is refused, and nothing says the store did not open (a
   check value confirmed at an earlier start that does not read now; encrypted entries in the
-  plugin's file that the plugin did not return; a wallet that may be here, by a marker kept outside
-  the secure store or, on an install from before the marker, the balances cache or a wallet scan
-  store never synced): nothing is kept that a write could replace, and the welcome screen offers
-  Create.
+  plugin's file that the plugin did not return; or, where the file gives no verdict, a wallet that
+  may be here, by a marker kept outside the secure store or, on an install from before the marker,
+  the balances cache or a wallet scan store never synced): nothing is kept that a write could
+  replace, and the welcome screen offers Create.
+- In either of those two, where the wallet marker says a wallet was here, the welcome screen offers
+  Restore first, then Create, under one sentence: "The wallet that was on this phone is no longer in
+  its storage, and only its recovery phrase can bring it back."
 - Otherwise not proven: nothing read counts as kept, nothing at all is written to the secure store,
   no resume runs, and the app shows "Ambra can't use its secure storage" and asks to close Ambra and
   open it again; it never offers to create a wallet.
+
+**Saving a recovery phrase.** Create and Restore save the phrase the same way
+(`WalletRepository.persistNewWallet`). On a store that no value proved open at this start (one that
+keeps nothing), the first write is never the phrase: the check value is written first, and the store
+is proven open as at a start once the check value reads back and the plugin's file, read with its
+backup and its settle, shows a new encrypted entry, with no backup beside it, and no plain entry
+under the check value's key. Only then is the phrase written. Otherwise the check value is removed,
+nothing more is written, and the storage screen says: "In this session Ambra cannot confirm that its
+secure storage opened, so it did not save your recovery phrase. Keep the phrase, close Ambra and
+open it again." The wallet is reported saved, and the wallet marker set, only once the phrase's write
+is durable. Android writes the file by renaming it to `.bak`, writing the new file, syncing it, and
+only then deleting `.bak`, and at its next load a `.bak` that exists replaces the main file, so a
+write cut off before that delete is lost. Ambra waits up to three seconds, measured by a stopwatch
+in the app from the moment the plugin's write returns, for a whole main file with no backup beside it
+that shows the new entry; otherwise the person is told: "This wallet is not saved on this phone yet.
+Keep the recovery phrase you were shown, close Ambra and open it again.", and the marker is left as it
+was. Ambra never deletes or rewrites the plugin's files to repair a write cut off this way.
 
 A store whose key is gone (a lost keystore key, an install carried to another phone) never opens
 again. The storage screen first asks the person to restart the phone; once that has still failed
@@ -82,7 +102,9 @@ refused; each is offered "Set up again", as a store that did not open is, and it
 aside with the store, never deleted.
 Setting up again sets aside every trade record's file
 copy, moves the plugin's file aside (renamed, not deleted), clears everything the secure layer keeps
-outside the store, and closes the app. The next start finds a new, empty store, as on a fresh phone,
+outside the store, sets the wallet marker to say no wallet is here (so an earlier install's balances
+cache or scan store is not read as one), and closes the app. The next start finds a new, empty store,
+as on a fresh phone,
 and the person restores their wallet from its phrase. Nothing set aside comes back by itself: each kept
 record is listed on the Swap tab and resumed only by the person's tap, and only into the wallet it
 belongs to. A trade record carries its wallet's fingerprint from the moment it is written; it keeps the
@@ -118,7 +140,8 @@ recovery phrase, Ambra cannot open the old wallet again.
 A value the plugin cannot read is never written over or deleted in that session, and its trade list is
 not driven, by the person or by anything automatic; the person is told to close and reopen Ambra.
 Lists that read are unaffected. When a list still cannot be read after a phone restart, the person can
-use its saved copy: the unreadable value is moved aside (a copy of the plugin's file is kept) and the
+use its saved copy: the unreadable value is moved aside (copies of the plugin's backup and then of its
+file are kept first, and nothing is removed if either that exists cannot be copied) and the
 list's file copy is set aside, as above. Where the one-time upgrade below failed, the app does not pick
 trades up by itself in that session and says so once; the person's own Resume drives only the trade
 they opened. Nothing of the app's data leaves the phone by cloud backup or by a transfer to another

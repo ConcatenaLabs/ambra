@@ -112,12 +112,13 @@ void main() {
     }
 
     final repo = WalletRepository.instance;
+    // What an earlier version left, there before this version's first start: a finished record in a
+    // list, and an old single-record key.
+    sim.enc['ambra.subswaps'] = jsonEncode([{'id': 'old', 'buy': true, 'state': 'settled'}]);
+    sim.enc['ambra.subswap.active'] = jsonEncode({'buy': true, 'state': 'claiming'});
     await step('first start', repo.load);
     await step('new wallet', () => repo.persistNewWallet(kTestPhrase));
     await step('start with a wallet', repo.load);
-    // What an earlier version left: a finished record in a list, and an old single-record key.
-    sim.enc['ambra.subswaps'] = jsonEncode([{'id': 'old', 'buy': true, 'state': 'settled'}]);
-    sim.enc['ambra.subswap.active'] = jsonEncode({'buy': true, 'state': 'claiming'});
     await step('the upgrade', oneModeUpgrade);
     await step('owners', () => stampOwners());
     await step('the next start, which finds the upgrade done', () async {

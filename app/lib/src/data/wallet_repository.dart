@@ -55,6 +55,14 @@ class WalletRepository extends ChangeNotifier {
   /// ordinary failed start, which counts.
   bool storageUnchecked = false;
 
+  /// The wallet marker says a wallet was here, the store holds no phrase, and nothing says the store
+  /// did not open: the welcome screen offers Restore first, and says the wallet is no longer there.
+  bool walletWasHere = false;
+
+  /// A new or restored phrase was not saved because the store could not be proven open first
+  /// ([persistNewWallet]): the storage screen says so.
+  bool phraseNotSaved = false;
+
   /// A value proved the encrypted store open, and the phrase in it cannot be read. Restoring from the
   /// phrase is the way out, written over it; nothing is set aside.
   bool phraseUnreadable = false;
@@ -179,7 +187,6 @@ class WalletRepository extends ChangeNotifier {
       all?.forEach(saw);
     }
     bool? opened = proven ? true : null;
-    var fileOnly = false;
     if (!proven && !refused) {
       if (readSome) {
         // Values read, each under a key the plain store also holds, or the file could not be read:
@@ -191,9 +198,6 @@ class WalletRepository extends ChangeNotifier {
         switch (await StoreFile.check((all ?? const {}).keys.toSet())) {
           case StoreFileVerdict.didNotOpen:
             opened = false;
-            // With no other sign of a wallet, the file alone may still be catching up with the
-            // plugin's own move: such a start does not count toward the way out.
-            fileOnly = !await walletMayExist();
           case StoreFileVerdict.opened:
             opened = true;
           case StoreFileVerdict.unknown:
@@ -226,10 +230,16 @@ class WalletRepository extends ChangeNotifier {
       } else if (phraseUnreadable || storageUnchecked) {
         canSetUpAgain = false;
       } else {
-        canSetUpAgain = fileOnly ? await FailureLedger.earned('store') : await FailureLedger.failed('store');
+        canSetUpAgain = await FailureLedger.failed('store');
       }
     } catch (_) {}
     hasWallet = has;
+    phraseNotSaved = false;
+    try {
+      walletWasHere = !has && !storageUnavailable && (await Prefs.getInstance()).getBool(kWalletPresentKey) == true;
+    } catch (_) {
+      walletWasHere = false;
+    }
     lockEnabled = has && lock;
     // Locked on cold start only if a wallet exists AND the user opted into the
     // app lock; otherwise the wallet opens directly.
@@ -249,8 +259,43 @@ class WalletRepository extends ChangeNotifier {
   /// Read the mnemonic transiently (for derivation/signing). Never cached.
   Future<String?> readMnemonic() => _storage.read(key: _kMnemonic);
 
+  /// Saves a new or restored wallet's phrase.
+  /// On a store that no value proved open at this start (one that keeps nothing), the first write is
+  /// never the phrase: the check value is written first, and only once it reads back and has reached
+  /// the disk in the encrypted store, not as a plain entry ([StoreFile.landed]), is the store proven
+  /// open and the phrase written. Otherwise the check value is removed, nothing more is written, the
+  /// storage screen shows, and [StoreNotProven] is thrown.
+  /// The wallet is reported saved, and the marker set, only once the phrase's write is durable on disk
+  /// ([StoreFile.durable]); otherwise [WalletNotSavedYet] is thrown and the marker is left as it was.
   Future<void> persistNewWallet(String mnemonic) async {
+    if (!SecureSession.openedProven) {
+      final before = await StoreFile.snapshot();
+      await _storage.write(key: kOneModeCheckKey, value: kOneModeCheckValue);
+      String? back;
+      try {
+        back = await _storage.read(key: kOneModeCheckKey);
+      } catch (_) {}
+      if (back != kOneModeCheckValue || !await StoreFile.landed(kOneModeCheckKey.name, before)) {
+        try {
+          await _storage.delete(key: kOneModeCheckKey);
+        } catch (_) {}
+        SecureSession.state = SecureState.unavailable;
+        storageUnavailable = true;
+        phraseNotSaved = true;
+        canSetUpAgain = false;
+        storageUnchecked = false;
+        storeLog('restore: the secure store could not be proven open - the phrase was not written');
+        notifyListeners();
+        throw const StoreNotProven();
+      }
+      SecureSession.openedProven = true;
+    }
+    final before = await StoreFile.snapshot();
     await _storage.writePhrase(key: _kMnemonic, value: mnemonic.trim());
+    if (!await StoreFile.durable(before)) {
+      storeLog('restore: the phrase did not reach the disk durably in time - not reported saved');
+      throw const WalletNotSavedYet();
+    }
     final prefs = await Prefs.getInstance();
     await prefs.setBool(kWalletPresentKey, true);
     SecureSession.walletFp = HiddenAssets.fingerprintOf(mnemonic);
@@ -261,6 +306,7 @@ class WalletRepository extends ChangeNotifier {
       storeLog('owners: not sorted at the restore ($e) - the next start sorts them');
     }
     storageUnavailable = false;
+    walletWasHere = false;
     hasWallet = true;
     unlocked = true;
     notifyListeners();
@@ -283,6 +329,9 @@ class WalletRepository extends ChangeNotifier {
       }
     }
     await clearSecureLayerPrefs();
+    // No wallet is here now: the next start is a fresh phone's, whatever an earlier install's balances
+    // cache or scan store says.
+    await (await Prefs.getInstance()).setBool(kWalletPresentKey, false);
     storeLog('set up again: the secure store is set aside; Ambra closes');
     exitApp();
   }
@@ -358,3 +407,27 @@ class WalletRepository extends ChangeNotifier {
     return true;
   }
 }
+
+/// A new or restored phrase was not written: the store could not be proven open first.
+class StoreNotProven implements Exception {
+  const StoreNotProven();
+  @override
+  String toString() => kPhraseNotSavedMessage;
+}
+
+/// The phrase was written but has not reached the disk durably yet: the wallet is not reported saved.
+class WalletNotSavedYet implements Exception {
+  const WalletNotSavedYet();
+  @override
+  String toString() => kWalletNotSavedYetMessage;
+}
+
+/// Said where the store could not be proven open before the phrase ([StoreNotProven]).
+const kPhraseNotSavedMessage =
+    'In this session Ambra cannot confirm that its secure storage opened, so it did not save your recovery '
+    'phrase. Keep the phrase, close Ambra and open it again.';
+
+/// Said where the phrase's write has not become durable yet ([WalletNotSavedYet]).
+const kWalletNotSavedYetMessage =
+    'This wallet is not saved on this phone yet. Keep the recovery phrase you were shown, close Ambra and '
+    'open it again.';

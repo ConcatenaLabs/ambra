@@ -111,7 +111,12 @@ class _StorageUnavailableScreenState extends State<StorageUnavailableScreen> {
                 Text(phraseOnly ? StorageUnavailableScreen.phraseTitle : StorageUnavailableScreen.title,
                     key: const ValueKey('storageUnavailable'), style: AmbraText.title),
                 const SizedBox(height: 14),
-                Text(phraseOnly ? StorageUnavailableScreen.phraseBody : StorageUnavailableScreen.body,
+                Text(
+                    phraseOnly
+                        ? StorageUnavailableScreen.phraseBody
+                        : WalletRepository.instance.phraseNotSaved
+                            ? kPhraseNotSavedMessage
+                            : StorageUnavailableScreen.body,
                     key: const ValueKey('storageBody'), style: AmbraText.muted),
                 const SizedBox(height: 10),
                 Text(
