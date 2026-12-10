@@ -302,6 +302,11 @@ class UpgradeInspect {
         Log.i("STO3", "STO3-INSPECT\n$sb")
     }
 
+    /** The background job's pass, scheduled through the app's own LeafJobs with no delay. */
+    @Test fun schedule_job() {
+        LeafJobs.schedule(app(), 0)
+    }
+
     /** A row's state: the current store without its phrase (nothing else touched). */
     @Test fun delete_phrase() {
         StoreRoot(File(app().filesDir, "secret_store"), KeystoreKeys, OsSyncer).openCurrent()!!.delete("ambra.mnemonic")
