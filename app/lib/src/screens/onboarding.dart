@@ -13,6 +13,11 @@ const _wordmark = TextStyle(fontSize: 34, fontWeight: FontWeight.w800, letterSpa
 class WelcomeScreen extends StatelessWidget {
   const WelcomeScreen({super.key});
 
+  /// Shown where this phone's marker says a wallet was here and its storage holds no phrase.
+  static const walletGone =
+      'The wallet that was on this phone is no longer in its storage, and only its recovery phrase can '
+      'bring it back.';
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -38,11 +43,14 @@ class WelcomeScreen extends StatelessWidget {
                         _Pill('testnet'),
                       ]),
                       const SizedBox(height: 14),
-                      const Text(
-                        'A self-custodial wallet for Bitcoin and Sequentia: Proof-of-Stake, '
-                        'Bitcoin-anchored, with fees payable in any asset.',
-                        style: AmbraText.muted,
-                      ),
+                      // Where a wallet was here and its phrase is gone, that is said in this place.
+                      WalletRepository.instance.walletWasHere
+                          ? const Text(walletGone, key: ValueKey('walletGone'), style: AmbraText.body)
+                          : const Text(
+                              'A self-custodial wallet for Bitcoin and Sequentia: Proof-of-Stake, '
+                              'Bitcoin-anchored, with fees payable in any asset.',
+                              style: AmbraText.muted,
+                            ),
                       const Spacer(),
                       const WarnCallout(
                         'Testnet. Your recovery phrase is stored on this device. Turn on the '
@@ -56,22 +64,36 @@ class WelcomeScreen extends StatelessWidget {
                   ),
                 ),
               ),
-              BottomActionBar(children: [
-                PrimaryButton(
-                  label: 'Create new wallet',
-                  onPressed: () =>
-                      Navigator.of(context).push(MaterialPageRoute(builder: (_) => const CreateScreen())),
-                ),
-                const SizedBox(height: 12),
-                SecondaryButton(
-                  label: 'Import a recovery phrase',
-                  // The primary import path is the keylogger-safe on-screen
-                  // keyboard; the free-text paste import remains reachable from
-                  // there as a fallback ("Paste phrase" in the app bar).
-                  onPressed: () =>
-                      Navigator.of(context).push(MaterialPageRoute(builder: (_) => const RecoverScreen())),
-                ),
-              ]),
+              // The primary import path is the keylogger-safe on-screen keyboard; the free-text paste
+              // import remains reachable from there as a fallback ("Paste phrase" in the app bar).
+              if (WalletRepository.instance.walletWasHere)
+                BottomActionBar(children: [
+                  PrimaryButton(
+                    label: 'Import a recovery phrase',
+                    onPressed: () =>
+                        Navigator.of(context).push(MaterialPageRoute(builder: (_) => const RecoverScreen())),
+                  ),
+                  const SizedBox(height: 12),
+                  SecondaryButton(
+                    label: 'Create new wallet',
+                    onPressed: () =>
+                        Navigator.of(context).push(MaterialPageRoute(builder: (_) => const CreateScreen())),
+                  ),
+                ])
+              else
+                BottomActionBar(children: [
+                  PrimaryButton(
+                    label: 'Create new wallet',
+                    onPressed: () =>
+                        Navigator.of(context).push(MaterialPageRoute(builder: (_) => const CreateScreen())),
+                  ),
+                  const SizedBox(height: 12),
+                  SecondaryButton(
+                    label: 'Import a recovery phrase',
+                    onPressed: () =>
+                        Navigator.of(context).push(MaterialPageRoute(builder: (_) => const RecoverScreen())),
+                  ),
+                ]),
             ],
           ),
         ),
@@ -373,7 +395,26 @@ class _SecuritySetupScreenState extends State<SecuritySetupScreen> {
         ScaffoldMessenger.of(context).showSnackBar(ambraSnack('No device screen lock found. Set a PIN, pattern, or biometrics, then enable the app lock in More.'));
       }
     }
-    await repo.persistNewWallet(widget.mnemonic);
+    try {
+      await repo.persistNewWallet(widget.mnemonic);
+    } on StoreNotProven {
+      // Nothing was saved; the storage screen says so.
+      if (mounted) Navigator.of(context).popUntil((r) => r.isFirst);
+      return;
+    } on WalletNotSavedYet catch (e) {
+      if (mounted) {
+        setState(() => _busy = false);
+        await showDialog<void>(
+          context: context,
+          builder: (_) => AlertDialog(
+            backgroundColor: AmbraColors.panel,
+            content: Text('$e', style: AmbraText.muted),
+            actions: [GhostButton(label: 'OK', onPressed: () => Navigator.pop(context))],
+          ),
+        );
+      }
+      return;
+    }
     if (enabled) await repo.setLockEnabled(true);
     if (mounted) Navigator.of(context).popUntil((r) => r.isFirst);
   }

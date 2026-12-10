@@ -4,7 +4,7 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import '../data/prefs.dart';
 
 import '../data/ark_btc_service.dart';
 import '../data/api_client.dart';
@@ -57,6 +57,8 @@ import 'submarine_swap_screen.dart';
 import 'xchain_swap_screen.dart';
 import 'user_composer.dart';
 import '../data/pretty_error.dart';
+import 'found_again_card.dart';
+import '../data/stored_registry.dart';
 
 /// Estimated vByte size of a same-chain settlement tx, used to turn the optional
 /// per-vB fee rate into a fee amount. Errs generous; the fee is shown for review.
@@ -192,7 +194,7 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
   // relay's segregated confidential namespace (?confidential=1 / the signed
   // field-19 `confidential:true` tag) that matches confidential-vs-confidential
   // only, so BOTH swap legs blind on-chain. Persisted wallet-wide.
-  static const _bookPrefKey = 'ambra.dex.book';
+  static const _bookPrefKey = kDexBookKey;
   String _book = 'public';
   bool get _confBook => _book == 'confidential';
 
@@ -294,7 +296,7 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
 
   Future<void> _bootstrap() async {
     try {
-      final p = await SharedPreferences.getInstance();
+      final p = await Prefs.getInstance();
       final v = p.getString(_bookPrefKey);
       if (mounted) setState(() => _book = v == 'confidential' ? 'confidential' : 'public');
     } catch (_) {/* default to the transparent book */}
@@ -321,7 +323,7 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
       _actionError = null;
     });
     try {
-      (await SharedPreferences.getInstance()).setString(_bookPrefKey, next);
+      (await Prefs.getInstance()).setString(_bookPrefKey, next);
     } catch (_) {/* the toggle still works this session */}
     _fetchBook();
   }
@@ -589,7 +591,8 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
       // re-navigating the exact composer path. The cold-start SubswapService.resume() already fires those
       // actions; this surfaces EVERY non-terminal record (multi-record store) so the user is prompted.
       try {
-        final recs = await SubswapStore.loadAll();
+        // Only the open wallet's (ownerOf); any other is on the found-again list.
+        final recs = await onlyThisWallets(kSubswapsKey, await SubswapStore.loadAll(), (r) => r.id);
         _subInFlight = recs.where((r) => !r.terminal).toList();
         _subCorrupt = SubswapStore.corrupt;
       } catch (_) {
@@ -601,8 +604,16 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
       // In-flight sub-asset BUYs and SELLs (gap 12): previously these records were read only inside
       // their own screens, so a live buy/sell was INVISIBLE from the composer. One card per record;
       // tapping opens the record's screen with its existing resume/refund affordances.
-      try { _buyInFlight = await SubBuyStore.activeAll(); } catch (_) { _buyInFlight = const []; }
-      try { _sellInFlight = await SubSellStore.activeAll(); } catch (_) { _sellInFlight = const []; }
+      try {
+        _buyInFlight = await onlyThisWallets(kSubBuysKey, await SubBuyStore.activeAll(), (r) => r.id);
+      } catch (_) {
+        _buyInFlight = const [];
+      }
+      try {
+        _sellInFlight = await onlyThisWallets(kSubSellsKey, await SubSellStore.activeAll(), (r) => r.id);
+      } catch (_) {
+        _sellInFlight = const [];
+      }
       try {
         _legacyReverseOrphan = await SubswapStore.orphanedLegacyReverseDigest();
       } catch (_) {
@@ -2135,7 +2146,7 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
     return UserComposer(
       key: ValueKey('userComposer-$tag'),
       engine: _userEngine!,
-      draftKey: 'ambra.usercomposer.draft.$tag',
+      draftKey: kComposerDraftKeys.of(tag),
       // What the person can pay with: BTC always, and every other asset only once the wallet
       // holds it (a brand-new wallet lists BTC alone).
       // An asset the wallet holds only as what vests later is listed too, so a trade of it says
@@ -2166,7 +2177,13 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    if (!DevMode.instance.on) return _userComposer();
+    // Records an earlier version may have finished, set aside at the update, in either mode.
+    if (!DevMode.instance.on) {
+      return Column(children: [
+        const Padding(padding: EdgeInsets.fromLTRB(20, 12, 20, 0), child: FoundAgainCard()),
+        Expanded(child: _userComposer()),
+      ]);
+    }
     final pays = _payableAssets();
     final book = _orderBook;
     final isCross = _isCrossPair;
@@ -2211,6 +2228,7 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
                   : 'Trade any Sequentia asset, or Bitcoin, from one order book. The book matches on price and size.',
               style: AmbraText.sub),
           const SizedBox(height: 16),
+          const FoundAgainCard(),
           if (_xInFlight != null) ...[
             _inFlightCrossBanner(_xInFlight!),
             const SizedBox(height: 14),
@@ -4408,6 +4426,29 @@ Future<List<String>> _executeMarketFills({
   return txids;
 }
 
+/// [_executeRestPost], for the on-device drive of write-first
+/// (`integration_test/order_write_first_drive_test.dart`).
+@visibleForTesting
+Future<String> debugExecuteRestPost({
+  required String mnemonic,
+  required String payAsset,
+  required BigInt sellAtoms,
+  required String recvAsset,
+  required BigInt buyAtoms,
+  required String feeAsset,
+  required BigInt feeRate,
+  required int tipHeight,
+}) =>
+    _executeRestPost(
+        mnemonic: mnemonic,
+        payAsset: payAsset,
+        sellAtoms: sellAtoms,
+        recvAsset: recvAsset,
+        buyAtoms: buyAtoms,
+        feeAsset: feeAsset,
+        feeRate: feeRate,
+        tipHeight: tipHeight);
+
 /// Rest a covenant LIMIT order (or the unfilled REMAINDER of one) via the PROVEN post path: derive the
 /// covenant, fund it on-chain from the wallet, persist its reclaim material BEFORE posting (fund-safety, so
 /// a post failure never strands the funds without a local record), then sign + post the offer to the relay.
@@ -4437,26 +4478,12 @@ Future<String> _executeRestPost({
     makerIndex: makerIndex,
   );
 
-  onStatus?.call('Funding the order on-chain…');
-  final fa = feeAssetParam(feeAsset, feeRate);
-  final pset = await core.buildSendTx(
-    mnemonic: mnemonic,
-    esploraUrl: Backend.esplora,
-    recipients: [
-      core.Recipient(address: prepared.covenantAddress, assetId: payAsset, satoshi: sellAtoms),
-    ],
-    feeRateSatKvb: null,
-    feeAsset: fa,
-  );
-  final signed = await core.signPset(mnemonic: mnemonic, pset: pset);
-  final covTxid = await core.finalizeAndBroadcast(mnemonic: mnemonic, esploraUrl: Backend.esplora, pset: signed);
-
-  // FUND-SAFETY: the covenant is now funded ON-CHAIN. Persist its reclaim material (funding txid +
-  // preparedJson + makerIndex + expiry) at once, BEFORE anything else can fail: locating the funded
-  // output (an explorer that has not seen the transaction yet answers 404), finalizing, posting. A
-  // record whose output index is not known yet ([kVoutUnknown]) is found again at the reclaim.
-  final pending = PlacedCovenant(
-    covTxid: covTxid,
+  // FUND-SAFETY: write first, then move coins. The record holds the only copy of what reclaims the
+  // covenant (preparedJson + makerIndex + expiry), so it is stored, and read back from both of its
+  // copies, before the funding: when that fails, nothing is funded. Its funding txid is filled in once
+  // broadcast; a record whose funding is never seen clears itself (PlacedOrders.resolveUnfunded).
+  final unfunded = PlacedCovenant(
+    covTxid: '',
     covVout: kVoutUnknown,
     pay: payAsset,
     receive: recvAsset,
@@ -4468,28 +4495,39 @@ Future<String> _executeRestPost({
     expiryLocktime: prepared.expiryLocktime,
     posted: false,
     createdMs: DateTime.now().millisecondsSinceEpoch,
+    covenantAddress: prepared.covenantAddress,
   );
+  await PlacedOrders.putBeforeFunding(unfunded);
+
+  onStatus?.call('Funding the order on-chain…');
+  final String signed;
+  try {
+    final fa = feeAssetParam(feeAsset, feeRate);
+    final pset = await core.buildSendTx(
+      mnemonic: mnemonic,
+      esploraUrl: Backend.esplora,
+      recipients: [
+        core.Recipient(address: prepared.covenantAddress, assetId: payAsset, satoshi: sellAtoms),
+      ],
+      feeRateSatKvb: null,
+      feeAsset: fa,
+    );
+    signed = await core.signPset(mnemonic: mnemonic, pset: pset);
+  } catch (_) {
+    // Nothing was broadcast: the record stands for no coins.
+    await PlacedOrders.removeUnfunded(unfunded).catchError((Object _) {});
+    rethrow;
+  }
+  // A broadcast that throws may still have reached the network: the record stays, and the resolver
+  // finds the funding at the covenant's address or clears the record.
+  final covTxid = await core.finalizeAndBroadcast(mnemonic: mnemonic, esploraUrl: Backend.esplora, pset: signed);
+  final pending = unfunded.copyWith(covTxid: covTxid);
   await PlacedOrders.put(pending);
 
   onStatus?.call('Locating the funded output…');
   final covVout = await resolveCovenantVout(covTxid, prepared.covenantSpkHex);
-
-  var placed = PlacedCovenant(
-    covTxid: covTxid,
-    covVout: covVout,
-    pay: payAsset,
-    receive: recvAsset,
-    sellAtoms: sellAtoms.toString(),
-    recvAtoms: buyAtoms.toString(),
-    makerIndex: makerIndex,
-    covenantSpkHex: prepared.covenantSpkHex,
-    preparedJson: prepared.preparedJson,
-    expiryLocktime: prepared.expiryLocktime,
-    posted: false,
-    createdMs: pending.createdMs,
-  );
+  var placed = pending.copyWith(covVout: covVout);
   await PlacedOrders.put(placed);
-  await PlacedOrders.remove(pending.key);
 
   onStatus?.call('Signing & posting your order…');
   final signedOffer = await core.covenantFinalizeOffer(
@@ -5740,7 +5778,7 @@ class _XrRecordSheetState extends State<_XrRecordSheet> {
             onPressed: _busy
                 ? null
                 : () => _run(() async {
-                      await XrSwapService.resume(record: widget.record, onStep: (s) {
+                      await XrSwapService.resume(record: widget.record, byPerson: true, onStep: (s) {
                         if (mounted) setState(() => _status = s);
                       });
                     }),
@@ -5928,7 +5966,7 @@ class _BridgeRecordSheetState extends State<_BridgeRecordSheet> {
             onPressed: _busy
                 ? null
                 : () => _run(() async {
-                      await LspBridgeService.resume(record: widget.record, onStep: (s) {
+                      await LspBridgeService.resume(record: widget.record, byPerson: true, onStep: (s) {
                         if (mounted) setState(() => _status = s);
                       });
                     }),

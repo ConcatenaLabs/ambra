@@ -54,6 +54,8 @@ import 'store_log.dart';
 import 'trade_slots.dart';
 import 'tx_flow.dart';
 import 'wallet_repository.dart';
+import 'secure_store.dart';
+import 'stored_registry.dart';
 
 /// How many Sequentia blocks must still remain before T_seq for an asset leg funded NOW to be claimable
 /// by the maker in time (mirrors xrswap.js MIN_SEQ_CLAIM_WINDOW / the Go MinSeqFundWindow: 120 blocks,
@@ -283,7 +285,7 @@ class XrSwapRecord {
 class XrSwapStore {
   XrSwapStore._();
   static final TradeListStore _list =
-      TradeListStore(listKey: 'ambra.xrswaps', legacyKey: 'ambra.xrswap.active');
+      TradeListStore(listKey: kXrSwapsKey, legacyKey: kXrSwapOldKey);
 
   /// Every persisted reverse-swap record. Undecodable entries are skipped but PRESERVED on disk.
   static Future<List<XrSwapRecord>> loadAll() async {
@@ -1026,11 +1028,19 @@ class XrSwapService {
   /// store, EVERY non-terminal record is resumed INDEPENDENTLY (one stuck maker never blocks another
   /// record's settle/refund); [record] targets a specific one (the resume sheet). The return value is
   /// the targeted record when given, else the first record touched (compat).
-  static Future<XrSwapRecord?> resume({void Function(String)? onStep, XrSwapRecord? record}) async {
-    if (record != null) return _resumeOne(record, onStep: onStep);
+  static Future<XrSwapRecord?> resume({void Function(String)? onStep, XrSwapRecord? record, bool byPerson = false, String? onlyId}) async {
+    // A session that cannot read its secure store drives nothing (SecureSession).
+    if (!SecureSession.mayResume(byPerson: byPerson)) {
+      storeLog('xr_swap: resume skipped - secure store not readable this session');
+      return null;
+    }
+    if (record != null) {
+      if ((await onlyThisWallets(kXrSwapsKey, [record], (r) => r.id)).isEmpty) return null;
+      return _resumeOne(record, onStep: onStep);
+    }
     List<XrSwapRecord> recs;
     try {
-      recs = await XrSwapStore.loadAll();
+      recs = await onlyThisWallets(kXrSwapsKey, await XrSwapStore.loadAll(), (r) => r.id);
     } catch (e) {
       storeLog('xr resume: store UNREADABLE ($e) - nothing driven, records stay persisted');
       return null;
@@ -1039,7 +1049,7 @@ class XrSwapService {
         '${recs.isEmpty ? '' : ' [${recs.map((r) => '${r.id}:${r.step.name}').join(', ')}]'}');
     XrSwapRecord? first;
     await Future.wait([
-      for (final r in recs)
+      for (final r in recs.where((r) => onlyId == null || r.id == onlyId))
         if (!r.terminal)
           _resumeOne(r, onStep: onStep).then((v) => first ??= v).catchError((Object _) => null),
     ]);
@@ -1121,6 +1131,7 @@ class XrSwapService {
   /// Reclaim our asset leg via the CLTV/ELSE branch. Only do this if the maker stalled and never took
   /// the leg (otherwise the secret is already out and the BTC claim is the right move).
   static Future<XrSwapRecord> refundSeq(XrSwapRecord rec) async {
+    await requireThisWallets(kXrSwapsKey, rec.id);
     final leg = rec.seqLeg;
     if (leg == null) throw Exception('no asset leg to refund');
     if (rec.terminal) throw Exception('this swap is already settled');
@@ -1159,6 +1170,7 @@ class XrSwapService {
   /// asset leg. Refund it first (after T_seq), or let [resume] resolve the strand. Judged on the FRESH
   /// on-disk record by id (never a stale UI copy), and removes exactly that record.
   static Future<bool> abandon(XrSwapRecord record) async {
+    await requireThisWallets(kXrSwapsKey, record.id);
     final rec = await XrSwapStore.load(id: record.id);
     if (rec == null) return true; // already gone
     if (!canAbandon(rec)) return false;

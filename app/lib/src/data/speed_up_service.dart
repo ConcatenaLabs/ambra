@@ -3,13 +3,14 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'prefs.dart';
 
 import '../rust/api.dart' as core;
 import 'api_client.dart';
 import 'config.dart';
 import 'dev_mode.dart';
 import 'wallet_repository.dart';
+import 'stored_registry.dart';
 
 /// Default mode speeds up, by itself, every Sequentia transaction of the wallet's that waits for a
 /// block (child pays for parent): one that has waited [stuckBlocks] blocks gets a child that spends
@@ -29,15 +30,15 @@ class SpeedUpService {
   static const defaultKvb = 2000.0;
   static const spedUp = 'Taking longer than usual: the wallet paid a little more to speed it up.';
 
-  static const _kBook = 'ambra.sped.book';
-  static const _kChildren = 'ambra.sped.children';
+  static const _kBook = kSpedBookKey;
+  static const _kChildren = kSpedChildrenKey;
 
   /// Each speed-up the wallet made, child -> the transaction it sped up.
   Map<String, String> children = {};
   bool _running = false;
 
   Future<void> load() async {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     try {
       children = Map<String, String>.from(jsonDecode(p.getString(_kChildren) ?? '{}') as Map);
     } catch (_) {
@@ -70,7 +71,7 @@ class SpeedUpService {
       final m = await WalletRepository.instance.readMnemonic();
       if (m == null) return;
       await load();
-      final p = await SharedPreferences.getInstance();
+      final p = await Prefs.getInstance();
       Map<String, dynamic> book;
       try {
         book = Map<String, dynamic>.from(jsonDecode(p.getString(_kBook) ?? '{}') as Map);

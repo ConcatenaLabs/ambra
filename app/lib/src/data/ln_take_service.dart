@@ -27,6 +27,9 @@ import 'lightning_service.dart';
 import 'lsp_client.dart';
 import 'trade_receipts.dart';
 import 'trade_slots.dart';
+import 'secure_store.dart';
+import 'store_log.dart';
+import 'stored_registry.dart';
 
 /// The LSP's /swap timeout (LspClient.swap posts with a 90s timeout). A persisted in-flight record OLDER
 /// than this can no longer be racing a live POST in any process, so restart-resolution may judge it.
@@ -141,7 +144,7 @@ class LnTakeRecord {
 /// NOT count toward the shared trade-slot bound — they exist only to keep interrupted takes VISIBLE.
 class LnTakeStore {
   LnTakeStore._();
-  static final TradeListStore _list = TradeListStore(listKey: 'ambra.ln.takes', legacyKey: 'ambra.ln.active');
+  static final TradeListStore _list = TradeListStore(listKey: kLnTakesKey, legacyKey: kLnTakeOldKey);
 
   /// Every persisted take record (undecodable entries skipped; a pure-LN record protects no funds).
   static Future<List<LnTakeRecord>> loadAll() async {
@@ -363,8 +366,13 @@ class LnTakeService {
   ///     caller may refresh balances).
   /// Every other record yields the "did not settle · funds are safe" banner verdict — honest, because
   /// a pure-LN take commits nothing client-side.
-  static Future<List<LnStaleVerdict>> resolveStaleAll({int? nowMs}) async {
-    final recs = await LnTakeStore.loadAll();
+  static Future<List<LnStaleVerdict>> resolveStaleAll({int? nowMs, bool byPerson = false}) async {
+    // A session that cannot read its secure store drives nothing (SecureSession).
+    if (!SecureSession.mayResume(byPerson: byPerson)) {
+      storeLog('ln_take: resume skipped - secure store not readable this session');
+      return const [];
+    }
+    final recs = await onlyThisWallets(kLnTakesKey, await LnTakeStore.loadAll(), (r) => r.id);
     final out = <LnStaleVerdict>[];
     for (final rec in recs) {
       final v = await _resolveOne(rec, nowMs: nowMs);
@@ -403,8 +411,10 @@ class LnTakeService {
   }
 
   /// Dismiss ONE surfaced record (nothing was committed — pure-LN holds no client-side funds).
-  static Future<void> dismiss(LnTakeRecord rec) =>
-      LnTakeStore.remove(rec.id, reason: 'user dismissed (pure-LN holds no client-side funds)');
+  static Future<void> dismiss(LnTakeRecord rec) async {
+    await requireThisWallets(kLnTakesKey, rec.id);
+    await LnTakeStore.remove(rec.id, reason: 'user dismissed (pure-LN holds no client-side funds)');
+  }
 
   static double _pow10(int n) {
     var v = 1.0;

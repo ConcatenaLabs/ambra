@@ -1,11 +1,12 @@
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'prefs.dart';
 
 import 'api_client.dart';
 import 'fee_asset_rule.dart' show feeRateFor;
 import 'format.dart' show groupThousands;
 import 'price_service.dart';
 import 'seqln_signer.dart';
+import 'stored_registry.dart';
 
 /// The daily Lightning payment limit the phone's signer holds this wallet's hosted nodes to.
 ///
@@ -24,7 +25,7 @@ class LnPaymentLimit extends ChangeNotifier {
 
   /// Reference units a day.
   static const int defaultReference = 1000;
-  static const _key = 'ambra.ln.daily_limit_ref';
+  static const _key = kDailyLimitKey;
   static final BigInt _atomsPerUnit = BigInt.from(100000000);
 
   int _reference = defaultReference;
@@ -34,7 +35,7 @@ class LnPaymentLimit extends ChangeNotifier {
   Future<void> load() async {
     _loaded = true;
     try {
-      final p = await SharedPreferences.getInstance();
+      final p = await Prefs.getInstance();
       _reference = p.getInt(_key) ?? defaultReference;
     } catch (_) {
       _reference = defaultReference;
@@ -48,7 +49,7 @@ class LnPaymentLimit extends ChangeNotifier {
     _reference = reference;
     _loaded = true;
     notifyListeners();
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     await p.setInt(_key, reference);
   }
 

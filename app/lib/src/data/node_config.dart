@@ -1,24 +1,47 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'prefs.dart';
 
 import '../rust/api.dart' as core;
 import 'config.dart';
+import 'secure_store.dart';
+import 'stored_registry.dart';
+export 'stored_registry.dart' show kNodeResetByUpdateKey;
 
 /// Which backend node Ambra talks to, plus optional HTTP-auth credentials for a
 /// private node. The default is the open public Sequentia testnet node. The
 /// choice and credentials are persisted (credentials in secure storage) and
 /// applied to [Backend] and the core before the first sync/price fetch.
+/// The secure-store keys of the node choice and its credentials.
+const kNodeKeys = [kNodeOriginKey, kNodeTokenKey, kNodeUserKey, kNodePassKey];
+
+/// Set (in SharedPreferences) when the one-mode upgrade dropped a node choice an earlier version had
+/// kept; the More screen's node row says so once.
+
+/// What the node row says after the upgrade dropped a node choice.
+const kNodeResetByUpdateNotice = 'Your custom node setting was reset by this update. Set it again here.';
+
 class NodeConfig extends ChangeNotifier {
   NodeConfig._();
   static final NodeConfig instance = NodeConfig._();
 
-  static const _key = 'ambra.node.origin';
-  static const _kToken = 'ambra.node.token';
-  static const _kUser = 'ambra.node.user';
-  static const _kPass = 'ambra.node.pass';
-  final FlutterSecureStorage _storage = const FlutterSecureStorage();
+  static const _key = kNodeOriginKey;
+  static const _kToken = kNodeTokenKey;
+  static const _kUser = kNodeUserKey;
+  static const _kPass = kNodePassKey;
+  final _storage = kSecureStorage;
+
+  /// The upgrade dropped a node choice: the node row says so, this session.
+  bool _resetByUpdate = false;
+  bool get resetByUpdate => _resetByUpdate;
+
+  /// The node row has shown the notice: it is not shown at the next start.
+  Future<void> resetNoticeShown() async {
+    try {
+      await (await Prefs.getInstance()).remove(kNodeResetByUpdateKey);
+    } catch (_) {}
+  }
 
   String _token = '';
   String _user = '';
@@ -50,15 +73,27 @@ class NodeConfig extends ChangeNotifier {
   /// Apply any saved custom node and credentials at startup (call before
   /// PriceService.load()).
   Future<void> load() async {
-    final saved = await _storage.read(key: _key);
-    if (saved != null && saved.trim().isNotEmpty) Backend.origin = saved;
-    _token = (await _storage.read(key: _kToken)) ?? '';
-    _user = (await _storage.read(key: _kUser)) ?? '';
-    _pass = (await _storage.read(key: _kPass)) ?? '';
+    try {
+      _resetByUpdate = (await Prefs.getInstance()).getBool(kNodeResetByUpdateKey) ?? false;
+    } catch (_) {}
+    try {
+      final saved = await _storage.read(key: _key);
+      if (saved != null && saved.trim().isNotEmpty) Backend.origin = saved;
+      _token = (await _storage.read(key: _kToken)) ?? '';
+      _user = (await _storage.read(key: _kUser)) ?? '';
+      _pass = (await _storage.read(key: _kPass)) ?? '';
+    } catch (_) {
+      // A refused read: the default node this session, and nothing saved over the choice.
+      SecureSession.state = SecureState.refused;
+    }
     _applyAuth();
   }
 
+  /// Throws [SecureStoreUnavailable] in a session that cannot save it.
   Future<void> setOrigin(String origin, {String token = '', String user = '', String pass = ''}) async {
+    SecureSession.requireWritable(_key.name);
+    _resetByUpdate = false;
+    await resetNoticeShown();
     Backend.origin = origin; // normalized by the setter
     _token = token;
     _user = user;
@@ -72,6 +107,7 @@ class NodeConfig extends ChangeNotifier {
   }
 
   Future<void> resetToDefault() async {
+    SecureSession.requireWritable(_key.name);
     Backend.origin = Backend.defaultOrigin;
     _token = '';
     _user = '';
@@ -84,7 +120,7 @@ class NodeConfig extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _writeOrDelete(String key, String value) async {
+  Future<void> _writeOrDelete(SecureKey key, String value) async {
     if (value.isEmpty) {
       await _storage.delete(key: key);
     } else {

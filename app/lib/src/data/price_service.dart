@@ -1,10 +1,11 @@
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'api_client.dart';
 import 'format.dart';
+import 'secure_store.dart';
+import 'stored_registry.dart';
 
 /// Wallet-wide reference-currency valuation. Prices are USD-base from /prices;
 /// the user picks a reference (USD, BTC, or any priced ticker) and every amount
@@ -13,8 +14,8 @@ class PriceService extends ChangeNotifier {
   PriceService._();
   static final PriceService instance = PriceService._();
 
-  static const _kRef = 'ambra.refccy';
-  final FlutterSecureStorage _storage = const FlutterSecureStorage();
+  static const _kRef = kRefCurrencyKey;
+  final _storage = kSecureStorage;
   Map<String, double> _prices = {}; // TICKER(upper) -> USD price
   String _ref = 'USD';
 
@@ -22,7 +23,11 @@ class PriceService extends ChangeNotifier {
   bool get hasPrices => _prices.isNotEmpty;
 
   Future<void> load() async {
-    _ref = (await _storage.read(key: _kRef)) ?? 'USD';
+    try {
+      _ref = (await _storage.read(key: _kRef)) ?? 'USD';
+    } catch (_) {
+      SecureSession.state = SecureState.refused; // USD this session; the choice is not written over
+    }
     await refreshPrices();
   }
 
@@ -33,10 +38,11 @@ class PriceService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Shown at once; saved only in a session that can save it.
   Future<void> setRef(String r) async {
     _ref = r;
-    await _storage.write(key: _kRef, value: r);
     notifyListeners();
+    if (SecureSession.canWrite) await _storage.write(key: _kRef, value: r);
   }
 
   List<String> refOptions() {

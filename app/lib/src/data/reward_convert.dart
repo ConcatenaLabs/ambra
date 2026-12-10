@@ -2,10 +2,11 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'prefs.dart';
 
 import '../rust/api/rewards.dart' as rust;
 import 'swap_route.dart' show kBtcSentinel;
+import 'stored_registry.dart';
 
 /// STAKING REWARD AUTO-CONVERSION — the phone's engine.
 ///
@@ -34,8 +35,8 @@ class RewardConvert extends ChangeNotifier {
   RewardConvert();
   static final RewardConvert instance = RewardConvert();
 
-  static const _settingsPrefix = 'ambra.rewardConvert.';
-  static const _ledgerPrefix = 'ambra.rewardConversions.';
+  static const _settingsPrefix = kRewardConvertKeys;
+  static const _ledgerPrefix = kRewardConversionsKeys;
 
   /// Native parent-chain BTC has no asset id, so it needs a sentinel. Never
   /// SBTC: a staker who asks for Bitcoin gets Bitcoin.
@@ -58,8 +59,8 @@ class RewardConvert extends ChangeNotifier {
 
   Future<void> loadFor(String mnemonic) async {
     _fp = _fingerprint(mnemonic);
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString('$_settingsPrefix$_fp');
+    final prefs = await Prefs.getInstance();
+    final raw = prefs.getString(_settingsPrefix.of('$_fp'));
     if (raw != null) {
       try {
         final m = jsonDecode(raw) as Map<String, dynamic>;
@@ -73,7 +74,7 @@ class RewardConvert extends ChangeNotifier {
         enabled = false;
       }
     }
-    final led = prefs.getString('$_ledgerPrefix$_fp');
+    final led = prefs.getString(_ledgerPrefix.of('$_fp'));
     if (led != null) {
       try {
         _ledger = (jsonDecode(led) as List).cast<Map<String, dynamic>>();
@@ -86,9 +87,9 @@ class RewardConvert extends ChangeNotifier {
 
   Future<void> save() async {
     if (_fp == null) return;
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await Prefs.getInstance();
     await prefs.setString(
-      '$_settingsPrefix$_fp',
+      _settingsPrefix.of('$_fp'),
       jsonEncode(<String, dynamic>{
         'enabled': enabled,
         'target': target,
@@ -115,11 +116,11 @@ class RewardConvert extends ChangeNotifier {
 
   Future<void> _writeLedger() async {
     if (_fp == null) return;
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await Prefs.getInstance();
     if (_ledger.length > 200) {
       _ledger = _ledger.sublist(0, 200);
     }
-    await prefs.setString('$_ledgerPrefix$_fp', jsonEncode(_ledger));
+    await prefs.setString(_ledgerPrefix.of('$_fp'), jsonEncode(_ledger));
     notifyListeners();
   }
 

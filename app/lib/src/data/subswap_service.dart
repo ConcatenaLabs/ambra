@@ -34,7 +34,6 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 
 import '../rust/api.dart' as core;
@@ -48,6 +47,8 @@ import 'store_log.dart';
 import 'trade_slots.dart';
 import 'tx_flow.dart';
 import 'wallet_repository.dart';
+import 'secure_store.dart';
+import 'stored_registry.dart';
 
 /// XcSub message type tags — byte-for-byte the seqdex xcourier_submarine.go constants + the web
 /// subswap.js XcSubType. An XcSub message rides the SAME sealed E2E courier as the cross lift.
@@ -275,6 +276,31 @@ SubVerdict checkFundingOutput({
     return SubVerdict(false, 'the funding output asset $outputAsset != expected $expectAsset');
   }
   return const SubVerdict(true, 'funding output pays the HTLC P2SH with the right asset + amount');
+}
+
+/// Why a resumed buy must NOT re-pay its saved invoice, or null when it may. The same gates as the
+/// first payment (steps 5, 6, 7 and 7b of the buy): a re-pay is never looser than the pay it repeats.
+/// The invoice must pay [hashHex], state no amount other than [btcSats], and be unable to be held
+/// past what still leaves a claim before [seqLocktime]; an unknown tip ([seqTip] < 0) refuses. PURE.
+String? repayRefusal({
+  required String bolt11,
+  required String hashHex,
+  required BigInt btcSats,
+  required int seqLocktime,
+  required int seqTip,
+}) {
+  if (seqTip >= 0 && !(seqLocktime > seqTip + kSubClaimMargin)) return 'The claim window has closed; not re-paying (no loss).';
+  final payHash = bolt11PaymentHash(bolt11);
+  if (payHash == null || payHash != hashHex.toLowerCase()) return 'The saved invoice does not pay this swap\'s hash — not re-paying.';
+  final invMsat = bolt11AmountMsat(bolt11);
+  if (invMsat != null && invMsat != btcSats * BigInt.from(1000)) {
+    return 'The saved invoice asks for a different amount than the swap — not re-paying.';
+  }
+  if (seqTip < 0) return 'Could not read the chain height to check the invoice\'s time limit — not re-paying yet.';
+  final gate = holdCltvSafeVsTseq(
+      finalCltv: bolt11MinFinalCltv(bolt11), seqTip: seqTip, seqLocktime: seqLocktime, claimMargin: kSubClaimMargin);
+  if (!gate.ok) return 'The saved invoice could be held past the claim window — not re-paying (${gate.reason}).';
+  return null;
 }
 
 /// The HOLD-INVOICE MASQUERADE gate (fund-loss), PURE. A malicious interactive reverse-submarine maker
@@ -532,19 +558,19 @@ class SubswapRecord {
 class SubswapStore {
   SubswapStore._();
   static final TradeListStore _list =
-      TradeListStore(listKey: 'ambra.subswaps', legacyKey: 'ambra.subswap.active');
-  static const _storage = FlutterSecureStorage();
+      TradeListStore(listKey: kSubswapsKey, legacyKey: kSubswapOldKey);
+  static const _storage = kSecureStorage;
 
   /// The secure-storage slot the RETIRED RFQ reverse rail (its service and store, both deleted)
   /// used for its single in-flight record. That service and its screen are gone, so NOTHING in this
   /// build reads the key: a record left behind is an INVISIBLE orphan, and its refund UI was ALREADY
   /// unreachable before the rail was removed. [sweepLegacyReverseRecord] is the only thing that can
   /// ever surface it. Kept here (not in the deleted file) purely so the sweep has the literal.
-  static const _legacyReverseKey = 'ambra.xchain.reverse.active';
+  static const _legacyReverseKey = kReverseActiveKey;
 
   /// Where [sweepLegacyReverseRecord] MOVES an orphaned record. The payload is preserved verbatim
   /// under this key so a funded leg stays recoverable by hand.
-  static const _legacyReverseOrphanKey = 'ambra.xchain.reverse.orphaned';
+  static const _legacyReverseOrphanKey = kReverseOrphanedKey;
 
   /// Whether the one-shot legacy sweep already ran in this process. Reset on failure so a locked
   /// keystore at cold start does not permanently skip the sweep.
@@ -1119,6 +1145,7 @@ class SubswapService {
   /// false clear is impossible. A truly independent second Sequentia-UTXO source would be the only full fix (out
   /// of scope; noted).
   static Future<bool> abandonUnfundedSell(SubswapRecord rec, HtlcScanResult scan) async {
+    await requireThisWallets(kSubswapsKey, rec.id);
     // Gate 4a (cheap/pure PRE-DIALOG scan) + gate 1 (read): refuse a non-empty pre-dialog scan or an in-flight
     // drive before touching disk. The passed-in [scan] is the WARNING's evidence, captured BEFORE the user saw
     // the abandon dialog; it is deliberately NOT the authoritative clear signal (see the re-scan below).
@@ -1180,6 +1207,7 @@ class SubswapService {
   /// Wrapped by the PER-RECORD NO-DOUBLE-DRIVE guard (Task 3) so THIS record is never driven
   /// concurrently with its own resume; other records drive independently (multi-record store).
   static Future<SubswapRecord> runReverseBuy(SubswapRecord rec, {void Function(String)? onStep}) async {
+    await requireThisWallets(kSubswapsKey, rec.id);
     if (_isDriving(rec.id)) {
       throw Exception('This rail-crossing swap is already being driven; wait for it to finish or resume it before starting another.');
     }
@@ -1422,6 +1450,7 @@ class SubswapService {
   /// simultaneously captures the BTC and reveals P — so it can never reveal P without capturing the BTC.
   /// Wrapped by the [_driving] NO-DOUBLE-DRIVE guard (Task 3); its ~2h maker-pay poll never overlaps a resume.
   static Future<SubswapRecord> runSubmarineSell(SubswapRecord rec, {void Function(String)? onStep}) async {
+    await requireThisWallets(kSubswapsKey, rec.id);
     if (_isDriving(rec.id)) {
       throw Exception('This rail-crossing swap is already being driven; wait for it to finish or resume it before starting another.');
     }
@@ -1681,7 +1710,12 @@ class SubswapService {
   /// call this; the [_driving] guard short-circuits the second so the SAME record is never settled/claimed/
   /// refunded twice concurrently. The internal D0->C handoff calls [_resumeInner] directly (already inside the
   /// guard) so the re-entrant continuation is not itself short-circuited.
-  static Future<void> resume({void Function(String)? onStep}) async {
+  static Future<void> resume({void Function(String)? onStep, bool byPerson = false, String? onlyId}) async {
+    // A session that cannot read its secure store drives nothing (SecureSession).
+    if (!SecureSession.mayResume(byPerson: byPerson)) {
+      storeLog('subswap: resume skipped - secure store not readable this session');
+      return;
+    }
     if (_drivingAll) return; // globally blocked (test seam): no storage is touched
     // The synchronous guard is PRIMED earlier, in shell's AWAITED startup ([SubswapStore.primeInFlight]).
     // [loadAll] keeps it current (a definitive read recounts; a read error fails safe and is swallowed
@@ -1689,7 +1723,7 @@ class SubswapService {
     // must not block another record's settle/refund (the web resumeSubswap over activeSubswaps).
     List<SubswapRecord> recs;
     try {
-      recs = await SubswapStore.loadAll();
+      recs = await onlyThisWallets(kSubswapsKey, await SubswapStore.loadAll(), (r) => r.id);
     } catch (e) {
       storeLog('subswap resume: store UNREADABLE ($e) - nothing driven, records stay persisted');
       return; // fail-safe already applied inside loadAll (guard closed); retry next boot/choke point
@@ -1697,7 +1731,8 @@ class SubswapService {
     storeLog('subswap resume: ${recs.length} record(s)'
         '${recs.isEmpty ? '' : ' [${recs.map((r) => '${r.id}:${r.state.name}').join(', ')}]'}');
     await Future.wait([
-      for (final r in recs) _resumeOne(r, onStep: onStep).catchError((Object _) {}),
+      for (final r in recs)
+        if (onlyId == null || r.id == onlyId) _resumeOne(r, onStep: onStep).catchError((Object _) {}),
     ]);
   }
 
@@ -1734,17 +1769,28 @@ class SubswapService {
 
     // (B) CRASH GAP — a BUY that persisted leg + bolt11 + H before the (irreversible) pay but crashed
     //     before learning P. It MAY have paid, so NEVER drop it: re-query the node (idempotent re-pay
-    //     returns the cached preimage), then claim. Guarded by the claim window (past T_seq we do NOT re-pay).
+    //     returns the cached preimage), then claim. Only under the first payment's gates ([repayRefusal]).
     if (rec.buy && rec.state == SubState.paying && rec.legTxid.isNotEmpty && rec.bolt11.isNotEmpty && rec.preimageHex.isEmpty) {
       try {
         final tip = await _seqTipHeight();
-        if (tip >= 0 && !(rec.seqLocktime > tip + kSubClaimMargin)) {
-          rec.detail = 'The claim window has closed; not re-paying (no loss).';
+        final refusal = repayRefusal(
+            bolt11: rec.bolt11, hashHex: rec.hashHex, btcSats: rec.btcSats, seqLocktime: rec.seqLocktime, seqTip: tip);
+        if (refusal != null) {
+          rec.detail = refusal;
           await SubswapStore.save(rec);
           return;
         }
+        final finalCltv = bolt11MinFinalCltv(rec.bolt11);
+        final expectMsat = rec.btcSats * BigInt.from(1000);
+        final payMaxCltv = finalCltv ?? 0;
         final btcNodeKey = rec.btcNodeKey.isNotEmpty ? rec.btcNodeKey : await LightningService.instance.connectNode(m, chain: 'btc');
-        final pay = await LspClient.nodePay(nodeKey: btcNodeKey, bolt11: rec.bolt11, wantHash: rec.hashHex); // idempotent: cached P
+        final pay = await LspClient.nodePay(
+          nodeKey: btcNodeKey,
+          bolt11: rec.bolt11,
+          wantHash: rec.hashHex,
+          amountMsat: expectMsat,
+          maxCltv: payMaxCltv > 0 ? payMaxCltv : null,
+        ); // idempotent: cached P
         final preimage = (pay.preimage ?? '').toLowerCase();
         // Require a 32-byte P that ALSO hashes to H (mirror resumeReversePay's sha256(P)==H) before claiming —
         // a recovered preimage that does not hash to H opens nothing, so keep resumable rather than claim on it.

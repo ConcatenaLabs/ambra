@@ -12,6 +12,182 @@ The seed never leaves the device. The 12-word mnemonic is stored in Android
 Keystore-backed encrypted preferences (iOS Keychain once iOS ships),
 re-read into the core only to derive/sign, and never persisted by the core.
 
+The secure store is opened in one mode, from one constant (`app/lib/src/data/secure_store.dart`,
+`kSecureStorage`). On Android the plugin keeps every entry in one preferences file, and a store
+opened in another mode loses what it writes as soon as the encrypted one is used, so
+`app/test/secure_store_test.dart` fails if anything else in the app, Dart or native, names the
+plugin, its channel or its options. What the secure store holds:
+
+- the recovery phrase and the app lock's setting;
+- the leaf wallet's operator and node password, and site pairings (each with its secret key);
+- the chosen node and its credentials, and the reference currency;
+- developer mode's trade records: DEX receipts, placed covenant orders, pending channel moves,
+  the cross-chain swap in progress, and the trade lists of sub-asset buys and sells, rail-crossing
+  swaps, bridge transfers, Lightning takes and submarine swaps (their secrets and refund data).
+  Each trade list, and the placed orders, are also written to a plain file under the app's documents
+  directory.
+
+What it does not hold: default mode's trade records, preimages included, are kept in
+SharedPreferences (`app/lib/src/screens/user_composer.dart`), with the drafts and the settings
+that are not secret (hints, display choices). The wallet's scanned state and the leaf wallet's
+database live in the app's data directory.
+
+**When the secure store does not open.** If its key cannot be used, the plugin falls back to its
+plain store for the rest of the session: every encrypted entry reads as missing, and anything written
+lands in the plain store, which the plugin later moves over the newer encrypted value. So the app
+decides once, at start and before any write, whether the encrypted store is open
+(`WalletRepository.load`). The decision holds for the whole session: if the phone's keystore fails
+while Ambra is open, the plugin sends every later write of that session to its plain store, so those
+values are kept unencrypted on the phone. A next start where the keystore still fails finds those
+plain entries and treats the store as not proven; a next start where it works again finds them
+already moved into the encrypted store by the plugin, before Ambra checks. Ambra does not close this
+gap. A value read back proves it open exactly when the plugin's plain store holds no entry under that
+value's key: the plugin answers a read from its encrypted store or, where that did not open, from its
+plain store, and there only under a key with a plain entry. The plain entries' names are in the
+plugin's own file, which is read in one place (`StoreFile.read`) with its backup copy: Android writes
+the file by first moving the old one to `.bak` and restores from that backup at its next load, so the
+backup always counts, and one that cannot be read leaves the file unread. A value whose key has a
+plain entry proves nothing. The plugin never goes back from its plain store within a session, so once
+a read proves the store open, every read before it, the phrase first, was answered by the encrypted
+store too. Where the file cannot be read, no value proves anything; both stores live in that file, so
+a value that reads means it is there. A start without a readable file writes nothing. Where no file is
+there at all (neither the main file nor its backup, or the path is unknown), it never counts toward
+"Set up again", which renames those files aside and would have nothing to move: the screen asks for a
+restart and says to restore the wallet from its recovery phrase on another phone if this continues.
+Where a file is there but cannot be read, the start is an ordinary failed start: after failures in two
+boots, "Set up again" renames the main file and its backup aside.
+
+- Proven open: a phrase that reads is the wallet. A refused phrase is offered a restore, warning that
+  it replaces the wallet on this phone: the phrase the person enters is written over the one that
+  could not be read, and every trade record stays where it is. No phrase means no wallet, and the
+  welcome screen offers Create.
+- Not proven, and nothing reads, no read is refused, and nothing says the store did not open (a
+  check value confirmed at an earlier start that does not read now; encrypted entries in the
+  plugin's file that the plugin did not return; or, where the file gives no verdict, a wallet that
+  may be here, by a marker kept outside the secure store or, on an install from before the marker,
+  the balances cache or a wallet scan store never synced): nothing is kept that a write could
+  replace, and the welcome screen offers Create.
+- In either of those two, where the wallet marker says a wallet was here, the welcome screen offers
+  Restore first, then Create, under one sentence: "The wallet that was on this phone is no longer in
+  its storage, and only its recovery phrase can bring it back."
+- Otherwise not proven: nothing read counts as kept, nothing at all is written to the secure store,
+  no resume runs, and the app shows "Ambra can't use its secure storage" and asks to close Ambra and
+  open it again; it never offers to create a wallet.
+
+**Saving a recovery phrase.** Create and Restore save the phrase the same way
+(`WalletRepository.persistNewWallet`). On a store that no value proved open at this start (one that
+keeps nothing), the first write is never the phrase: the check value is written first, and the store
+is proven open as at a start once the check value reads back and the plugin's file, read with its
+backup and its settle, shows a new encrypted entry, with no backup beside it, and no plain entry
+under the check value's key. Only then is the phrase written. Otherwise the check value is removed,
+nothing more is written, and the storage screen says: "In this session Ambra cannot confirm that its
+secure storage opened, so it did not save your recovery phrase. Keep the phrase, close Ambra and
+open it again." The wallet is reported saved, and the wallet marker set, only once the phrase's write
+is durable. Android writes the file by renaming it to `.bak`, writing the new file, syncing it, and
+only then deleting `.bak`, and at its next load a `.bak` that exists replaces the main file, so a
+write cut off before that delete is lost. Ambra waits up to three seconds, measured by a stopwatch
+in the app from the moment the plugin's write returns, for a whole main file with no backup beside it
+that shows the new entry; otherwise the person is told: "This wallet is not saved on this phone yet.
+Keep the recovery phrase you were shown, close Ambra and open it again.", and the marker is left as it
+was. Ambra never deletes or rewrites the plugin's files to repair a write cut off this way.
+
+A store whose key is gone (a lost keystore key, an install carried to another phone) never opens
+again. The storage screen first asks the person to restart the phone; once that has still failed
+in two different boots of this install (by Android's boot count, which closing the app cannot raise; a
+failure history restored from another install never counts, and a phone that gives no boot count is
+never offered it), it offers "Set up again from your recovery phrase". Two limits: a store whose
+phrase is refused while nothing else in it reads has nothing to prove it open, and nor does one whose
+only other values are the per-wallet site pairings, which the plugin will not list while a value is
+refused; each is offered "Set up again", as a store that did not open is, and its records are set
+aside with the store, never deleted.
+Setting up again sets aside every trade record's file
+copy, moves the plugin's file aside (renamed, not deleted), clears everything the secure layer keeps
+outside the store, sets the wallet marker to say no wallet is here (so an earlier install's balances
+cache or scan store is not read as one), and closes the app. The next start finds a new, empty store,
+as on a fresh phone,
+and the person restores their wallet from its phrase. Nothing set aside comes back by itself: each kept
+record is listed on the Swap tab and resumed only by the person's tap, and only into the wallet it
+belongs to. A trade record carries its wallet's fingerprint from the moment it is written; it keeps the
+wallet's own Lightning node key as the LSP gave it, and the LSP is asked with exactly that string. A
+node key is compared with the wallet's own as the public key it names, whatever the spelling (with or
+without the prefix of its kind, in either case). Every piece of a record the owner rule reads (its
+stamp, a key, a script, an address) proves the record the open wallet's when it is the wallet's own,
+and another wallet's only when it is well formed and differs; absent, empty or malformed, it proves
+nothing.
+A record written before that is the wallet's when a key in it derives from the wallet's phrase, whether or not
+a start has yet written that down; it is another wallet's only when its fingerprint or a key in it
+shows a different wallet, and otherwise Ambra says it cannot tell whose it is. Ambra also cannot tell
+when the fingerprint and the key disagree, or when deriving the key fails: a record that names the
+open wallet but carries another wallet's key is not driven, and one that names another wallet but
+carries the open wallet's key is not called another wallet's. A screen shows a record as the open
+wallet's only when it is, and every record it does not show, live or set aside, is listed on the Swap
+tab, where the person can remove it after a warning that coins can be lost. At the first
+start with a wallet open, such a record is given the open wallet's fingerprint only when that is
+proved; every other one is set aside the same way, so a wallet removed from the phone never hands its
+trades to the next. A live record another wallet's owner is written in is set aside too, at every start
+and when a wallet is restored, and listed as that wallet's, to resume once it is restored. No resume,
+automatic or the person's, drives a record another wallet wrote, and no action on a stored record
+(a drive, a claim, a refund, an abandon, a removal, a sweep) acts on one. The cross-chain swap is the
+open wallet's when its Bitcoin refund key is; another wallet's is moved out of its slot, so it neither
+blocks a new swap nor can be cleared from this wallet. A peg-in waiting for its SBTC is resumed only by
+the wallet whose receive address it pays, and a tree payment waiting for a round only by the wallet that
+wrote it down. A
+record nothing in which tells whose it is (a sub-asset sale saved before its claim key was recorded)
+is listed as such and resumed with no wallet. A cross-chain
+swap in progress and a move into Lightning in progress have no copy and do not come back. Without the
+recovery phrase, Ambra cannot open the old wallet again.
+
+A value the plugin cannot read is never written over or deleted in that session, and its trade list is
+not driven, by the person or by anything automatic; the person is told to close and reopen Ambra.
+Lists that read are unaffected. When a list still cannot be read after a phone restart, the person can
+use its saved copy: the unreadable value is moved aside (copies of the plugin's backup and then of its
+file are kept first, and nothing is removed if either that exists cannot be copied) and the
+list's file copy is set aside, as above. Where the one-time upgrade below failed, the app does not pick
+trades up by itself in that session and says so once; the person's own Resume drives only the trade
+they opened. Nothing of the app's data leaves the phone by cloud backup or by a transfer to another
+phone, Android or iPhone (`allowBackup="false"`, and `dataExtractionRules` / `fullBackupContent`
+excluding every domain from every mode): a wallet moves to another phone by its recovery phrase only.
+
+A placed covenant order is recorded before its coins move: the order is stored, and read back from
+both of its copies, before the covenant is funded, and the funding is refused if that fails. A record
+whose funding never reaches the chain clears itself after an hour. What reads back must be the open
+wallet's: with no wallet open, or under another wallet's owner, nothing is funded. A Move to Lightning is recorded
+the same way before its deposit is sent, refused in a session that could not read part of its store,
+and keeps its deposit's transaction id (from signing for Bitcoin, from the broadcast for a Sequentia
+asset); the record clears only when that transaction is unknown to the network a day later.
+
+Every trade record carries a revision that grows at each write. Where the two copies of a list hold two
+versions of one record, the higher revision is the live one and the lower is dropped. Without
+revisions (records written before them), the fuller version is kept. Most trade records only gain
+values as they move on; a sub-asset buy clears a dead Lightning job's id and its count of empty scans,
+and a submarine sell clears its broadcast marks before broadcasting again; keeping the fuller, older
+version of either is harmless, since its resume clears or repeats those again.
+
+**Records an earlier version left.** An app that ran with two modes left entries in the encrypted
+copy under their old names, including some it had finished or deleted, since its deletes reached only
+the other copy. At the first start of an app with one mode, `oneModeUpgrade`
+(`app/lib/src/data/trade_slots.dart`) sorts them out:
+
+- each trade list is kept as its file copy holds it, and every other record of that list (only in the
+  encrypted copy, a different version of a kept record, an old single-record key, or every record
+  when the file copy is missing or unreadable) is set aside as found again;
+- every pending channel move is set aside too, since the app drives those by itself;
+- placed orders and a cross-chain swap, which only show until the person acts, stay, marked as come
+  back with the update;
+- a node choice is dropped with its credentials.
+
+It runs only where the session may write the secure store (above) and, where a read was refused, only
+with a wallet open, so a store whose phrase is refused keeps every record where it is until the
+restore. A value it does not sort that cannot be read (the app lock's setting, another wallet's site
+pairings) does not stop it.
+
+At every later start the two copies of each trade list are compared record by record: the newer
+version of a record both hold is live, and a record only the file copy holds is set aside. Nothing set
+aside is resumed by itself: the Swap tab lists each record that no live record shares an id with, in
+either mode, with Resume (use it only for a trade that may still be in progress; it never replaces a
+live record) and Dismiss (which warns that coins can be lost), and More's node row says that the custom
+node setting was reset once the More tab has been in front of the person.
+
 The app lock (biometric or device PIN, `local_auth`) is opt-in (More > Security).
 When enabled it gates opening the app on cold start and re-engages whenever the app
 is backgrounded, popping any sheet above the lock so nothing sensitive survives it.

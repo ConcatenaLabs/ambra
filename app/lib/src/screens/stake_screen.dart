@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:shared_preferences/shared_preferences.dart';
+import '../data/prefs.dart';
 
 import 'dart:async';
 
@@ -624,14 +624,14 @@ final BigInt _joinNeed = BigInt.from(10000000);
 
 Future<List<String>> _loadHints() async {
   try {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     return p.getStringList(_hintKey) ?? const [];
   } catch (_) { return const []; }
 }
 
 Future<void> _rememberSigner(String signer) async {
   try {
-    final p = await SharedPreferences.getInstance();
+    final p = await Prefs.getInstance();
     final seen = p.getStringList(_hintKey) ?? <String>[];
     if (seen.contains(signer)) return;
     await p.setStringList(_hintKey, [signer, ...seen].take(20).toList());

@@ -9,6 +9,7 @@ import '../data/placed_orders.dart';
 import '../data/sbtc_peg_service.dart';
 import '../data/seqob_client.dart';
 import '../data/trade_receipts.dart';
+import '../data/trade_slots.dart' show onlyThisWallets, requireThisWallets;
 import '../data/wallet_repository.dart';
 import '../rust/api.dart' as core;
 import '../theme/theme.dart';
@@ -24,6 +25,9 @@ import '../data/pretty_error.dart';
 /// the order expires the maker can spend the locked funds back to their own wallet
 /// via the covenant's CLTV REFUND leaf. "Delist" stops advertising the order on the
 /// relay immediately; "Reclaim funds" spends it back once it has matured.
+/// What a record an earlier version kept says, where it only shows until a tap.
+const kCameBackNote = 'This came back with the update: an earlier version of Ambra saved it. Check it before you act on it.';
+
 class MyOrdersScreen extends StatefulWidget {
   const MyOrdersScreen({super.key, required this.tipHeight});
 
@@ -47,12 +51,24 @@ class _MyOrdersScreenState extends State<MyOrdersScreen> {
   }
 
   Future<void> _load() async {
-    final o = await PlacedOrders.list();
-    if (mounted) {
-      setState(() {
-        _orders = o;
-        _loading = false;
-      });
+    try {
+      // A record written before its funding whose funding was never learned: find it, or clear it.
+      await PlacedOrders.resolveUnfunded(byPerson: true).catchError((Object _) {});
+      final o = await onlyThisWallets(kPlacedOrdersKey, await PlacedOrders.list(), (r) => r.id);
+      if (mounted) {
+        setState(() {
+          _orders = o;
+          _loading = false;
+        });
+      }
+    } catch (e) {
+      // The secure store could not be opened: say so, rather than show no orders.
+      if (mounted) {
+        setState(() {
+          _error = prettyErr(e);
+          _loading = false;
+        });
+      }
     }
   }
 
@@ -96,6 +112,7 @@ class _MyOrdersScreenState extends State<MyOrdersScreen> {
       _error = null;
     });
     try {
+      await requireThisWallets(kPlacedOrdersKey, rec.id);
       final m = await WalletRepository.instance.readMnemonic();
       if (m == null) throw Exception('wallet unavailable');
       // Delist first (best-effort) so no taker lifts it while we reclaim.
@@ -196,6 +213,28 @@ class _MyOrdersScreenState extends State<MyOrdersScreen> {
     final matured = widget.tipHeight > 0 && widget.tipHeight >= o.expiryLocktime;
     final blocksLeft = o.expiryLocktime - widget.tipHeight;
     final busy = _busyKey == o.key;
+    if (!o.funded) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: AmbraCard(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(
+              o.pegged
+                  ? 'Pay ${formatAtoms(o.sellAtoms, 8)} BTC'
+                  : 'Sell ${formatAtoms(o.sellAtoms, payL.precision)} ${payL.ticker}',
+              style: AmbraText.body,
+            ),
+            Text('for ${formatAtoms(o.recvAtoms, recvL.precision)} ${recvL.ticker}', style: AmbraText.sub),
+            const SizedBox(height: 8),
+            const Text(
+              'Not funded yet. If the funding reaches the chain, this order shows here as funded; '
+              'if it never does, it disappears within an hour and nothing was taken from your wallet.',
+              style: AmbraText.sub,
+            ),
+          ]),
+        ),
+      );
+    }
     final status = !o.posted
         ? 'Funded, not yet posted'
         : matured
@@ -215,6 +254,10 @@ class _MyOrdersScreenState extends State<MyOrdersScreen> {
             style: AmbraText.body,
           ),
           Text('for ${formatAtoms(o.recvAtoms, recvL.precision)} ${recvL.ticker}', style: AmbraText.sub),
+          if (o.cameBack) ...[
+            const SizedBox(height: 8),
+            const Text(kCameBackNote, style: AmbraText.sub),
+          ],
           const SizedBox(height: 8),
           Text(status, style: AmbraText.sub.copyWith(color: matured ? AmbraColors.amber : AmbraColors.dim)),
           const SizedBox(height: 12),

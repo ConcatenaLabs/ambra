@@ -1,6 +1,5 @@
 import 'dart:convert';
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 
 import '../rust/api.dart' as core;
@@ -10,6 +9,10 @@ import 'cross_terms.dart';
 import 'seqob_client.dart' show CrossOffer;
 import 'wallet_repository.dart';
 import 'xchain_client.dart';
+import 'secure_store.dart';
+import 'store_log.dart';
+import 'trade_slots.dart' show Owner, isOpenWallets, kNoWalletOpen, ownerOf, refusalFor, setCrossChainAside;
+import 'stored_registry.dart';
 
 /// Bitcoin confirmation depth required on the SEQ leg's anchor before revealing
 /// the preimage (D). 1 = the same security as accepting that much BTC at 1 conf;
@@ -62,7 +65,11 @@ class XchainSwapRecord {
     this.seqLeg,
     this.seqClaimTxid = '',
     this.btcRefundTxid = '',
+    this.cameBack = false,
   });
+
+  /// Kept by an earlier version and found again at the update: the screen says so.
+  final bool cameBack;
 
   XStep step;
   final String seqAsset;
@@ -114,6 +121,7 @@ class XchainSwapRecord {
         'seqLeg': seqLeg?.toJson(),
         'seqClaimTxid': seqClaimTxid,
         'btcRefundTxid': btcRefundTxid,
+        if (cameBack) 'cameBack': true,
       };
 
   static XchainSwapRecord fromJson(Map<String, dynamic> j) => XchainSwapRecord(
@@ -141,6 +149,7 @@ class XchainSwapRecord {
         seqLeg: j['seqLeg'] == null ? null : XSeqLeg.fromJson(j['seqLeg'] as Map),
         seqClaimTxid: '${j['seqClaimTxid'] ?? ''}',
         btcRefundTxid: '${j['btcRefundTxid'] ?? ''}',
+        cameBack: j['cameBack'] == true,
       );
 
   /// True once BTC is committed and the SEQ claim has NOT been revealed — the only
@@ -156,21 +165,52 @@ class XchainSwapRecord {
 /// storage). One in-flight swap at a time keeps the wizard + recovery simple.
 class XchainStore {
   XchainStore._();
-  static const _key = 'ambra.xchain.active';
-  static const _storage = FlutterSecureStorage();
+  static const _key = kCrossChainKey;
 
+  /// The open wallet's swap in progress, or null. Another wallet's is not this wallet's to show, block a
+  /// new swap with, or clear ([isOpenWallets]). Throws [SecureStoreUnavailable] when the secure store
+  /// reads empty but held a swap, so the guard below never lets a new swap overwrite one it could not read.
   static Future<XchainSwapRecord?> load() async {
-    final s = await _storage.read(key: _key);
-    if (s == null || s.isEmpty) return null;
+    final m = await _slot();
+    if (m == null || !await isOpenWallets(_key, m)) return null;
     try {
-      return XchainSwapRecord.fromJson(jsonDecode(s) as Map<String, dynamic>);
+      return XchainSwapRecord.fromJson(m);
     } catch (_) {
       return null;
     }
   }
 
-  static Future<void> save(XchainSwapRecord r) => _storage.write(key: _key, value: jsonEncode(r.toJson()));
-  static Future<void> clear() => _storage.delete(key: _key);
+  static Future<Map<String, dynamic>?> _slot() async {
+    final s = await guardedSecureRead(_key);
+    if (s == null || s.isEmpty) return null;
+    try {
+      final d = jsonDecode(s);
+      return d is Map ? d.cast<String, dynamic>() : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Saves the open wallet's swap, with its owner. Another wallet's in the slot is set aside first, as
+  /// that wallet's, never written over.
+  static Future<void> save(XchainSwapRecord r) async {
+    if (SecureSession.walletFp == null) throw StateError(kNoWalletOpen);
+    final there = await _slot();
+    if (there != null && there['hashHex'] != r.hashHex && !await isOpenWallets(_key, there)) {
+      await setCrossChainAside(there);
+    }
+    await guardedSecureWrite(_key, jsonEncode({...r.toJson(), 'wfp': ?SecureSession.walletFp}), holdsSomething: true);
+  }
+
+  /// Clears the open wallet's swap; another wallet's is refused.
+  static Future<void> clear() async {
+    final there = await _slot();
+    if (there != null) {
+      final o = await ownerOf(_key, there);
+      if (o != Owner.mine) throw StateError(refusalFor(o));
+    }
+    await guardedSecureDelete(_key);
+  }
 
   /// A persisted swap that is NOT terminal AND has committed BTC (its HTLC is or may be
   /// funded) — the single-slot record that a new swap would overwrite, destroying the only
@@ -298,6 +338,11 @@ class XchainSwapService {
   /// alone, so a record with the spk but no txid cannot be recovered here. With [fundBtc] now
   /// persisting the txid before broadcast, that no-txid window is closed, so this is safe + minimal.
   static Future<XchainSwapRecord> resumeFunding(XchainSwapRecord r) async {
+    // A session that cannot read its secure store drives nothing (SecureSession).
+    if (!SecureSession.canWrite) {
+      storeLog('xchain_swap: resume skipped - secure store not readable this session');
+      return r;
+    }
     if (r.step != XStep.btcFunding || r.btcFundingTxid.isEmpty) return r;
     try {
       await pollBtcLock(r); // find-by-txid; mutates + persists r to btcLocked if confirmed

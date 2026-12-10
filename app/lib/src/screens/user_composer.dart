@@ -24,7 +24,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
-import 'package:shared_preferences/shared_preferences.dart';
+import '../data/prefs.dart';
 
 import '../data/ark_btc_lightning.dart';
 import '../data/ark_btc_service.dart';
@@ -50,6 +50,8 @@ import '../data/wallet_repository.dart';
 import '../rust/api.dart' as core;
 import '../widgets/asset_sheet.dart';
 import '../widgets/market_view.dart';
+import '../data/secure_store.dart' show SecureSession;
+import '../data/stored_registry.dart';
 
 /// The wallet's own hosted Bitcoin node, as the composer's BTC trades drive it ([HostedBtcLightning]:
 /// holds under the wallet's own hash, payments capped at the ticket's route), once Lightning runs
@@ -84,15 +86,15 @@ BtcLightning? appBtcLightning(String walletTag) {
     return legLiquidity(((st.raw['channels'] as List?) ?? const []).whereType<Map>().toList(), RailTarget.btc());
   }
 
-  final key = 'ambra.btcln.holds.$walletTag';
+  final key = kBtcLnHoldsKeys.of(walletTag);
   _btcLnTag = walletTag;
   return _btcLn = HostedBtcLightning(
     lsp: const LspBtcCalls(),
     nodeKey: nodeKey,
     spendable: () async => (await btcLeg()).spendable,
     receivable: () async => (await btcLeg()).receivable,
-    read: () async => (await SharedPreferences.getInstance()).getString(key),
-    write: (v) async => (await SharedPreferences.getInstance()).setString(key, v),
+    read: () async => (await Prefs.getInstance()).getString(key),
+    write: (v) async => (await Prefs.getInstance()).setString(key, v),
     log: (m) => debugPrint(m),
   );
 }
@@ -166,7 +168,7 @@ UserTradeEngine _newTradeEngine(String walletTag) {
   Map? pairsCache;
   String? genesis;
   String? readFrom;
-  final key = 'ambra.usertrade.$walletTag';
+  final key = kUserTradeKeys.of(walletTag);
   return UserTradeEngine(UserTradeDeps(
     // A trade that needs a planned coin is made through the next round, by itself; a
     // refusal user mode has plain words for is said in them.
@@ -211,10 +213,10 @@ UserTradeEngine _newTradeEngine(String walletTag) {
       // A pair with a supervised asset only as the operator serves it: the in-tree swap.
       return (pairs: servedPairs(pairsCache, LeafService.instance.supervisedAssets()), genesis: genesis);
     },
-    read: () async => (await SharedPreferences.getInstance()).getString(key),
+    read: () async => (await Prefs.getInstance()).getString(key),
     // A write the phone refuses throws, so the engine keeps fewer ended trades, or signs nothing.
     write: (v) async {
-      if (!await (await SharedPreferences.getInstance()).setString(key, v)) throw StateError('the trade records were not written');
+      if (!await (await Prefs.getInstance()).setString(key, v)) throw StateError('the trade records were not written');
     },
     btc: () => appBtcOn(appBtcRail(), walletTag),
     btcRail: appBtcRail,
@@ -274,7 +276,7 @@ class UserComposer extends StatefulWidget {
   /// Where what the person has entered is kept (the two assets, the amount typed, whether a price
   /// was asked for), so it is there again after the app was in the background, locked or
   /// restarted. Null: nothing is kept.
-  final String? draftKey;
+  final PrefKey? draftKey;
 
   /// The sentence a trade paying [atoms] of [asset] says when that needs what has not vested yet
   /// (more than [held] can pay, the rest held until a date), or null. Nothing is priced or signed
@@ -397,7 +399,7 @@ class _UserComposerState extends State<UserComposer> {
     }
     Map? j;
     try {
-      final v = (await SharedPreferences.getInstance()).getString(k);
+      final v = (await Prefs.getInstance()).getString(k);
       if (v != null) j = jsonDecode(v) as Map;
     } catch (_) {}
     if (!mounted) return;
@@ -439,7 +441,7 @@ class _UserComposerState extends State<UserComposer> {
       'receive': _receive.text,
       'reviewing': _reviewing || _ticket != null,
     });
-    unawaited(SharedPreferences.getInstance().then((p) => p.setString(k, v)).catchError((_) => false));
+    unawaited(Prefs.getInstance().then((p) => p.setString(k, v)).catchError((_) => false));
   }
 
   /// Review was pressed and its price is being asked for now.
@@ -800,6 +802,7 @@ class _UserComposerState extends State<UserComposer> {
     final openRecs = _trades.where((r) => !['settled', 'returned', 'failed'].contains(r['state'])).toList();
     final confirming = openRecs.any((r) => widget.engine.confirmingNow(r['id']));
     if (openRecs.isEmpty || !mounted || _following) return;
+    if (SecureSession.degraded) return; // a session that cannot read its secure store drives nothing
     if (_busy || (confirming && openRecs.every((r) => widget.engine.confirmingNow(r['id'])))) {
       _timer = Timer(const Duration(seconds: 4), _follow);
       return;
