@@ -30,12 +30,15 @@ const _file = '${ImportNames.filePrefix}FlutterSecureStorage.xml';
 const _trades = 'ambra.subswaps';
 
 class FDir {
-  FDir(this.kind, this.n, {this.opens = true, Map<String, String>? v}) : v = v ?? {};
+  FDir(this.kind, this.n, {this.opens = true, this.listFails = false, Map<String, String>? v}) : v = v ?? {};
   String kind;
   final int n;
   bool opens;
+
+  /// The directory opens but its listing fails (an I/O error): every start throws while it is current.
+  bool listFails;
   final Map<String, String> v;
-  FDir copy() => FDir(kind, n, opens: opens, v: {...v});
+  FDir copy() => FDir(kind, n, opens: opens, listFails: listFails, v: {...v});
   String get name => '$kind.$n';
 }
 
@@ -87,9 +90,9 @@ class Phone {
   bool get mayHold =>
       plugin == 'noParse' ||
       (plugin == 'parses' && pluginUnread && pluginPhrases.any((x) => x.$2)) ||
-      dirs.any((d) => !d.opens || d.v.containsKey(ImportNames.unread));
+      dirs.any((d) => !d.opens || d.listFails || d.v.containsKey(ImportNames.unread));
 
-  String key() => '${token()}|${[for (final d in dirs) '${d.name}${d.opens}${(d.v.keys.toList()..sort()).map((k) => '$k=${d.v[k]}').join(',')}']}|'
+  String key() => '${token()}|${[for (final d in dirs) '${d.name}${d.opens}${d.listFails}${(d.v.keys.toList()..sort()).map((k) => '$k=${d.v[k]}').join(',')}']}|'
       '${(prefs.keys.toList()..sort()).where((k) => k.contains('marker')).map((k) => '$k=${prefs[k]}')}|$boot';
 }
 
@@ -173,6 +176,7 @@ class FakePlugin {
         return null;
       case 'startFacts':
         final cur = p.current;
+        if (cur != null && cur.listFails) throw _err('failed');
         return {
           'staging': false,
           'secure': p.dirs.any((d) => d.kind == 'secure'),
@@ -181,7 +185,7 @@ class FakePlugin {
           'current': cur == null ? null : (cur.opens ? {'opens': true, ..._holds(cur)} : {'opens': false}),
           'others': [
             for (final d in p.dirs.where((d) => d != cur && d.kind != 'staging'))
-              d.opens ? {'dir': d.name, 'opens': true, ..._holds(d)} : {'dir': d.name, 'opens': false},
+              d.opens && !d.listFails ? {'dir': d.name, 'opens': true, ..._holds(d)} : {'dir': d.name, 'opens': false},
           ],
         };
       case 'pluginFileCount':
@@ -233,7 +237,7 @@ class FakePlugin {
         return c.n;
       case 'readOtherStore':
         final d = p.dirs.where((d) => d.name == a['dir']).firstOrNull;
-        return d == null || !d.opens ? null : {...d.v};
+        return d == null || !d.opens || d.listFails ? null : {...d.v};
       case 'removeWallet':
         final c = _cur();
         await _change();
@@ -389,7 +393,7 @@ void main() {
     }
 
     final seen = <String>{};
-    Future<void> walk(Phone p, String path, int depth) async {
+    Future<void> walk(Phone p, String path, int depth, {int? rowBefore, bool rebooted = false}) async {
       final o = await start(p);
       starts_++;
       rows[o.row.number] = (rows[o.row.number] ?? 0) + 1;
@@ -401,11 +405,30 @@ void main() {
         final reachable = {...phrasesIn(cur.v)};
         for (final x in ph.difference(reachable)) {
           // A phrase only in a store that does not open, or in the plugin's unread part, is not readable.
-          final inClosed = p.dirs.where((d) => !d.opens).any((d) => phrasesIn(d.v).contains(x));
+          final inClosed = p.dirs.where((d) => !d.opens || d.listFails).any((d) => phrasesIn(d.v).contains(x));
           if (!inClosed) fail('phrase ${_tag(x)} is on the phone and neither current nor kept', here);
         }
       }
       if (!await forward(p, o)) fail('no way forward from row ${o.row.number} ${o.row.acts}', here);
+      // Row 4 again after a phone restart: failures in two boots offer Continue without it.
+      if (rowBefore == 4 && rebooted && o.row.number == 4 && !o.row.acts.contains(Act.continueWithout)) {
+        fail('row 4 in a second boot without Continue without it', here);
+      }
+      // A trade in flight: no kept phrase is opened instead of the current one.
+      if (o.row.number == 13 && (p.current?.v[_trades] ?? '').contains('"id"')) {
+        for (final e in (p.current?.v.entries.toList() ?? const <MapEntry<String, String>>[]).where((e) => e.key.startsWith(ImportNames.keptPhrasePrefix))) {
+          final q = p.copy();
+          Object? err;
+          await onPhone(q, () async {
+            try {
+              await PhraseActs.openInstead(KeptPhrase(name: e.key, phrase: phrasesIn({e.key: e.value}).firstOrNull ?? '', from: ''));
+            } catch (x) {
+              err = x;
+            }
+          });
+          if (err is! FundsInFlight) fail('a kept phrase opened instead while a trade is in flight', here);
+        }
+      }
       if (o.row.number == 12) {
         final inFlight = (p.current?.v[_trades] ?? '').contains('"id"');
         for (final c in o.choices.where((c) => !c.usedLast)) {
@@ -436,14 +459,16 @@ void main() {
         // follows it, the wallet marker included, lost); cut == total + 1: not killed.
         for (var cut = 0; cut <= total + 1; cut++) {
           final q = p.copy();
-          final before = q.bytesHeld;
+          final before = q.phrases;
           await onPhone(q, () async {
             try {
               await actsFor(o, q)[e.key]!();
             } on FundsInFlight {/* refused */}
           }, killAt: cut < total ? cut : null, killAfterLast: cut == total);
           acts++;
-          final lost = before.difference(q.bytesHeld);
+          // A phrase the store held that no store holds now (the copies of the earlier files do not count:
+          // nothing shows them once absorbed).
+          final lost = before.difference(q.phrases);
           final allowed = <String>{
             if (e.key == 'remove') ...phrasesIn({StoreNames.phrase: p.current?.v[StoreNames.phrase] ?? ''}),
             if (e.key.startsWith('delete kept')) ...before.where((x) => _tag(x) == e.key.split(' ').last),
@@ -452,9 +477,10 @@ void main() {
           await walk(q, '$here > ${e.key}${cut < total ? ' (killed at change $cut of $total)' : cut == total ? ' (killed after its last change)' : ''}', depth + 1);
         }
       }
-      await walk(p.copy(), '$here > app restarted', depth + 1);
-      await walk(p.copy()..boot += 1, '$here > phone restarted', depth + 1);
+      await walk(p.copy(), '$here > app restarted', depth + 1, rowBefore: o.row.number);
+      await walk(p.copy()..boot += 1, '$here > phone restarted', depth + 1, rowBefore: o.row.number, rebooted: true);
       if (cur != null && cur.opens) await walk(p.copy()..current!.opens = false, '$here > the store\'s key lost', depth + 1);
+      if (cur != null && cur.opens && !cur.listFails) await walk(p.copy()..current!.listFails = true, '$here > the store\'s listing fails', depth + 1);
     }
 
     for (final s in starts.entries) {
