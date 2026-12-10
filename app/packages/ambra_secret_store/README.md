@@ -1,25 +1,40 @@
 # ambra_secret_store
 
 Ambra's own secret store on Android. It keeps the recovery phrase and the records that stand for
-funds, so a single storage plugin's two modes never decide what a read returns.
+funds, so a single storage plugin's two modes never decide what a read returns. It also reads, once
+and without writing anything, what the earlier storage plugin (flutter_secure_storage 9.2.4) left on
+the phone, so the app can bring it over.
 
 - **Keys.** One keystore AES-256-GCM key per store wraps one random 256-bit data key, kept in the
-  store's directory with a check value. Values are sealed in the app's process with AES-256-GCM, a
-  fresh IV each, the value's name as associated data. The keystore key needs no user authentication
-  and no unlocked device, because the background job runs while the phone is locked.
+  store's directory with a check value. Values are sealed in the app's process with AES-256-GCM and a
+  fresh IV each. The keystore key needs no user authentication and no unlocked device, because the
+  background job runs while the phone is locked.
 - **Directories.** Under the app's files directory, `secret_store/`: the current store is the highest
-  `secure.<n>/`; every new store is built as `staging.<n>/` and renamed once its key and check value
-  are written; a store set aside is `aside.<n>/`. A key is made only when its alias
-  (`ambra.store.<n>`) is absent; an alias, a key file or a directory is never replaced.
-- **Names.** A value's file is the lowercase hex of its name's bytes; a name is 1 to 100 bytes.
+  `secure.<n>/`; every new store is built as `staging.<n>/` and renamed once its key, its check value
+  and any imported values are written; a staging directory that was not renamed is discarded at the
+  next start. A store set aside is `aside.<n>/`. A key is made only when its alias (`ambra.store.<n>`)
+  is absent; an alias, a key file or a directory is never replaced.
+- **Names.** A value's file is named by the hex SHA-256 of its name, so a name of any length or
+  character fits. The name is sealed inside the value and checked at every read; two names that met
+  under one file name would read as damaged, never as each other.
 - **Writes.** Seal, write a uniquely named temporary file, sync it, read it back, rename it over the
   value's file, sync the directory, return. A returned write survives a kill and a power cut.
 - **Reads.** The value, nothing, or an error told apart: *unavailable* (no key, the unwrap fails, the
-  check value does not open, a file does not read) or *damaged* (the file does not open under a key
-  whose check value does). A write or a delete over a value that read as damaged or unavailable is
-  refused; a damaged value is only renamed aside, on the person's explicit act.
-- **Engines.** Every Flutter engine of the app registers the plugin; the engines are threads of one
-  process and share one lock and one opened store. Attaching to an engine touches nothing on disk.
+  check value does not open, or any file or listing fails to read) or *damaged* (the file does not
+  open under a key whose check value does). Only a file that does not exist is "nothing". A write or a
+  delete over a value that read as damaged or unavailable is refused; a damaged value is only renamed
+  aside, on the person's act, and the listing shows values set aside.
+- **One lock.** A process-wide lock and, inside it, an exclusive file lock on `secret_store/lock`, so
+  neither two engines nor two processes interleave. While `secret_store/importing` exists, every call
+  but the import's own is answered *not ready*.
+- **Engines.** Every Flutter engine of the app registers the plugin. An engine that declares itself
+  read-only (`SecretStoreReader.declare()`, the background job's) is refused every call that changes
+  the store.
+- **The earlier storage.** `readPluginFiles` parses the earlier plugin's two preference files as text
+  (a whole main file, else its backup), decrypts their entries with the keystore keys they were sealed
+  with (never making one), and reads the trade lists' plain files. Whatever does not read is returned
+  as unread, never as absent. `importCommit` then writes the import's values into a new store.
 
-The design, and what the import from the earlier storage does, is in the Ambra design notes. Host tests
-of the core run with `./gradlew :ambra_secret_store:testDebugUnitTest` from `app/android`.
+Host tests run with `./gradlew :ambra_secret_store:testDebugUnitTest` from `app/android` (once
+`flutter build apk --config-only` has made the Gradle wrapper). Debug builds carry a kill hook
+(`src/debug`) used by the emulator proofs; release and profile builds carry a no-op of the same name.

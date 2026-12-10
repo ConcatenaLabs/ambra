@@ -3,8 +3,12 @@ package io.sequentia.ambra.store
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
+import java.nio.channels.FileLock
+import java.io.RandomAccessFile
 import java.nio.file.StandardOpenOption
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -43,7 +47,7 @@ sealed class Read {
     object Damaged : Read()
 }
 
-/** The store cannot be used: no key, the unwrap fails, the check value does not open, or a file does not read. */
+/** The store cannot be used: no key, the unwrap fails, the check value does not open, or a file or a listing does not read. */
 class StoreUnavailable(message: String) : Exception(message)
 
 /** A write or a delete over a value that read as damaged or unavailable in this process. */
@@ -52,56 +56,73 @@ class Refused(message: String) : Exception(message)
 /** The import is running: every other call is answered so, and tried again later. */
 class NotReady : Exception("the store is not ready: the import is running")
 
-/** The one lock of the process. Every engine's plugin instance shares it, so it holds across engines. */
+/** The process's lock. Every engine's plugin instance shares it; [locked] adds a file lock across processes. */
 object StoreLock {
     val LOCK = ReentrantLock()
 }
 
-internal inline fun <T> locked(body: () -> T): T {
+/**
+ * Runs [body] under the process lock and, at the outermost level, an exclusive lock on [lockFile], so two
+ * processes cannot interleave either. The file lock is taken once per thread (the process lock is
+ * reentrant, a file lock is not).
+ */
+internal inline fun <T> locked(lockFile: File, body: () -> T): T {
     StoreLock.LOCK.lock()
+    var file: RandomAccessFile? = null
+    var fileLock: FileLock? = null
     try {
+        if (StoreLock.LOCK.holdCount == 1) {
+            lockFile.parentFile?.mkdirs()
+            file = RandomAccessFile(lockFile, "rw")
+            fileLock = file.channel.lock()
+        }
         return body()
     } finally {
-        StoreLock.LOCK.unlock()
+        try {
+            fileLock?.release()
+        } finally {
+            file?.close()
+            StoreLock.LOCK.unlock()
+        }
     }
 }
 
+/** One file of a store, as its listing gives it. */
+data class Entry(val name: String?, val file: String, val asideAt: String?, val damaged: Boolean)
+
 /**
  * One store: a directory, one wrapping key under [alias], one random data key wrapped by it and kept with a
- * check value. Values are sealed in the process (AES-256-GCM, a fresh 96-bit IV each, associated data =
- * the version byte and the name) and named by the lowercase hex of the name's bytes.
+ * check value. A value's file is named by the hex SHA-256 of its name, so a name of any length or character
+ * fits; the name is sealed inside the value and checked at every read. Values are sealed in the process
+ * (AES-256-GCM, a fresh 96-bit IV each, associated data = the version byte and the file name).
  */
 class EnvelopeStore(
     val dir: File,
     private val alias: String,
     private val keys: KeyMaker,
     private val syncer: Syncer = ChannelSyncer,
-    /** Called between the steps of a write, by name; a test throws from it to stand for a kill there. */
+    /** Called between steps, by name; a test throws from it to stand for a kill there. */
     private val step: (String) -> Unit = {},
 ) {
     companion object {
-        private const val VERSION: Byte = 1
+        private const val VERSION: Byte = 2
         const val KEY_FILE = "key"
         const val CHECK_FILE = "check"
         private val CHECK_TEXT = "ambra store check".toByteArray()
         private val random = SecureRandom()
+        private val VALUE_FILE = Regex("^[0-9a-f]{64}$")
+        private val ASIDE_FILE = Regex("^([0-9a-f]{64})\\.aside\\.(.+)$")
 
-        /** A value's file name: the lowercase hex of its name's bytes. */
+        /** A value's file name: the lowercase hex of the SHA-256 of its name's UTF-8 bytes. */
         fun fileName(name: String): String {
-            val bytes = name.toByteArray(Charsets.UTF_8)
-            // 100 bytes are 200 hex characters, which leaves room under the file system's 255-byte limit
-            // for the suffix of a temporary file or of a value set aside.
-            require(bytes.isNotEmpty() && bytes.size <= 100) { "a name is 1 to 100 bytes" }
-            return bytes.joinToString("") { "%02x".format(it) }
-        }
-
-        /** The name a value's file stands for, or null for a file that is not a value. */
-        fun nameOf(fileName: String): String? {
-            if (fileName.length % 2 != 0 || fileName.isEmpty() || !fileName.all { it in '0'..'9' || it in 'a'..'f' }) return null
-            return String(ByteArray(fileName.length / 2) { fileName.substring(2 * it, 2 * it + 2).toInt(16).toByte() }, Charsets.UTF_8)
+            require(name.isNotEmpty()) { "a name is not empty" }
+            return MessageDigest.getInstance("SHA-256").digest(name.toByteArray(Charsets.UTF_8)).joinToString("") {
+                (it.toInt() and 0xff).toString(16).padStart(2, '0')
+            }
         }
     }
 
+    private val lockFile = File(dir.parentFile, "lock")
     private var dataKey: ByteArray? = null
 
     /** The names that read as damaged or unavailable in this process: a write or a delete over them is refused. */
@@ -111,48 +132,56 @@ class EnvelopeStore(
      * Makes the store's key and check value in an existing directory that has neither. The wrapping key is
      * made only when its alias is absent; an existing key file is never replaced.
      */
-    fun create() = locked {
+    fun create() = locked(lockFile) {
         check(dir.isDirectory) { "the directory is made, and its parent synced, before its key" }
-        check(!File(dir, KEY_FILE).exists()) { "a key file is never replaced" }
+        check(readOrNull(File(dir, KEY_FILE)) == null) { "a key file is never replaced" }
         val wrapper = keys.get(alias) ?: keys.make(alias)
         val dk = ByteArray(32).also { random.nextBytes(it) }
         writeFile(KEY_FILE, wrapper.wrap(dk))
+        step("key file written")
         writeFile(CHECK_FILE, seal(dk, CHECK_FILE, CHECK_TEXT))
         dataKey = dk
     }
 
     /** Unwraps the data key once and checks it; leftovers of interrupted writes are removed. */
-    fun open() = locked {
-        val wrapper = keys.get(alias) ?: throw StoreUnavailable("no key under the alias")
+    fun open() = locked(lockFile) {
+        val wrapper = try {
+            keys.get(alias)
+        } catch (e: Exception) {
+            throw StoreUnavailable("the keystore does not answer: ${e.javaClass.simpleName}")
+        } ?: throw StoreUnavailable("no key under the alias")
+        val wrapped = readOrNull(File(dir, KEY_FILE)) ?: throw StoreUnavailable("no key file")
         val dk = try {
-            wrapper.unwrap(File(dir, KEY_FILE).readBytes())
+            wrapper.unwrap(wrapped)
         } catch (e: Exception) {
             throw StoreUnavailable("the unwrap fails: ${e.javaClass.simpleName}")
         }
-        val check = try {
-            open(dk, CHECK_FILE, File(dir, CHECK_FILE).readBytes())
+        val check = readOrNull(File(dir, CHECK_FILE)) ?: throw StoreUnavailable("no check value")
+        val text = try {
+            unseal(dk, CHECK_FILE, check).second
         } catch (e: Exception) {
             throw StoreUnavailable("the check value does not open")
         }
-        if (!check.contentEquals(CHECK_TEXT)) throw StoreUnavailable("the check value does not open")
-        dir.listFiles()?.filter { it.name.contains(".tmp.") }?.forEach { it.delete() }
+        if (!text.contentEquals(CHECK_TEXT)) throw StoreUnavailable("the check value does not open")
+        for (f in listOrEmpty(dir)) if (f.contains(".tmp.")) File(dir, f).delete()
         dataKey = dk
     }
 
-    val isOpen: Boolean get() = locked { dataKey != null }
+    val isOpen: Boolean get() = locked(lockFile) { dataKey != null }
 
-    fun read(name: String): Read = locked {
+    fun read(name: String): Read = locked(lockFile) {
         val dk = dataKey ?: return@locked Read.Unavailable
-        val f = File(dir, fileName(name))
-        if (!f.exists()) return@locked Read.NoSuchValue
+        val file = fileName(name)
         val bytes = try {
-            f.readBytes()
-        } catch (_: IOException) {
+            readOrNull(File(dir, file)) ?: return@locked Read.NoSuchValue
+        } catch (_: StoreUnavailable) {
             refused += name
             return@locked Read.Unavailable
         }
         try {
-            Read.Value(open(dk, name, bytes))
+            val (held, value) = unseal(dk, file, bytes)
+            if (held != name) throw IllegalStateException("another name under this file")
+            Read.Value(value)
         } catch (_: Exception) {
             refused += name
             Read.Damaged
@@ -160,31 +189,50 @@ class EnvelopeStore(
     }
 
     /** Seal; write a uniquely named temporary file; sync it; read it back and compare; rename; sync the directory. */
-    fun write(name: String, value: ByteArray) = locked {
+    fun write(name: String, value: ByteArray) = locked(lockFile) {
         val dk = dataKey ?: throw StoreUnavailable("not open")
         if (name in refused) throw Refused("$name read as damaged or unavailable: it is not written over")
-        writeFile(fileName(name), seal(dk, name, value))
+        val file = fileName(name)
+        writeFile(file, seal(dk, file, frame(name, value)))
     }
 
-    fun delete(name: String) = locked {
+    fun delete(name: String) = locked(lockFile) {
         if (dataKey == null) throw StoreUnavailable("not open")
         if (name in refused) throw Refused("$name read as damaged or unavailable: it is not deleted")
-        File(dir, fileName(name)).delete()
+        deleteIfExists(File(dir, fileName(name)))
         syncer.syncDir(dir)
     }
 
-    /** The names of the values held (a directory read). */
-    fun names(): List<String> = locked {
-        dir.list()?.mapNotNull { if (it == KEY_FILE || it == CHECK_FILE) null else nameOf(it) }?.sorted() ?: emptyList()
+    /** Every value and every value set aside, each with its name when it opens (a directory read). */
+    fun entries(): List<Entry> = locked(lockFile) {
+        val dk = dataKey ?: throw StoreUnavailable("not open")
+        listOrEmpty(dir).sorted().mapNotNull { f ->
+            val aside = ASIDE_FILE.matchEntire(f)
+            val valueFile = when {
+                VALUE_FILE.matches(f) -> f
+                aside != null -> aside.groupValues[1]
+                else -> return@mapNotNull null
+            }
+            val bytes = readOrNull(File(dir, f)) ?: return@mapNotNull null
+            val name = try {
+                unseal(dk, valueFile, bytes).first
+            } catch (_: Exception) {
+                null
+            }
+            Entry(name, f, aside?.groupValues?.get(2), damaged = name == null)
+        }
     }
 
+    /** The names of the values held, not set aside, that open. */
+    fun names(): List<String> = entries().filter { it.asideAt == null }.mapNotNull { it.name }.sorted()
+
     /**
-     * Renames a value that read as damaged aside, as `<file>.aside.<time>`: only by the person's explicit act.
-     * Nothing is deleted. The name can then be written again.
+     * Renames a value aside, as `<file>.aside.<time>`: only by the person's explicit act. Nothing is deleted;
+     * the name can then be written again.
      */
-    fun setValueAside(name: String, now: Date = Date()): File = locked {
+    fun setValueAside(name: String, now: Date = Date()): File = locked(lockFile) {
         val f = File(dir, fileName(name))
-        check(f.exists()) { "no value to set aside" }
+        check(readOrNull(f) != null) { "no value to set aside" }
         val stamp = SimpleDateFormat("yyyyMMdd'T'HHmmss'Z'", Locale.ROOT).apply { timeZone = TimeZone.getTimeZone("UTC") }.format(now)
         var target = File(dir, "${f.name}.aside.$stamp")
         var i = 1
@@ -203,7 +251,7 @@ class EnvelopeStore(
             out.fd.sync()
         }
         step("synced")
-        if (!tmp.readBytes().contentEquals(content)) {
+        if (!(readOrNull(tmp) ?: ByteArray(0)).contentEquals(content)) {
             tmp.delete()
             throw IOException("the temporary file does not read back")
         }
@@ -214,20 +262,34 @@ class EnvelopeStore(
         step("dir synced")
     }
 
-    private fun seal(dk: ByteArray, name: String, plain: ByteArray): ByteArray {
+    /** The sealed content: the name's length (2 bytes), the name, the value. */
+    private fun frame(name: String, value: ByteArray): ByteArray {
+        val n = name.toByteArray(Charsets.UTF_8)
+        require(n.size <= 0xffff) { "a name is at most 65,535 bytes" }
+        return ByteBuffer.allocate(2 + n.size + value.size).putShort(n.size.toShort()).put(n).put(value).array()
+    }
+
+    private fun seal(dk: ByteArray, file: String, plain: ByteArray): ByteArray {
         val iv = ByteArray(12).also { random.nextBytes(it) }
         val c = Cipher.getInstance("AES/GCM/NoPadding")
         c.init(Cipher.ENCRYPT_MODE, SecretKeySpec(dk, "AES"), GCMParameterSpec(128, iv))
-        c.updateAAD(byteArrayOf(VERSION) + name.toByteArray(Charsets.UTF_8))
+        c.updateAAD(byteArrayOf(VERSION) + file.toByteArray(Charsets.UTF_8))
         return byteArrayOf(VERSION) + iv + c.doFinal(plain)
     }
 
-    private fun open(dk: ByteArray, name: String, sealed: ByteArray): ByteArray {
+    /** The name and the value of a sealed value file (the check value has no frame). */
+    private fun unseal(dk: ByteArray, file: String, sealed: ByteArray): Pair<String, ByteArray> {
         require(sealed.size > 13 && sealed[0] == VERSION) { "not a value of this version" }
         val c = Cipher.getInstance("AES/GCM/NoPadding")
         c.init(Cipher.DECRYPT_MODE, SecretKeySpec(dk, "AES"), GCMParameterSpec(128, sealed, 1, 12))
-        c.updateAAD(byteArrayOf(VERSION) + name.toByteArray(Charsets.UTF_8))
-        return c.doFinal(sealed, 13, sealed.size - 13)
+        c.updateAAD(byteArrayOf(VERSION) + file.toByteArray(Charsets.UTF_8))
+        val plain = c.doFinal(sealed, 13, sealed.size - 13)
+        if (file == CHECK_FILE) return "" to plain
+        val buf = ByteBuffer.wrap(plain)
+        val len = buf.short.toInt() and 0xffff
+        val name = ByteArray(len).also { buf.get(it) }
+        val value = ByteArray(buf.remaining()).also { buf.get(it) }
+        return String(name, Charsets.UTF_8) to value
     }
 }
 
@@ -237,56 +299,85 @@ enum class Kind(val prefix: String) { SECURE("secure."), STAGING("staging."), AS
 /**
  * The stores under one root. A store is `secure.<n>/` with alias `ambra.store.<n>`; the current one is the
  * highest `n` of a `secure.*` directory; there is no pointer. Every new store is built as `staging.<n>/`
- * (the directory made and its parent synced, then its key, then its wrapped key and check value written
- * and synced) and only then renamed to `secure.<n>/`. A new `n` is one more than the highest of any
- * `secure.*`, `staging.*` or `aside.*` directory.
+ * (the directory made and its parent synced, then its key, then its wrapped key and check value, then the
+ * import's values) and only then renamed to `secure.<n>/`. A staging directory that was not renamed is
+ * never used: the start discards it. A new `n` is one more than the highest of any directory. While the
+ * file `importing` exists, every call but the import's own is answered [NotReady].
  */
 class StoreRoot(
     val root: File,
     private val keys: KeyMaker,
     private val syncer: Syncer = ChannelSyncer,
-    /** Called between the steps of a build or a rename, by name; a test throws from it to stand for a kill. */
+    /** Called between the steps of a build or a discard, by name; a test throws from it to stand for a kill. */
     private val step: (String) -> Unit = {},
     private val valueStep: (String) -> Unit = {},
 ) {
     companion object {
         fun alias(n: Int) = "ambra.store.$n"
-
-        /** While the import runs, every call but the import's own is answered [NotReady]. */
-        @Volatile var importing = false
+        const val IMPORTING = "importing"
     }
+
+    private val lockFile = File(root, "lock")
 
     /** The `n` of each directory of [kind], ascending. */
-    fun dirs(kind: Kind): List<Int> = locked {
-        root.list()?.mapNotNull { if (it.startsWith(kind.prefix)) it.removePrefix(kind.prefix).toIntOrNull() else null }?.sorted()
-            ?: emptyList()
+    fun dirs(kind: Kind): List<Int> = locked(lockFile) {
+        listOrEmpty(root).mapNotNull { if (it.startsWith(kind.prefix)) it.removePrefix(kind.prefix).toIntOrNull() else null }.sorted()
     }
 
-    fun nextN(): Int = locked { (Kind.entries.flatMap { dirs(it) }.maxOrNull() ?: 0) + 1 }
+    fun nextN(): Int = locked(lockFile) { (Kind.entries.flatMap { dirs(it) }.maxOrNull() ?: 0) + 1 }
 
     private fun dir(kind: Kind, n: Int) = File(root, "${kind.prefix}$n")
 
+    /** Whether the import is running, or was cut off: a file, so every process sees it. */
+    fun importing(): Boolean = locked(lockFile) { readOrNull(File(root, IMPORTING)) != null }
+
     private fun ready() {
-        if (importing) throw NotReady()
+        if (importing()) throw NotReady()
     }
 
-    /** The current store, opened; null when no `secure.*` directory exists. */
-    fun openCurrent(): EnvelopeStore? = locked {
+    /** The import's start: the state every other call answers not ready to. */
+    fun beginImport() = locked(lockFile) {
+        root.mkdirs()
+        FileOutputStream(File(root, IMPORTING)).use { it.fd.sync() }
+        syncer.syncDir(root)
+    }
+
+    /** The import's end, committed or failed. */
+    fun endImport() = locked(lockFile) {
+        deleteIfExists(File(root, IMPORTING))
+        if (root.isDirectory) syncer.syncDir(root)
+    }
+
+    /** The current store, opened; null only when no `secure.*` directory exists. */
+    fun openCurrent(): EnvelopeStore? = locked(lockFile) {
         ready()
         val n = dirs(Kind.SECURE).lastOrNull() ?: return@locked null
         EnvelopeStore(dir(Kind.SECURE, n), alias(n), keys, syncer, valueStep).also { it.open() }
     }
 
+    /** Every `secure.*` below the current one and every `aside.*`, each opened when it can be (null when not). */
+    fun others(): List<Pair<String, EnvelopeStore?>> = locked(lockFile) {
+        val secure = dirs(Kind.SECURE)
+        (secure.dropLast(1).map { Kind.SECURE to it } + dirs(Kind.ASIDE).map { Kind.ASIDE to it }).map { (k, n) ->
+            "${k.prefix}$n" to try {
+                EnvelopeStore(dir(k, n), alias(n), keys, syncer, valueStep).also { it.open() }
+            } catch (_: StoreUnavailable) {
+                null
+            }
+        }
+    }
+
     /**
-     * Builds a new store as `staging.<n>/` and renames it to `secure.<n>/` once its key and check value are
-     * written; [fill] writes values into it before the rename (the import's). A kill at any step leaves a
-     * `staging.*` directory and no new `secure.*` one.
+     * Builds a new store as `staging.<n>/` and renames it to `secure.<n>/` once its key, its check value and
+     * [fill]'s values (the import's) are written. A kill at any step leaves a `staging.*` directory and no
+     * new `secure.*` one. [asImport]: the import's own call, made while `importing` exists.
      */
-    fun build(fill: (EnvelopeStore) -> Unit = {}): EnvelopeStore = locked {
-        ready()
+    fun build(asImport: Boolean = false, fill: (EnvelopeStore) -> Unit = {}): EnvelopeStore = locked(lockFile) {
+        if (!asImport) ready()
         root.mkdirs()
         // A second `secure.*` would silently become current over the one that holds the phrase.
         check(dirs(Kind.SECURE).isEmpty()) { "a store exists: it is set aside before another is built" }
+        check(dirs(Kind.STAGING).isEmpty()) { "an unfinished build is discarded first" }
         val n = nextN()
         val staging = dir(Kind.STAGING, n)
         if (!staging.mkdir()) throw IOException("the staging directory was not made")
@@ -306,7 +397,7 @@ class StoreRoot(
     }
 
     /** Set up again's first step: the current `secure.<n>/` becomes `aside.<n>/`. Nothing is deleted. */
-    fun setCurrentAside(): Int = locked {
+    fun setCurrentAside(): Int = locked(lockFile) {
         ready()
         val n = dirs(Kind.SECURE).lastOrNull() ?: throw IllegalStateException("no store to set aside")
         if (!dir(Kind.SECURE, n).renameTo(dir(Kind.ASIDE, n))) throw IOException("the rename to aside.$n failed")
@@ -314,22 +405,26 @@ class StoreRoot(
         n
     }
 
-    /** Opens an aside store to read it, when its key still opens it. */
-    fun openAside(n: Int): EnvelopeStore = locked {
-        EnvelopeStore(dir(Kind.ASIDE, n), alias(n), keys, syncer, valueStep).also { it.open() }
-    }
-
     /**
-     * Discards unfinished builds: a `staging.*` directory holds no phrase unless an import wrote it, and an
-     * import starts again from the plugin's files. Its alias is kept and reused when its `n` is built again.
+     * Every `staging.*` directory discarded: a build that was not renamed is never used (an import starts
+     * again from the plugin's files, which it only reads). An alias is kept and reused when its `n` is built
+     * again.
      */
-    fun discardStaging() = locked {
-        if (!root.isDirectory) return@locked
+    fun discardStaging() = locked(lockFile) {
         for (n in dirs(Kind.STAGING)) {
             val d = dir(Kind.STAGING, n)
-            d.listFiles()?.forEach { it.delete() }
-            if (!d.delete()) throw IOException("staging.$n was not removed")
+            for (f in listOrEmpty(d)) {
+                deleteIfExists(File(d, f))
+                step("staging file removed")
+            }
+            deleteIfExists(d)
         }
-        syncer.syncDir(root)
+        if (root.isDirectory) syncer.syncDir(root)
+    }
+
+    /** The screen's start, before anything else: unfinished builds discarded, a stale `importing` cleared. */
+    fun recoverAtStart() = locked(lockFile) {
+        discardStaging()
+        endImport()
     }
 }

@@ -25,6 +25,8 @@ android {
     }
 
     dependencies {
+        // The same Tink the storage plugin 9.2.4 uses, to read its encrypted entries without making a key.
+        implementation("com.google.crypto.tink:tink-android:1.9.0")
         testImplementation("junit:junit:4.13.2")
     }
 

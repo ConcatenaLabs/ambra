@@ -45,32 +45,40 @@ class StoreCoreTest {
 
     private val made = ArrayList<File>()
 
-    private fun newDir(): File = Files.createTempDirectory("ambra-store").toFile().also { made += it }
+    /** A store's directory inside a root of its own (the lock file lives in the root). */
+    private fun newDir(): File = File(Files.createTempDirectory("ambra-store").toFile().also { made += it }, "s").apply { mkdir() }
+
+    private fun newRoot(): File = File(Files.createTempDirectory("ambra-root").toFile().also { made += it }, "secret_store")
 
     @After fun cleanUp() {
-        StoreRoot.importing = false
-        made.forEach { it.deleteRecursively() }
+        made.forEach { it.setReadable(true); it.walkTopDown().forEach { f -> f.setReadable(true); f.setExecutable(true) }; it.deleteRecursively() }
     }
 
     private fun Read.text() = String((this as Read.Value).bytes)
 
     // ---- one store ----------------------------------------------------------------------------------
 
-    @Test fun names_are_hex_of_their_bytes_and_every_name_round_trips() {
-        assertEquals("616d6272612e6c6e2e6368616e6e656c4d6f766573", EnvelopeStore.fileName("ambra.ln.channelMoves"))
+    @Test fun names_of_any_length_and_character_round_trip_under_digest_file_names() {
+        assertEquals(64, EnvelopeStore.fileName("ambra.ln.channelMoves").length)
+        // Bytes at or above 128 are formatted unsigned: the digest of "é" (bytes c3 a9) as Python gives it.
+        assertEquals("4a99557e4033c3539de2eb65472017cad5f9557f7a0625a09f1c3f6e2ba69c4c", EnvelopeStore.fileName("é"))
         val s = EnvelopeStore(newDir(), "a1", MemKeys()).also { it.create() }
-        val names = listOf("ambra.ln.channelMoves", "ambra.subasset.sells.foundAgain", "Ä/ b", "x".repeat(100))
+        // An unread ESP entry's stored name is over 116 characters; names of any length now fit.
+        val names = listOf("ambra.ln.channelMoves", "Ä/ b", "名前.ä€😀", "x".repeat(100), "y".repeat(500), "AQ" + "z".repeat(200) + "==")
         for (n in names) {
             s.write(n, n.toByteArray())
             assertArrayEquals(n.toByteArray(), (s.read(n) as Read.Value).bytes)
         }
         assertEquals(names.sorted(), s.names())
-        try {
-            s.write("x".repeat(101), byteArrayOf(1)); fail("a name over 100 bytes")
-        } catch (_: IllegalArgumentException) {}
-        // The longest file names the store makes: a 100-byte name's temporary file, and its value set aside.
-        assertTrue(EnvelopeStore.fileName("x".repeat(100)).length + ".tmp.${Long.MAX_VALUE}.${Int.MAX_VALUE}".length <= 255)
-        assertTrue(EnvelopeStore.fileName("x".repeat(100)).length + ".aside.20261209T235959Z.99".length <= 255)
+        assertEquals(names.size, s.dir.list()!!.count { it.length == 64 })
+    }
+
+    @Test fun a_value_holding_another_name_reads_as_damaged_never_as_the_other() {
+        val dir = newDir()
+        val s = EnvelopeStore(dir, "a1", MemKeys()).apply { create(); write("a", "A".toByteArray()) }
+        File(dir, EnvelopeStore.fileName("a")).copyTo(File(dir, EnvelopeStore.fileName("b")))
+        assertEquals(Read.Damaged, s.read("b"))
+        assertEquals("A", s.read("a").text())
     }
 
     @Test fun the_three_errors_are_told_apart() {
@@ -88,12 +96,39 @@ class StoreCoreTest {
         assertEquals(Read.Unavailable, EnvelopeStore(dir, "a1", keys).read("v"))
     }
 
-    @Test fun a_file_that_does_not_read_is_unavailable_not_damaged() {
+    @Test fun a_keystore_that_throws_is_unavailable() {
+        val dir = newDir()
+        EnvelopeStore(dir, "a1", MemKeys()).create()
+        val broken = object : KeyMaker {
+            override fun get(alias: String): Wrapper? = throw IllegalStateException("keystore down")
+            override fun make(alias: String): Wrapper = throw IllegalStateException("keystore down")
+        }
+        try {
+            EnvelopeStore(dir, "a1", broken).open(); fail("opened")
+        } catch (_: StoreUnavailable) {}
+    }
+
+    @Test fun a_file_or_a_listing_that_does_not_read_is_unavailable_never_absent() {
         val dir = newDir()
         val s = EnvelopeStore(dir, "a1", MemKeys()).apply { create() }
-        // A value's file that cannot be read (here a directory in its place stands for an I/O error).
-        File(dir, EnvelopeStore.fileName("v")).mkdir()
+        File(dir, EnvelopeStore.fileName("v")).mkdir() // a value's file that cannot be read
         assertEquals(Read.Unavailable, s.read("v"))
+        try {
+            s.write("v", "x".toByteArray()); fail("written over an unavailable value")
+        } catch (_: Refused) {}
+        // A directory that cannot be listed: unavailable, never "no values" (and never "no store").
+        dir.setReadable(false)
+        try {
+            s.names(); fail("an unreadable directory listed as empty")
+        } catch (_: StoreUnavailable) {}
+        dir.setReadable(true)
+        val root = newRoot()
+        StoreRoot(root, MemKeys()).build()
+        root.setReadable(false)
+        try {
+            StoreRoot(root, MemKeys()).dirs(Kind.SECURE); fail("an unreadable root listed as no store")
+        } catch (_: StoreUnavailable) {}
+        root.setReadable(true)
     }
 
     @Test fun a_write_or_delete_over_a_damaged_value_is_refused_until_it_is_set_aside() {
@@ -117,17 +152,17 @@ class StoreCoreTest {
         assertArrayEquals("set aside whole, nothing deleted", damaged, aside.readBytes())
         s.write("phrase", "new".toByteArray())
         assertEquals("new", s.read("phrase").text())
+        // The listing shows the value set aside, so a start that lists names sees it.
+        val e = s.entries()
+        assertEquals(1, e.count { it.asideAt != null && it.damaged })
         assertEquals(listOf("phrase"), s.names())
     }
 
-    @Test fun a_write_over_a_value_that_did_not_read_is_refused() {
-        val dir = newDir()
-        val s = EnvelopeStore(dir, "a1", MemKeys()).apply { create() }
-        File(dir, EnvelopeStore.fileName("v")).mkdir()
-        assertEquals(Read.Unavailable, s.read("v"))
-        try {
-            s.write("v", "x".toByteArray()); fail("written over an unavailable value")
-        } catch (_: Refused) {}
+    @Test fun a_good_value_set_aside_is_listed_with_its_name() {
+        val s = EnvelopeStore(newDir(), "a1", MemKeys()).apply { create(); write("ambra.mnemonic", "words".toByteArray()) }
+        s.setValueAside("ambra.mnemonic")
+        assertEquals(listOf("ambra.mnemonic"), s.entries().filter { it.asideAt != null }.map { it.name })
+        assertEquals(emptyList<String>(), s.names())
     }
 
     @Test fun a_key_is_made_only_when_absent_and_a_key_file_never_replaced() {
@@ -163,7 +198,7 @@ class StoreCoreTest {
         val dir = newDir()
         val keys = MemKeys()
         EnvelopeStore(dir, "a1", keys).create()
-        // Two instances, as two engines' plugin instances would be, sharing only the process's lock.
+        // Two instances, as two engines' plugin instances would be, sharing only the locks.
         val a = EnvelopeStore(dir, "a1", keys).apply { open() }
         val b = EnvelopeStore(dir, "a1", keys).apply { open() }
         val errors = ConcurrentLinkedQueue<Throwable>()
@@ -185,12 +220,34 @@ class StoreCoreTest {
         assertTrue((a.read("one") as Read.Value).bytes.size > 2000)
     }
 
+    @Test fun the_file_lock_holds_across_processes() {
+        val root = newRoot().apply { mkdirs() }
+        val javaBin = File(System.getProperty("java.home"), "bin/java").path
+        val child = ProcessBuilder(javaBin, "-cp", System.getProperty("java.class.path"), "io.sequentia.ambra.store.LockHolderKt", root.path)
+            .redirectErrorStream(true).start()
+        val held = File(root, "held")
+        val until = System.currentTimeMillis() + 20_000
+        while (!held.exists() && System.currentTimeMillis() < until) Thread.sleep(10)
+        assertTrue("the other process never took the lock", held.exists())
+        // While the other process holds the lock, this one waits; it enters only after the other releases.
+        val entered = java.util.concurrent.atomic.AtomicLong(0)
+        val attempt = Thread { locked(File(root, "lock")) { entered.set(System.currentTimeMillis()) } }.apply { start() }
+        Thread.sleep(1_000)
+        assertEquals("entered while the other process held the lock", 0L, entered.get())
+        val released = System.currentTimeMillis()
+        File(root, "release").writeText("release")
+        attempt.join(20_000)
+        child.waitFor()
+        assertTrue("never entered after the release", entered.get() >= released)
+        assertEquals(0, child.exitValue())
+    }
+
     // ---- the stores under one root ------------------------------------------------------------------
 
     @Test fun a_fresh_phone_builds_secure_1_through_staging() {
         val keys = MemKeys()
-        val root = StoreRoot(File(newDir(), "secret_store"), keys)
-        root.discardStaging() // nothing to discard, and the root does not exist yet
+        val root = StoreRoot(newRoot(), keys)
+        root.recoverAtStart() // nothing to discard, and the root does not exist yet
         assertNull(root.openCurrent())
         val s = root.build()
         assertEquals(listOf(1), root.dirs(Kind.SECURE))
@@ -200,11 +257,14 @@ class StoreCoreTest {
         assertTrue(keys.keys.containsKey("ambra.store.1"))
     }
 
-    @Test fun a_kill_at_any_step_of_a_build_leaves_no_half_made_store() {
-        for (at in listOf("staging made", "key written", "filled", "renamed", "root synced")) {
+    @Test fun a_kill_at_any_step_of_a_build_leaves_a_staging_directory_that_is_discarded() {
+        val steps = listOf("staging made", "key file written", "key written", "filled", "renamed", "root synced")
+        for (at in steps) {
             val keys = MemKeys()
-            val dir = File(newDir(), "secret_store")
-            val dying = StoreRoot(dir, keys, step = { if (it == at) throw RuntimeException("killed at $it") })
+            val dir = newRoot()
+            val kill: (String) -> Unit = { if (it == at) throw RuntimeException("killed at $it") }
+            // "key file written" is a step inside the key's creation; the others are the build's own.
+            val dying = if (at == "key file written") StoreRoot(dir, keys, valueStep = kill) else StoreRoot(dir, keys, step = kill)
             try {
                 dying.build { it.write("v", "x".toByteArray()) }; fail("no kill at $at")
             } catch (_: RuntimeException) {}
@@ -216,16 +276,38 @@ class StoreCoreTest {
             }
             assertEquals(at, emptyList<Int>(), root.dirs(Kind.SECURE))
             assertEquals(at, listOf(1), root.dirs(Kind.STAGING))
-            root.discardStaging()
+            try {
+                root.build(); fail("$at: built beside an unfinished staging directory")
+            } catch (_: IllegalStateException) {}
+            root.recoverAtStart()
             root.build()
             assertEquals(at, listOf(1), root.dirs(Kind.SECURE))
             assertTrue("$at: at most one key made for alias 1", keys.made <= 1)
         }
     }
 
+    @Test fun a_discard_cut_midway_is_finished_by_the_next() {
+        val keys = MemKeys()
+        val dir = newRoot()
+        try {
+            StoreRoot(dir, keys, step = { if (it == "filled") throw RuntimeException("killed") }).build { it.write("v", "x".toByteArray()) }
+        } catch (_: RuntimeException) {}
+        var removed = 0
+        try {
+            StoreRoot(dir, keys, step = { if (it == "staging file removed" && ++removed == 1) throw RuntimeException("cut") }).discardStaging()
+            fail("no cut")
+        } catch (_: RuntimeException) {}
+        val root = StoreRoot(dir, keys)
+        assertEquals(listOf(1), root.dirs(Kind.STAGING))
+        root.recoverAtStart()
+        assertEquals(emptyList<Int>(), root.dirs(Kind.STAGING))
+        root.build()
+        assertEquals(listOf(1), root.dirs(Kind.SECURE))
+    }
+
     @Test fun set_up_again_sets_the_store_aside_and_builds_the_next_with_a_new_alias() {
         val keys = MemKeys()
-        val root = StoreRoot(File(newDir(), "secret_store"), keys)
+        val root = StoreRoot(newRoot(), keys)
         root.build().write("ambra.mnemonic", "old words".toByteArray())
         try {
             root.build(); fail("a second store built beside the current one")
@@ -236,28 +318,59 @@ class StoreCoreTest {
         root.build().write("ambra.mnemonic", "new words".toByteArray())
         assertEquals(listOf(2), root.dirs(Kind.SECURE))
         assertTrue(keys.keys.keys.containsAll(listOf("ambra.store.1", "ambra.store.2")))
-        assertEquals("old words", root.openAside(1).read("ambra.mnemonic").text())
+        val others = root.others()
+        assertEquals(listOf("aside.1"), others.map { it.first })
+        assertEquals("old words", others.single().second!!.read("ambra.mnemonic").text())
         assertEquals("new words", root.openCurrent()!!.read("ambra.mnemonic").text())
     }
 
+    @Test fun a_store_that_does_not_open_is_listed_among_the_others_as_such() {
+        val keys = MemKeys()
+        val root = StoreRoot(newRoot(), keys)
+        root.build()
+        root.setCurrentAside()
+        root.build()
+        keys.keys.remove("ambra.store.1")
+        assertEquals(listOf("aside.1" to null), root.others().map { it.first to it.second })
+    }
+
     @Test fun a_new_n_is_above_every_directory_of_every_kind() {
-        val dir = File(newDir(), "secret_store").apply { mkdirs() }
+        val dir = newRoot().apply { mkdirs() }
         File(dir, "aside.4").mkdir()
         File(dir, "secure.2").mkdir()
         File(dir, "staging.3").mkdir()
         assertEquals(5, StoreRoot(dir, MemKeys()).nextN())
     }
 
-    @Test fun while_importing_every_call_is_not_ready() {
-        val root = StoreRoot(File(newDir(), "secret_store"), MemKeys())
-        root.build()
-        StoreRoot.importing = true
-        for (call in listOf<() -> Unit>({ root.openCurrent() }, { root.setCurrentAside() })) {
+    @Test fun while_importing_every_other_call_is_not_ready_in_every_process() {
+        val dir = newRoot()
+        val keys = MemKeys()
+        val root = StoreRoot(dir, keys)
+        root.beginImport()
+        // A second instance stands for another engine or process: it reads the state from the disk.
+        val other = StoreRoot(dir, keys)
+        for (call in listOf<() -> Unit>({ other.openCurrent() }, { other.build() }, { other.setCurrentAside() })) {
             try {
                 call(); fail("answered while importing")
             } catch (_: NotReady) {}
         }
-        StoreRoot.importing = false
-        assertFalse(root.openCurrent() == null)
+        root.build(asImport = true) { it.write("ambra.mnemonic", "w".toByteArray()) }
+        root.endImport()
+        assertFalse(other.importing())
+        assertEquals("w", other.openCurrent()!!.read("ambra.mnemonic").text())
+    }
+
+    @Test fun a_stale_importing_state_is_cleared_by_the_start_only() {
+        val dir = newRoot()
+        val root = StoreRoot(dir, MemKeys())
+        root.beginImport()
+        try {
+            root.build(asImport = true, fill = { throw RuntimeException("killed mid-import") })
+        } catch (_: RuntimeException) {}
+        assertTrue(root.importing())
+        assertEquals(listOf(1), root.dirs(Kind.STAGING))
+        root.recoverAtStart()
+        assertFalse(root.importing())
+        assertEquals(emptyList<Int>(), root.dirs(Kind.STAGING))
     }
 }

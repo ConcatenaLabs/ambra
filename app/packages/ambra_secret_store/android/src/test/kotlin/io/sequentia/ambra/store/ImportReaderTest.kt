@@ -1,0 +1,203 @@
+package io.sequentia.ambra.store
+
+import com.google.crypto.tink.Aead
+import com.google.crypto.tink.BinaryKeysetWriter
+import com.google.crypto.tink.DeterministicAead
+import com.google.crypto.tink.KeyTemplates
+import com.google.crypto.tink.KeysetHandle
+import com.google.crypto.tink.aead.AeadConfig
+import com.google.crypto.tink.daead.DeterministicAeadConfig
+import com.google.crypto.tink.subtle.AesGcmJce
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.file.Files
+import java.security.SecureRandom
+import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+/** The plugin's file as ESP and the older cipher write it, built here the same way, then read back. */
+class ImportReaderTest {
+    private val rnd = SecureRandom()
+    private val prefix = PluginFormat.PREFIX + "_"
+
+    private class Fixture(val entries: Map<String, String>, val master: Aead, val legacyKey: ByteArray)
+
+    private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
+    private fun b64(b: ByteArray) = Base64.getEncoder().encodeToString(b)
+
+    /** ESP entries for [esp] and readable-name entries for [readable], as the released app would leave them. */
+    private fun fixture(esp: Map<String, String>, readable: Map<String, String>): Fixture {
+        DeterministicAeadConfig.register()
+        AeadConfig.register()
+        val master = AesGcmJce(ByteArray(32).also { rnd.nextBytes(it) })
+        val names = KeysetHandle.generateNew(KeyTemplates.get("AES256_SIV"))
+        val values = KeysetHandle.generateNew(KeyTemplates.get("AES256_GCM"))
+        fun sealedKeyset(h: KeysetHandle) = ByteArrayOutputStream().also { h.write(BinaryKeysetWriter.withOutputStream(it), master) }.toByteArray()
+        val daead = names.getPrimitive(DeterministicAead::class.java)
+        val aead = values.getPrimitive(Aead::class.java)
+        val out = LinkedHashMap<String, String>()
+        out[PluginFormat.KEY_KEYSET] = hex(sealedKeyset(names))
+        out[PluginFormat.VALUE_KEYSET] = hex(sealedKeyset(values))
+        for ((n, v) in esp) {
+            val encName = b64(daead.encryptDeterministically((prefix + n).toByteArray(), PluginFormat.DATA_FILE.toByteArray()))
+            val bytes = v.toByteArray()
+            val buf = ByteBuffer.allocate(8 + bytes.size).putInt(0).putInt(bytes.size).put(bytes)
+            out[encName] = b64(aead.encrypt(buf.array(), encName.toByteArray()))
+        }
+        val aes = ByteArray(16).also { rnd.nextBytes(it) }
+        for ((n, v) in readable) {
+            val iv = ByteArray(16).also { rnd.nextBytes(it) }
+            val c = Cipher.getInstance("AES/CBC/PKCS5Padding")
+            c.init(Cipher.ENCRYPT_MODE, SecretKeySpec(aes, "AES"), IvParameterSpec(iv))
+            // The plugin's Base64 has line breaks every 76 characters.
+            out[prefix + n] = Base64.getMimeEncoder().encodeToString(iv + c.doFinal(v.toByteArray()))
+        }
+        return Fixture(out, master, aes)
+    }
+
+    private fun read(f: Fixture) =
+        ImportReader.read(PluginFiles.Doc(f.entries, emptyMap()), EspDecoder(f.entries, f.master), LegacyDecoder(SecretKeySpec(f.legacyKey, "AES")))
+
+    @Test fun every_entry_of_both_kinds_comes_out_with_where_it_came_from() {
+        val long = "x".repeat(5000)
+        val f = fixture(
+            esp = mapOf("ambra.mnemonic" to "esp phrase", "ambra.dex.placed" to "[1,2,3]", "ambra.ln.channelMoves" to long),
+            readable = mapOf("ambra.mnemonic" to "readable phrase", "ambra.dex.placed" to "[3]"),
+        )
+        val got = read(f).map { it as Found.Value }.map { Triple(it.name, it.esp, it.value) }.toSet()
+        assertEquals(
+            setOf(
+                Triple("ambra.mnemonic", true, "esp phrase"),
+                Triple("ambra.dex.placed", true, "[1,2,3]"),
+                Triple("ambra.ln.channelMoves", true, long),
+                Triple("ambra.mnemonic", false, "readable phrase"),
+                Triple("ambra.dex.placed", false, "[3]"),
+            ),
+            got,
+        )
+    }
+
+    @Test fun a_value_that_does_not_decrypt_is_unread_never_absent() {
+        val f = fixture(esp = mapOf("ambra.refccy" to "USD"), readable = mapOf("ambra.node.origin" to "https://n"))
+        val bad = LinkedHashMap(f.entries)
+        val espName = bad.keys.first { !it.startsWith("__") && !it.startsWith(prefix) }
+        bad[espName] = b64(ByteArray(40))
+        bad[prefix + "ambra.node.origin"] = b64(ByteArray(32))
+        val got = ImportReader.read(PluginFiles.Doc(bad, emptyMap()), EspDecoder(bad, f.master), LegacyDecoder(SecretKeySpec(f.legacyKey, "AES")))
+        assertEquals(2, got.size)
+        assertTrue(got.all { it is Found.Unread && !it.mayBePhrase })
+        assertEquals(setOf("ambra.refccy", "ambra.node.origin"), got.map { it.name }.toSet())
+        assertEquals(setOf(espName, prefix + "ambra.node.origin"), got.map { (it as Found.Unread).storedName }.toSet())
+    }
+
+    /** Class 1: the older cipher's key missing. Every readable-name entry is unread; the import goes on. */
+    @Test fun the_rsa_key_missing_leaves_every_readable_entry_unread() {
+        val f = fixture(esp = mapOf("ambra.mnemonic" to "esp phrase"), readable = mapOf("ambra.mnemonic" to "readable phrase", "ambra.refccy" to "EUR"))
+        val got = ImportReader.read(PluginFiles.Doc(f.entries, emptyMap()), EspDecoder(f.entries, f.master), null, legacyWhy = "the RSA key is missing")
+        val readable = got.filter { !it.esp }
+        assertEquals(2, readable.size)
+        assertTrue(readable.all { it is Found.Unread && it.why == "the RSA key is missing" })
+        assertEquals(listOf("ambra.mnemonic"), readable.filter { (it as Found.Unread).mayBePhrase }.map { it.name })
+        assertEquals(Found.Value("ambra.mnemonic", true, "esp phrase"), got.single { it.esp })
+    }
+
+    /** Class 2: the keysets missing or not opening. Every ESP entry is unread, and each may be the phrase. */
+    @Test fun keysets_missing_or_not_opening_leave_every_esp_entry_unread() {
+        val f = fixture(esp = mapOf("ambra.mnemonic" to "p", "ambra.dex.placed" to "[1]"), readable = mapOf("ambra.mnemonic" to "r"))
+        try {
+            EspDecoder(f.entries, AesGcmJce(ByteArray(32)))
+            fail("another master key opened the keysets")
+        } catch (_: KeysetsUnread) {}
+        try {
+            EspDecoder(f.entries - PluginFormat.VALUE_KEYSET, f.master)
+            fail("a missing keyset was not refused")
+        } catch (_: KeysetsUnread) {}
+        val got = ImportReader.read(PluginFiles.Doc(f.entries, emptyMap()), null, LegacyDecoder(SecretKeySpec(f.legacyKey, "AES")), espWhy = "the keysets do not open")
+        val esp = got.filter { it.esp }
+        assertEquals(2, esp.size)
+        assertTrue(esp.all { it is Found.Unread && it.mayBePhrase && it.why == "the keysets do not open" })
+        assertEquals(Found.Value("ambra.mnemonic", false, "r"), got.single { !it.esp })
+    }
+
+    /** Class 3: an ESP entry whose name does not decrypt. Unread under its stored name, and it may be the phrase. */
+    @Test fun an_esp_name_that_does_not_decrypt_may_be_the_phrase() {
+        val f = fixture(esp = mapOf("ambra.mnemonic" to "p", "ambra.refccy" to "USD"), readable = emptyMap())
+        val bad = LinkedHashMap<String, String>()
+        val esp = EspDecoder(f.entries, f.master)
+        for ((k, v) in f.entries) {
+            bad[if (esp.name(k) == prefix + "ambra.mnemonic") b64(ByteArray(40) { 7 }) else k] = v
+        }
+        val got = ImportReader.read(PluginFiles.Doc(bad, emptyMap()), EspDecoder(bad, f.master), null)
+        val unread = got.filterIsInstance<Found.Unread>()
+        assertEquals(1, unread.size)
+        assertTrue(unread.single().mayBePhrase)
+        assertEquals("the name does not decrypt", unread.single().why)
+        assertEquals(listOf("ambra.refccy"), got.filterIsInstance<Found.Value>().map { it.name })
+    }
+
+    @Test fun the_main_file_when_whole_else_a_whole_backup() {
+        val dir = Files.createTempDirectory("sto1").toFile()
+        val main = File(dir, "FlutterSecureStorage.xml")
+        val bak = File(dir, "FlutterSecureStorage.xml.bak")
+        fun doc(v: String) = "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <string name=\"a\">$v &amp; more</string>\n</map>\n"
+        main.writeText(doc("new"))
+        bak.writeText(doc("old"))
+        assertEquals("new & more", PluginFiles.choose(main)!!.doc.strings["a"])
+        assertEquals(PluginFiles.Source.MAIN, PluginFiles.choose(main)!!.source)
+        main.writeText(doc("new").substring(0, 70)) // cut off mid-write
+        assertEquals("old & more", PluginFiles.choose(main)!!.doc.strings["a"])
+        assertEquals(PluginFiles.Source.BACKUP_MAIN_NOT_WHOLE, PluginFiles.choose(main)!!.source)
+        main.delete()
+        assertEquals(PluginFiles.Source.BACKUP_ONLY, PluginFiles.choose(main)!!.source)
+        bak.writeText("<map><string name=\"a\">")
+        assertNull(PluginFiles.choose(main))
+        dir.deleteRecursively()
+    }
+
+    @Test fun a_readable_value_that_is_not_utf8_is_unread() {
+        val f = fixture(esp = emptyMap(), readable = mapOf("ambra.refccy" to "USD"))
+        val bad = LinkedHashMap(f.entries)
+        // A value whose plaintext is not UTF-8, as a wrong key can give: it is unread, never a value.
+        val iv = ByteArray(16).also { rnd.nextBytes(it) }
+        val c = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        c.init(Cipher.ENCRYPT_MODE, SecretKeySpec(f.legacyKey, "AES"), IvParameterSpec(iv))
+        bad[prefix + "ambra.mnemonic"] = Base64.getMimeEncoder().encodeToString(iv + c.doFinal(byteArrayOf(0xff.toByte(), 0xfe.toByte(), 0x41)))
+        val got = ImportReader.read(PluginFiles.Doc(bad, emptyMap()), EspDecoder(bad, f.master), LegacyDecoder(SecretKeySpec(f.legacyKey, "AES")))
+        val u = got.filterIsInstance<Found.Unread>().single()
+        assertEquals("ambra.mnemonic", u.name)
+        assertTrue(u.mayBePhrase)
+        assertEquals(Found.Value("ambra.refccy", false, "USD"), got.filterIsInstance<Found.Value>().single())
+    }
+
+    @Test fun an_entry_that_is_not_a_string_is_kept_unread() {
+        val dir = Files.createTempDirectory("sto3").toFile()
+        val main = File(dir, "FlutterSecureStorage.xml")
+        main.writeText("<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n    <string name=\"a\">x</string>\n    <boolean name=\"b\" value=\"true\" />\n</map>\n")
+        val doc = PluginFiles.choose(main)!!.doc
+        assertEquals(mapOf("a" to "x"), doc.strings)
+        val got = ImportReader.read(doc, null, null)
+        assertTrue(got.any { it is Found.Unread && it.storedName == "b" && it.why == "not a string entry" })
+        dir.deleteRecursively()
+    }
+
+    @Test fun base64_as_the_plugin_writes_it_decodes_exactly() {
+        repeat(200) { n ->
+            val b = ByteArray(n).also { rnd.nextBytes(it) }
+            assertTrue(PluginFormat.b64(Base64.getMimeEncoder().encodeToString(b)).contentEquals(b))
+            assertTrue(PluginFormat.b64(Base64.getEncoder().encodeToString(b)).contentEquals(b))
+        }
+    }
+
+    @Test fun every_file_read_is_fingerprinted() {
+        assertEquals("absent", fingerprint(null))
+        assertEquals("3:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", fingerprint("abc".toByteArray()))
+    }
+}

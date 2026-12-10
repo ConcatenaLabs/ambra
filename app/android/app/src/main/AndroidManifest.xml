@@ -9,15 +9,19 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
-    <!-- allowBackup=false: trade records (holding swap preimages, the only handle to in-flight
-         funds) are mirrored to app-internal files; auto-backup would (a) copy that material off the
-         device and (b) restore EncryptedSharedPreferences without the keystore key that encrypted
-         them, recreating the silent null-read failure the mirror exists to survive. -->
+    <!-- Nothing of the app's data is backed up or carried to another phone: the secret store's keys stay
+         in this phone's keystore, so a copy elsewhere could not be read, and the plain trade files hold
+         swap preimages. allowBackup="false" alone does not stop device-to-device transfer on every
+         maker's phone, so the extraction rules exclude everything as well (res/xml). No component names
+         its own android:process: the background job runs in the app's process, beside the screen's
+         engine (test/manifest_test.dart). -->
     <application
         android:label="Ambra"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:usesCleartextTraffic="true">
         <activity
             android:name=".MainActivity"

@@ -37,8 +37,34 @@ class SecretStoreException implements Exception {
   String toString() => 'SecretStoreException(${error.name}): $message';
 }
 
-/// The store's directories by kind: `secure`, `staging`, `aside`, each with its numbers ascending.
+/// The store's directories by kind: `secure`, `staging`, `aside`, each with its numbers ascending (and
+/// `importing`: `[1]` while the import runs or was cut off).
 typedef StoreLayout = Map<String, List<int>>;
+
+/// One file of the current store: a value, or a value set aside (with when). [name] is null when the file
+/// does not open (damaged).
+class StoreEntry {
+  const StoreEntry({required this.name, required this.file, required this.asideAt, required this.damaged});
+  final String? name;
+  final String file;
+  final String? asideAt;
+  final bool damaged;
+}
+
+/// What the background job may do with the store: read, and nothing else. Its engine is declared read-only
+/// to the plugin as well, so a write from it is refused there too.
+class SecretStoreReader {
+  SecretStoreReader._();
+
+  static Future<SecretStoreReader> declare() async {
+    await SecretStore._call<void>('declareReadOnly');
+    return SecretStoreReader._();
+  }
+
+  Future<String?> read(String name) => SecretStore.read(name);
+  Future<List<String>> names() => SecretStore.names();
+  Future<StoreLayout> layout() => SecretStore.layout();
+}
 
 abstract final class SecretStore {
   static const _channel = MethodChannel('ambra/secret_store');
@@ -67,6 +93,21 @@ abstract final class SecretStore {
 
   /// Opens the current store (the highest `secure.<n>`).
   static Future<void> open() => _call<void>('open');
+
+  /// The screen's start, before anything else: unfinished builds discarded, a stale importing state cleared.
+  static Future<void> recoverAtStart() => _call<void>('recoverAtStart');
+
+  /// Every value and every value set aside in the current store.
+  static Future<List<StoreEntry>> entries() async => [
+        for (final m in (await _call<List<Object?>>('entries')) ?? const [])
+          if (m is Map)
+            StoreEntry(
+              name: m['name'] as String?,
+              file: m['file'] as String,
+              asideAt: m['asideAt'] as String?,
+              damaged: m['damaged'] == true,
+            ),
+      ];
 
   /// Builds a new store: as `staging.<n>`, renamed to `secure.<n>` once its key and check value are
   /// written. Refused while a current store exists.
