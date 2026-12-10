@@ -197,7 +197,9 @@ Generated bindings live in `app/lib/src/rust/`; the Rust source of truth is
   `send_ready` (the figure: coins in a block, and the wallet's own change, a coin of a
   transaction whose every input is the wallet's down to a block; and what is arriving from
   others) and `build_drain_tx` (exactly those coins drained to one address in the clear, with
-  no change, the amount and the fee read from the built transaction).
+  no change, the amount and the fee read from the built transaction and together exactly the
+  figure; a drain of a coin whose blinding does not cancel may carry the kit's one bare
+  `OP_RETURN` with a confidential value, `send_max::is_carrier`, which pays no one).
 - Rescue: `build_rbf_bump_tx`, `build_rbf_replace_tx` (both refuse a step with a pool:
   `staking::is_pool_step`, a transaction that creates a record, carries a statement or pays
   the staking address), `build_cpfp_tx` (with `max_fee`, a child that would pay more is not
@@ -224,11 +226,14 @@ Generated bindings live in `app/lib/src/rust/`; the Rust source of truth is
   (`staking::fee_holds`; a rate that moved within that changes nothing). An error from
   `join_with_coin` or `broadcast_delegation` means nothing was handed to the network; once
   anything was, the answer is a `JoinSent`: the record built (its transaction, the expiry
-  signed into its statement, the coin it spends) and, when the network refused it or the
-  payment before it, what the wallet says (`staking::try_join_from_coin`,
-  `try_join_with_signed`). `spender_in_block` corroborates the explorer's spender of a coin
-  (its transaction spends that coin and names a block; any other answer is could not read),
-  and `first_input` reads the coin a transaction spends first. `step_fee_holds` applies the
+  signed into its statement, the coin it spends), what became of the payment and of the record
+  (`StepOutcome`: not attempted, refused, accepted, or unknown when no answer came), the
+  payment's id and the coins it spends, and, when either was not taken, what the wallet says
+  (`staking::try_join_from_coin`, `try_join_with_signed`; a refused payment is not followed by
+  its record). `spender_in_block` corroborates the explorer's spender of a coin (its
+  transaction spends that coin and names a block; one the explorer no longer holds is in no
+  block; any other answer is could not read), and `first_input` reads the coin a transaction
+  spends first. `step_fee_holds` applies the
   same minimum to a built move or leave at Confirm. `send_step` sends a move or a leave; a
   refusal because an earlier step on the same coin still waits is said as
   `staking::EARLIER_WAITS` (`staking::step_refused`). `staking_state` reads where the key stands

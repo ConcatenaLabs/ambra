@@ -2,8 +2,8 @@
 /// storage: in a pool; leaving one; a join or a move of this key waiting for the network; in no
 /// pool; or could not read. Pool steps are offered only in "none" (Join) and "in a pool" with
 /// nothing waiting (Move, Leave); taking a stake back and returning it stay available in every
-/// state. One note is kept: the last record this wallet sent, as a guard (a reading that does not
-/// show it yet still waits) and for one sentence afterwards when the network dropped it.
+/// state. A note is kept for each step this wallet sends, as a guard (a reading that does not show
+/// it yet still waits) and for one sentence afterwards when the step ended without being mined.
 library;
 
 import 'dart:convert';
@@ -57,7 +57,7 @@ class PoolState {
   final WaitingStep? waiting;
   final int? tip;
 
-  /// The network dropped a step this wallet sent: said once ([takeNotice]).
+  /// A step this wallet sent ended without being mined: said once ([takeNotice]).
   final bool notice;
 
   bool get canJoin => phase == PoolPhase.none;
@@ -138,9 +138,10 @@ int? _newestActive(List<Map<String, dynamic>> list, String key) {
 
 /// Keep the note of a step of the staking key [key], written before it is sent: its transaction
 /// (empty while not yet known), its expiry (null for a leave, or not yet known), its kind, the
-/// coin it spends ([coin], `txid:vout`), the tip it was sent at ([at]), and the earlier steps of
+/// coin it spends ([coin], `txid:vout`), the tip it was sent at ([at]), the earlier steps of
 /// this wallet that spend the same coin ([prior], from [priorSteps]): whichever of them is in a
-/// block ends the note, with no notice. It takes the place of the newest active note of [key]
+/// block ends the note, with no notice; and for a join funded by its own payment, that payment
+/// ([pay]) and the coins it spends ([payIns]). It takes the place of the newest active note of [key]
 /// when that one was not sent yet or spends the same coin (the step it does again); otherwise it
 /// is kept beside the others.
 Future<void> noteSent(NoteStore notes,
@@ -151,7 +152,9 @@ Future<void> noteSent(NoteStore notes,
     required String signer,
     String? coin,
     int? at,
-    List<String> prior = const []}) async {
+    List<String> prior = const [],
+    String? pay,
+    List<String> payIns = const []}) async {
   final list = _notesIn(notes);
   final note = {
     'key': key,
@@ -162,6 +165,8 @@ Future<void> noteSent(NoteStore notes,
     'coin': coin,
     'at': at,
     if (prior.isNotEmpty) 'prior': prior,
+    'pay': ?pay,
+    if (payIns.isNotEmpty) 'payIns': payIns,
   };
   final i = _newestActive(list, key);
   if (i != null && (!_sent(list[i]) || (coin != null && list[i]['coin'] == coin))) {
@@ -185,9 +190,18 @@ List<String> priorSteps(NoteStore notes, {required String key, required String c
   ];
 }
 
-/// The notes as they were before a step that the network refused (`notes.get(kPoolNotesKey)`
-/// then): the earlier step they guarded still may be out, so its note stays.
-Future<void> restoreNote(NoteStore notes, String? raw) => notes.set(kPoolNotesKey, raw);
+/// The notes as stored now, wherever they are kept, for [restoreNote].
+String? notesSnapshot(NoteStore notes) {
+  final list = _notesIn(notes);
+  return list.isEmpty ? null : jsonEncode(list);
+}
+
+/// The notes as they were before a step that the network refused ([notesSnapshot] then): the
+/// earlier step they guarded still may be out, so its note stays.
+Future<void> restoreNote(NoteStore notes, String? raw) async {
+  await notes.set(kPoolNotesKey, raw);
+  if (notes.get(kLastRecordKey) != null) await notes.set(kLastRecordKey, null);
+}
 
 /// A step's ending, said once: the network dropped it at its expiry ([dropped]), or another
 /// transaction of this wallet spent the coin it needed ([spent]).
@@ -232,28 +246,13 @@ Future<void> forgetUnsent(NoteStore notes, {required String key}) async {
   await _writeNotes(notes, list);
 }
 
-/// After a join that ended in an error: its note is forgotten only when the core says nothing was
-/// handed to the network ([tried] false) AND a reading shows every coin it would have spent
-/// ([coins], `txid:vout`) unspent ([spender]). In every other case the note stays and ends by the
-/// chain's facts. Whether it was forgotten.
-Future<bool> forgetIfNeverSent(NoteStore notes,
-    {required String key,
-    required bool tried,
-    required List<String> coins,
-    required Future<String?> Function(String txid, int vout) spender}) async {
-  if (tried || coins.isEmpty) return false;
-  for (final c in coins) {
-    final parts = c.split(':');
-    if (parts.length != 2) return false;
-    try {
-      if (await spender(parts[0], int.parse(parts[1])) != null) return false;
-    } catch (_) {
-      return false;
-    }
-  }
-  await forgetUnsent(notes, key: key);
-  return true;
-}
+/// Whether a join's note is kept, by what became of its record ([record]): a record the network
+/// refused, or one never handed to it, is in no node, so nothing is guarded and the note is
+/// forgotten at once, whatever became of the payment (a payment that went out is an ordinary coin
+/// of this wallet at its staking address, which the next join uses). A record taken, or one whose
+/// answer was lost, may be mined: its note is kept, and ends only by the chain's facts.
+bool joinNoteKept(core.StepOutcome record) =>
+    record == core.StepOutcome.accepted || record == core.StepOutcome.unknown;
 
 /// The wallet was removed: nothing of its pool steps stays.
 Future<void> clearNotes(NoteStore notes) async {
@@ -346,11 +345,13 @@ Future<PoolState> readPoolState({
     final ended = note['ended'];
     if (ended is Map) {
       final by = '${ended['by']}';
+      // The coin its spender spent: the note's own, or one its payment spends.
+      final spent = ended['coin'] is String ? (ended['coin'] as String).split(':') : coin;
       final bool stands;
       try {
         stands = by == txid
             ? (await status(txid)).$2
-            : hasCoin && await spentInBlock(by, coin[0], int.tryParse(coin[1]) ?? 0);
+            : spent != null && spent.length == 2 && await spentInBlock(by, spent[0], int.tryParse(spent[1]) ?? 0);
       } catch (_) {
         return const PoolState(PoolPhase.unknown);
       }
@@ -371,6 +372,19 @@ Future<PoolState> readPoolState({
       }
     }
     final (known, mined) = st;
+    // A join funded by its own payment: the payment and the coins it spends. While the explorer
+    // does not hold the payment, the record's coin (the payment's output) does not exist to read.
+    final pay = note['pay'] is String && (note['pay'] as String).isNotEmpty ? note['pay'] as String : null;
+    final payIns = ((note['payIns'] as List?) ?? const []).map((e) => '$e').toList();
+    var payKnown = true;
+    var payMined = false;
+    if (pay != null && !mined) {
+      try {
+        (payKnown, payMined) = await status(pay);
+      } catch (_) {
+        return const PoolState(PoolPhase.unknown);
+      }
+    }
     final binds = bindHeight != null && r.tip + 1 >= bindHeight && expiry != null;
     final prior = ((note['prior'] as List?) ?? const []).map((e) => '$e').toSet();
     // The coin it spends, read on every reading: once another transaction that spends it is in a
@@ -378,11 +392,32 @@ Future<PoolState> readPoolState({
     // does not show the step, or shows the coin unspent, may lag, so only that ends it before
     // records expire.
     String? by;
+    String? endedCoin;
     var otherMined = false;
-    if (!mined && hasCoin) {
+    if (!mined && hasCoin && payKnown) {
       try {
         by = await spender(coin[0], int.tryParse(coin[1]) ?? 0);
         if (by != null && by != txid) otherMined = await spentInBlock(by, coin[0], int.tryParse(coin[1]) ?? 0);
+      } catch (_) {
+        return const PoolState(PoolPhase.unknown);
+      }
+    }
+    // A join's record can never be mined once a coin its payment spends is spent by another
+    // transaction in a block while the payment itself is in no block: the payment, and so the
+    // record, cannot exist. Read on every reading, the spender corroborated.
+    if (!mined && !otherMined && !payMined && payIns.isNotEmpty) {
+      try {
+        for (final c in payIns) {
+          final parts = c.split(':');
+          if (parts.length != 2) continue;
+          final b = await spender(parts[0], int.tryParse(parts[1]) ?? 0);
+          if (b != null && b != pay && await spentInBlock(b, parts[0], int.tryParse(parts[1]) ?? 0)) {
+            otherMined = true;
+            by = b;
+            endedCoin = c;
+            break;
+          }
+        }
       } catch (_) {
         return const PoolState(PoolPhase.unknown);
       }
@@ -399,7 +434,7 @@ Future<PoolState> readPoolState({
     } else if (otherMined) {
       // Another transaction of this wallet spent its coin: an earlier step done again went through
       // (nothing to say), or anything else (said once: this wallet spent the coin it needed).
-      note['ended'] = {'by': by};
+      note['ended'] = {'by': by, 'coin': ?endedCoin};
       if (!prior.contains(by) && kind != 'leave') {
         note
           ..['notice'] = 'spent'
@@ -423,13 +458,16 @@ Future<PoolState> readPoolState({
         newest = WaitingStep(txid: txid, signer: '${note['signer']}', expiry: expiry, moves: kind == 'move', unseen: !known);
       }
       if (kind == 'leave') {
-        if (state.phase == PoolPhase.none || state.phase == PoolPhase.inPool) {
+        // Leaving only while a membership is in force, or the leave itself is in the mempool
+        // (where it hides the membership from the lookups); a leave with neither says nothing.
+        if ((state.phase == PoolPhase.none && known) || state.phase == PoolPhase.inPool) {
           state = PoolState(PoolPhase.leaving, record: state.record, tip: r.tip, unsureUntil: unsureUntil, wayOut: hasCoin);
         }
       } else {
         final w = WaitingStep(txid: txid, signer: '${note['signer']}', expiry: expiry, moves: kind == 'move', unseen: !known);
         if (state.phase == PoolPhase.none) {
-          state = PoolState(PoolPhase.waiting, waiting: w, tip: r.tip, unsureUntil: unsureUntil, wayOut: hasCoin);
+          state = PoolState(PoolPhase.waiting,
+              waiting: w, tip: r.tip, unsureUntil: unsureUntil, wayOut: hasCoin || payIns.isNotEmpty);
         }
         if (state.phase == PoolPhase.inPool && state.waiting == null) {
           state = PoolState(PoolPhase.inPool,

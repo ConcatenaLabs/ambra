@@ -88,14 +88,28 @@ pub fn drain(network: lwk_wollet::Network, address: &Address, coins: &SendCoins)
         .set_wallet_utxos(coins.coins.iter().map(|(o, _)| *o).collect()))
 }
 
-/// What a built drain pays `to` and its fee, read from the transaction itself.
+/// Whether `o` is the kit's carrier: the one output a drain of a coin whose blinding does not
+/// cancel gains, a bare `OP_RETURN` (its script exactly the byte `6a`) with a confidential value
+/// that commits to nothing and no nonce. It pays no one and burns nothing: the payment and the fee
+/// are still exactly the coins spent, which the caller checks against the figure.
+pub fn is_carrier(o: &TxOut) -> bool {
+    o.script_pubkey.as_bytes() == [0x6a] && o.value.is_confidential() && o.nonce.is_null()
+}
+
+/// What a built drain pays `to` and its fee, read from the transaction itself: one payment to `to`,
+/// the fee, and at most one carrier ([`is_carrier`]); anything else is not a drain. The carrier is
+/// never counted as a payment or a recipient.
 pub fn drained(tx: &Transaction, to: &Address) -> Result<(u64, u64)> {
     let spk = to.script_pubkey();
     let pays: Vec<&TxOut> = tx.output.iter().filter(|o| o.script_pubkey == spk).collect();
     let fee: u64 = tx.output.iter().filter(|o| o.is_fee()).filter_map(|o| o.value.explicit()).sum();
-    let others = tx.output.iter().filter(|o| !o.is_fee() && o.script_pubkey != spk).count();
-    if pays.len() != 1 || others != 0 {
-        return Err(anyhow!("the drain has {} payment(s) and {others} other output(s)", pays.len()));
+    let carriers = tx.output.iter().filter(|o| !o.is_fee() && o.script_pubkey != spk && is_carrier(o)).count();
+    let others = tx.output.iter().filter(|o| !o.is_fee() && o.script_pubkey != spk && !is_carrier(o)).count();
+    if pays.len() != 1 || others != 0 || carriers > 1 {
+        return Err(anyhow!(
+            "the drain has {} payment(s), {carriers} carrier(s) and {others} other output(s)",
+            pays.len()
+        ));
     }
     let amount = pays[0].value.explicit().ok_or_else(|| anyhow!("the drain's payment is not explicit"))?;
     Ok((amount, fee))
@@ -129,5 +143,42 @@ mod tests {
         assert_eq!(drained(&tx(vec![out(asset, 9_000, &to), TxOut::new_fee(300, asset)]), &to).unwrap(), (9_000, 300));
         assert!(drained(&tx(vec![out(asset, 9_000, &to), out(asset, 50, &change), TxOut::new_fee(300, asset)]), &to).is_err());
         assert!(drained(&tx(vec![out(asset, 9_000, &change), TxOut::new_fee(300, asset)]), &to).is_err());
+    }
+
+    /// The kit's carrier: a bare `OP_RETURN` with a confidential value and no nonce, at most one,
+    /// is accepted beside the payment and the fee and counted as neither; an `OP_RETURN` with data,
+    /// one with an explicit value, one with a nonce, or two carriers are not a drain.
+    #[test]
+    fn a_drain_may_carry_one_bare_confidential_op_return() {
+        use lwk_wollet::elements::secp256k1_zkp::{Generator, PedersenCommitment, Secp256k1, Tag, Tweak};
+        let asset = AssetId::from_slice(&[1; 32]).unwrap();
+        let to = Address::p2sh(&Script::from(vec![0x51]), None, &AddressParams::ELEMENTS);
+        let tx = |output: Vec<TxOut>| Transaction { version: 2, lock_time: LockTime::ZERO, input: vec![], output };
+        let secp = Secp256k1::new();
+        let generator = Generator::new_blinded(&secp, Tag::from([2; 32]), Tweak::from_slice(&[3; 32]).unwrap());
+        let commitment = PedersenCommitment::new(&secp, 0, Tweak::from_slice(&[4; 32]).unwrap(), generator);
+        let carrier = |script: Vec<u8>| TxOut {
+            asset: Asset::Explicit(asset),
+            value: Value::Confidential(commitment),
+            nonce: Nonce::Null,
+            script_pubkey: Script::from(script),
+            witness: TxOutWitness::default(),
+        };
+        let pay = out(asset, 9_000, &to);
+        let fee = TxOut::new_fee(300, asset);
+        assert!(is_carrier(&carrier(vec![0x6a])));
+        assert_eq!(drained(&tx(vec![pay.clone(), carrier(vec![0x6a]), fee.clone()]), &to).unwrap(), (9_000, 300));
+        // Near misses.
+        assert!(drained(&tx(vec![pay.clone(), carrier(vec![0x6a, 0x01, 0x00]), fee.clone()]), &to).is_err(), "data");
+        let mut explicit = carrier(vec![0x6a]);
+        explicit.value = Value::Explicit(0);
+        assert!(drained(&tx(vec![pay.clone(), explicit, fee.clone()]), &to).is_err(), "an explicit value");
+        let mut with_nonce = carrier(vec![0x6a]);
+        with_nonce.nonce = Nonce::Explicit([5; 32]);
+        assert!(drained(&tx(vec![pay.clone(), with_nonce, fee.clone()]), &to).is_err(), "a nonce");
+        assert!(
+            drained(&tx(vec![pay, carrier(vec![0x6a]), carrier(vec![0x6a]), fee]), &to).is_err(),
+            "two carriers"
+        );
     }
 }

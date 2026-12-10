@@ -6857,6 +6857,13 @@ impl SseDecode for crate::api::FeeAsset {
     }
 }
 
+impl SseDecode for i32 {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        deserializer.cursor.read_i32::<NativeEndian>().unwrap()
+    }
+}
+
 impl SseDecode for i64 {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -6895,9 +6902,17 @@ impl SseDecode for crate::api::JoinSent {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_record = <crate::api::SentRecord>::sse_decode(deserializer);
         let mut var_refused = <Option<String>>::sse_decode(deserializer);
+        let mut var_payment = <crate::api::StepOutcome>::sse_decode(deserializer);
+        let mut var_recordOutcome = <crate::api::StepOutcome>::sse_decode(deserializer);
+        let mut var_paymentTxid = <Option<String>>::sse_decode(deserializer);
+        let mut var_paymentCoins = <Vec<String>>::sse_decode(deserializer);
         return crate::api::JoinSent {
             record: var_record,
             refused: var_refused,
+            payment: var_payment,
+            record_outcome: var_recordOutcome,
+            payment_txid: var_paymentTxid,
+            payment_coins: var_paymentCoins,
         };
     }
 }
@@ -7417,6 +7432,20 @@ impl SseDecode for crate::api::StakingStateRead {
     }
 }
 
+impl SseDecode for crate::api::StepOutcome {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::StepOutcome::NotAttempted,
+            1 => crate::api::StepOutcome::Refused,
+            2 => crate::api::StepOutcome::Accepted,
+            3 => crate::api::StepOutcome::Unknown,
+            _ => unreachable!("Invalid variant for StepOutcome: {}", inner),
+        };
+    }
+}
+
 impl SseDecode for crate::api::StepSent {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -7531,13 +7560,6 @@ impl SseDecode for crate::api::XchainSecret {
             secret_hex: var_secretHex,
             hash_hex: var_hashHex,
         };
-    }
-}
-
-impl SseDecode for i32 {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        deserializer.cursor.read_i32::<NativeEndian>().unwrap()
     }
 }
 
@@ -8276,6 +8298,10 @@ impl flutter_rust_bridge::IntoDart for crate::api::JoinSent {
         [
             self.record.into_into_dart().into_dart(),
             self.refused.into_into_dart().into_dart(),
+            self.payment.into_into_dart().into_dart(),
+            self.record_outcome.into_into_dart().into_dart(),
+            self.payment_txid.into_into_dart().into_dart(),
+            self.payment_coins.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -8605,6 +8631,24 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::StakingStateRead>
     for crate::api::StakingStateRead
 {
     fn into_into_dart(self) -> crate::api::StakingStateRead {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::StepOutcome {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::NotAttempted => 0.into_dart(),
+            Self::Refused => 1.into_dart(),
+            Self::Accepted => 2.into_dart(),
+            Self::Unknown => 3.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::StepOutcome {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::StepOutcome> for crate::api::StepOutcome {
+    fn into_into_dart(self) -> crate::api::StepOutcome {
         self
     }
 }
@@ -8997,6 +9041,13 @@ impl SseEncode for crate::api::FeeAsset {
     }
 }
 
+impl SseEncode for i32 {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        serializer.cursor.write_i32::<NativeEndian>(self).unwrap();
+    }
+}
+
 impl SseEncode for i64 {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -9024,6 +9075,10 @@ impl SseEncode for crate::api::JoinSent {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <crate::api::SentRecord>::sse_encode(self.record, serializer);
         <Option<String>>::sse_encode(self.refused, serializer);
+        <crate::api::StepOutcome>::sse_encode(self.payment, serializer);
+        <crate::api::StepOutcome>::sse_encode(self.record_outcome, serializer);
+        <Option<String>>::sse_encode(self.payment_txid, serializer);
+        <Vec<String>>::sse_encode(self.payment_coins, serializer);
     }
 }
 
@@ -9414,6 +9469,24 @@ impl SseEncode for crate::api::StakingStateRead {
     }
 }
 
+impl SseEncode for crate::api::StepOutcome {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::StepOutcome::NotAttempted => 0,
+                crate::api::StepOutcome::Refused => 1,
+                crate::api::StepOutcome::Accepted => 2,
+                crate::api::StepOutcome::Unknown => 3,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
 impl SseEncode for crate::api::StepSent {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -9499,13 +9572,6 @@ impl SseEncode for crate::api::XchainSecret {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.secret_hex, serializer);
         <String>::sse_encode(self.hash_hex, serializer);
-    }
-}
-
-impl SseEncode for i32 {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        serializer.cursor.write_i32::<NativeEndian>(self).unwrap();
     }
 }
 

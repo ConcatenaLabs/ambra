@@ -964,9 +964,13 @@ module that implements it.
   every block follows a Bitcoin block, and then the note waits again exactly as before, and a
   notice its ending gave is withdrawn. When a step ended unmined, the Stake screen says so
   once: that the network dropped it, or that this wallet spent the coin it needed. A step the
-  network refused leaves the notes as they were before it. A join that ended in an error
-  forgets its note only when nothing of it was handed to the network and the coins it would
-  have spent read unspent; otherwise its note ends by the chain's facts. Where several notes
+  network refused leaves the notes as they were before it. A join
+  keeps its note only while its record may be mined: a record the network refused, or one
+  never sent, guards nothing, and its note goes at once (a payment that went out is a coin of
+  this wallet at its staking address, which the next join uses, so nothing more is paid). A
+  record taken, or one whose answer was lost, keeps its note until the chain shows how it
+  ended, including when a coin its payment spends is spent by another transaction in a block
+  while the payment is in no block. Where several notes
   wait, the newest one's state shows, and each guards.
 - Where records do not expire, a step past the last block it could be in (its expiry; for a
   leave, a day after it was sent), not in a block and not shown by the explorer, is one the
@@ -1016,10 +1020,13 @@ module that implements it.
   shown again with the payment's fee. When the tSEQ for it has not reached a block yet, the
   wallet says so and the join waits for it; when it is held in confidential coins, it says
   so and offers to send all of it to the wallet itself. Rescue never replaces or speeds up a
-  transaction of a step with a pool, nor anything it spends that is not yet in a block; a
-  leave may be sped up, and its review says the most the wallet may add: that figure is
-  handed to the speed-up, priced in tSEQ at the node's rate for it, and a child whose fee
-  would exceed what is left of it is not built (the leave then waits). A fee shown is
+  transaction of a step with a pool, nor anything it spends that is not yet in a block,
+  except a leave. A leave's review says the most the wallet's own speed-up may add: that
+  figure is handed to the speed-up, priced in tSEQ at the node's rate for it, and a child
+  whose fee would be more than it is not built (the leave then waits); each child replaces
+  the last, so one fee is paid, and the figure holds again if a replaced block puts the leave
+  back in the mempool. Rescue (developer mode) is not held to that figure: it pays the rate
+  typed there, for the leave and its child together. A fee shown is
   paid while it still clears the network's minimum at the rate at Confirm; a rate that moved
   within that changes nothing. The pool's share is read again at Confirm: a pool that now
   holds a third or more of all stake, where the review did not say so, stops the step. If

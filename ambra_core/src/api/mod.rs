@@ -1742,6 +1742,10 @@ pub fn build_drain_tx(mnemonic: String, esplora_url: String, address: String, fe
         let pset = apply_fee_and_finish(b, w, None, Some(&fee))?;
         let tx = PartiallySignedTransaction::from_str(&pset).map_err(rerr)?.extract_tx().map_err(rerr)?;
         let (amount, fee) = crate::send_max::drained(&tx, &to)?;
+        // The payment and the fee are the figure, to the atom: nothing else leaves the coins.
+        if amount + fee != coins.atoms {
+            return Err(anyhow::anyhow!("the drain pays {amount} and {fee}, not the {} behind the figure", coins.atoms));
+        }
         Ok(DrainPlan { pset, amount, fee })
     })
 }
@@ -2573,8 +2577,8 @@ fn same_plan(mnemonic: &str, esplora_url: &str, fee: &FeeAsset, plan: &JoinPlan)
     crate::staking::join_as_reviewed(&coins, &reviewed_fee(plan)?, &shape_of(plan)?)
 }
 
-/// A record this wallet just sent: its transaction and the expiry signed into its statement (the
-/// one note the wallet keeps).
+/// A record this wallet just sent: its transaction, the expiry signed into its statement and the
+/// coin it spends, which the step's note keeps.
 #[derive(Debug, Clone)]
 pub struct SentRecord {
     pub txid: String,
@@ -2684,25 +2688,54 @@ pub fn join_with_coin(
     );
     clear_scan_marks();
     let sent = join_sent(tried?);
-    if sent.refused.is_none() {
+    if sent.record_outcome == StepOutcome::Accepted {
         view_sent(&mnemonic, &esplora_url, vec![], &[sent.record.txid.clone()]);
     }
     Ok(sent)
 }
 
-/// A join handed to the network ([`crate::staking::JoinTry`]): the record built, and what the
-/// wallet says when the network refused it or the payment before it. A join call that returns an
-/// error handed nothing to the network.
+/// What became of one transaction of a join ([`crate::staking::StepOutcome`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepOutcome {
+    NotAttempted,
+    Refused,
+    Accepted,
+    Unknown,
+}
+
+impl From<crate::staking::StepOutcome> for StepOutcome {
+    fn from(o: crate::staking::StepOutcome) -> Self {
+        match o {
+            crate::staking::StepOutcome::NotAttempted => StepOutcome::NotAttempted,
+            crate::staking::StepOutcome::Refused => StepOutcome::Refused,
+            crate::staking::StepOutcome::Accepted => StepOutcome::Accepted,
+            crate::staking::StepOutcome::Unknown => StepOutcome::Unknown,
+        }
+    }
+}
+
+/// A join once something of it was built ([`crate::staking::JoinTry`]): the record (its
+/// transaction, expiry and the coin it spends), what became of the payment and of the record, the
+/// payment's id and the coins it spends, and what the wallet says when either was not taken. A join
+/// call that returns an error handed nothing to the network.
 #[derive(Debug, Clone)]
 pub struct JoinSent {
     pub record: SentRecord,
     pub refused: Option<String>,
+    pub payment: StepOutcome,
+    pub record_outcome: StepOutcome,
+    pub payment_txid: Option<String>,
+    pub payment_coins: Vec<String>,
 }
 
 fn join_sent(t: crate::staking::JoinTry) -> JoinSent {
     JoinSent {
         record: SentRecord { txid: t.record, expiry: t.expiry, spends: format!("{}:{}", t.coin.txid, t.coin.vout) },
         refused: t.refused,
+        payment: t.payment.into(),
+        record_outcome: t.record_outcome.into(),
+        payment_txid: t.payment_txid,
+        payment_coins: t.payment_coins,
     }
 }
 
@@ -2788,8 +2821,8 @@ pub fn broadcast_delegation(
     // afresh.
     clear_scan_marks();
     let sent = join_sent(tried?);
-    // Applied to the view only when both went out; otherwise the next scan reads what did.
-    if sent.refused.is_none() {
+    // Applied to the view only when both were taken; otherwise the next scan reads what was.
+    if sent.payment == StepOutcome::Accepted && sent.record_outcome == StepOutcome::Accepted {
         view_sent(&mnemonic, &esplora_url, vec![authorization], &[sent.record.txid.clone()]);
     }
     Ok(sent)
@@ -2847,7 +2880,7 @@ pub fn staking_state(mnemonic: String, esplora_url: String, probe_signers: Vec<S
 }
 
 /// Whether the explorer knows transaction `txid` (in a block or in its mempool), and if so whether
-/// it is mined: (known, mined). The one note of the last record sent is checked against this.
+/// it is mined: (known, mined). Each note of a step sent is checked against this.
 pub fn tx_status(esplora_url: String, txid: String) -> Result<(bool, bool)> {
     crate::staking::tx_status(&esplora_url, &txid)
 }

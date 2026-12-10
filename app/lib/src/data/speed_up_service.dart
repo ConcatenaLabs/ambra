@@ -61,14 +61,25 @@ class SpeedUpService {
   }
 
   /// Whether a child of [txid] paying in [feeAsset] may be built, and the most its fee may be:
-  /// no cap set, any child; a cap (in tSEQ) set, only a tSEQ child, of at most what is left of it.
+  /// no cap set, any child; a cap (in tSEQ) set, only a tSEQ child, of at most the cap. Every child
+  /// of one transaction spends the same output and replaces the last, so one fee is ever paid: each
+  /// child is held to the cap on its own, never to what earlier ones left of it.
   static ({bool build, BigInt? maxFee}) allowance(Map<String, dynamic> caps, String txid, String feeAsset) {
     final c = caps[txid];
     if (c is! Map) return (build: true, maxFee: null);
-    final left = (BigInt.tryParse('${c['cap']}') ?? BigInt.zero) - (BigInt.tryParse('${c['spent']}') ?? BigInt.zero);
-    if (feeAsset != SeqAssets.policy || left <= BigInt.zero) return (build: false, maxFee: null);
-    return (build: true, maxFee: left);
+    final cap = BigInt.tryParse('${c['cap']}') ?? BigInt.zero;
+    if (feeAsset != SeqAssets.policy || cap <= BigInt.zero) return (build: false, maxFee: null);
+    return (build: true, maxFee: cap);
   }
+
+  /// Caps past the kit's ceiling from the tip their transaction was sent at go; every other cap
+  /// stays, whether or not its transaction is in a block now.
+  static void pruneCaps(Map<String, dynamic> caps, int tip) =>
+      caps.removeWhere((id, c) => c is Map && c['at'] is int && tip > (c['at'] as int) + 10080);
+
+  /// The most a capped transaction's children have paid so far: the largest of them, as each
+  /// replaces the last.
+  static BigInt paidSoFar(BigInt before, BigInt child) => child > before ? child : before;
 
   /// Each speed-up the wallet made, child -> the transaction it sped up.
   Map<String, String> children = {};
@@ -151,7 +162,7 @@ class SpeedUpService {
             children[child] = id;
             if (allowed.maxFee != null) {
               final c = caps[id] as Map;
-              c['spent'] = ((BigInt.tryParse('${c['spent']}') ?? BigInt.zero) + paid).toString();
+              c['spent'] = paidSoFar(BigInt.tryParse('${c['spent']}') ?? BigInt.zero, paid).toString();
               await p.setString(_kCaps, jsonEncode(caps));
             }
             debugPrint('[speed up] $id by $child at $target a kvB for the pair');
@@ -163,11 +174,10 @@ class SpeedUpService {
         }
         await p.setString(_kChildren, jsonEncode(children));
       }
-      // A cap goes once its transaction is in a block, or a week of blocks after it was sent.
+      // A cap is kept until the kit's ceiling past the tip its transaction was sent at, even once it
+      // is in a block: a replaced block puts it back in the mempool, and the cap must hold again.
       final caps = _readCaps(p);
-      caps.removeWhere((id, c) =>
-          txs.any((t) => t.txid == id && t.height != null) ||
-          (c is Map && c['at'] is int && s.tipHeight > (c['at'] as int) + 10080));
+      pruneCaps(caps, s.tipHeight);
       await p.setString(_kCaps, jsonEncode(caps));
       await p.setString(_kBook, jsonEncode(book));
     } catch (err) {

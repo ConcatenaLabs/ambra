@@ -7188,6 +7188,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  int dco_decode_i_32(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as int;
+  }
+
+  @protected
   PlatformInt64 dco_decode_i_64(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dcoDecodeI64(raw);
@@ -7216,11 +7222,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   JoinSent dco_decode_join_sent(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 2)
-      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
     return JoinSent(
       record: dco_decode_sent_record(arr[0]),
       refused: dco_decode_opt_String(arr[1]),
+      payment: dco_decode_step_outcome(arr[2]),
+      recordOutcome: dco_decode_step_outcome(arr[3]),
+      paymentTxid: dco_decode_opt_String(arr[4]),
+      paymentCoins: dco_decode_list_String(arr[5]),
     );
   }
 
@@ -7605,6 +7615,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       waiting: dco_decode_opt_box_autoadd_waiting_record_info(arr[1]),
       tip: dco_decode_u_32(arr[2]),
     );
+  }
+
+  @protected
+  StepOutcome dco_decode_step_outcome(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return StepOutcome.values[raw as int];
   }
 
   @protected
@@ -8197,6 +8213,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  int sse_decode_i_32(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return deserializer.buffer.getInt32();
+  }
+
+  @protected
   PlatformInt64 sse_decode_i_64(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return deserializer.buffer.getPlatformInt64();
@@ -8232,7 +8254,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_record = sse_decode_sent_record(deserializer);
     var var_refused = sse_decode_opt_String(deserializer);
-    return JoinSent(record: var_record, refused: var_refused);
+    var var_payment = sse_decode_step_outcome(deserializer);
+    var var_recordOutcome = sse_decode_step_outcome(deserializer);
+    var var_paymentTxid = sse_decode_opt_String(deserializer);
+    var var_paymentCoins = sse_decode_list_String(deserializer);
+    return JoinSent(
+      record: var_record,
+      refused: var_refused,
+      payment: var_payment,
+      recordOutcome: var_recordOutcome,
+      paymentTxid: var_paymentTxid,
+      paymentCoins: var_paymentCoins,
+    );
   }
 
   @protected
@@ -8729,6 +8762,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  StepOutcome sse_decode_step_outcome(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return StepOutcome.values[inner];
+  }
+
+  @protected
   StepSent sse_decode_step_sent(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_txid = sse_decode_String(deserializer);
@@ -8830,12 +8870,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_secretHex = sse_decode_String(deserializer);
     var var_hashHex = sse_decode_String(deserializer);
     return XchainSecret(secretHex: var_secretHex, hashHex: var_hashHex);
-  }
-
-  @protected
-  int sse_decode_i_32(SseDeserializer deserializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    return deserializer.buffer.getInt32();
   }
 
   @protected
@@ -9247,6 +9281,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_i_32(int self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    serializer.buffer.putInt32(self);
+  }
+
+  @protected
   void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     serializer.buffer.putPlatformInt64(self);
@@ -9271,6 +9311,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_sent_record(self.record, serializer);
     sse_encode_opt_String(self.refused, serializer);
+    sse_encode_step_outcome(self.payment, serializer);
+    sse_encode_step_outcome(self.recordOutcome, serializer);
+    sse_encode_opt_String(self.paymentTxid, serializer);
+    sse_encode_list_String(self.paymentCoins, serializer);
   }
 
   @protected
@@ -9706,6 +9750,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_step_outcome(StepOutcome self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
   void sse_encode_step_sent(StepSent self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.txid, serializer);
@@ -9782,12 +9832,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.secretHex, serializer);
     sse_encode_String(self.hashHex, serializer);
-  }
-
-  @protected
-  void sse_encode_i_32(int self, SseSerializer serializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    serializer.buffer.putInt32(self);
   }
 }
 

@@ -1293,25 +1293,36 @@ class _PoolSectionState extends State<_PoolSection> {
       try {
         out = await _join(m, target, plan, now);
       } catch (_) {
-        // An error from the core means nothing was handed to the network: the note goes only when a
-        // reading shows the coins the join would have spent unspent; otherwise it ends by the
-        // chain's facts.
-        await forgetIfNeverSent(notes,
-            key: key,
-            tried: false,
-            coins: coin != null ? ['${coin.txid}:${coin.vout}'] : plan.paymentCoins,
-            spender: (t, v) => core.coinSpender(esploraUrl: Backend.esplora, txid: t, vout: v));
+        // An error from the core: nothing was built or handed to the network, so its record is in
+        // no node and nothing is guarded.
+        await forgetUnsent(notes, key: key);
         rethrow;
       }
-      // Handed to the network: the note names the record and its coin, whatever the answer.
       final sent = out.record;
-      await noteSent(notes,
-          key: key, txid: sent.txid, expiry: sent.expiry, kind: 'join', signer: target, coin: sent.spends, at: _state?.tip);
-      final refused = out.refused;
-      if (refused != null) {
-        await _failed(refused);
+      if (!joinNoteKept(out.recordOutcome)) {
+        // The record was refused, or never sent: it is in no node. A payment that went out is a coin
+        // of this wallet at its staking address, which the next join uses.
+        await forgetUnsent(notes, key: key);
+        await _failed(out.refused ?? StakeWords.stepNotNow);
         await _load();
         return false;
+      }
+      // The record taken, or its answer lost: the note names it, its coin, and the payment with the
+      // coins it spends, and ends only by the chain's facts.
+      await noteSent(notes,
+          key: key,
+          txid: sent.txid,
+          expiry: sent.expiry,
+          kind: 'join',
+          signer: target,
+          coin: sent.spends,
+          at: _state?.tip,
+          pay: out.paymentTxid,
+          payIns: out.paymentCoins);
+      if (out.recordOutcome == core.StepOutcome.unknown) {
+        _snack(StakeWords.sentNotSure);
+        await _load();
+        return true;
       }
       _snack(plain ? StakeWords.joined(name) : 'Delegated · ${sent.txid.substring(0, 16)}…');
       await _load();
@@ -1381,7 +1392,7 @@ class _PoolSectionState extends State<_PoolSection> {
       final coin = '${d.txid}:${d.vout}';
       // A step done again keeps the earlier ones on the same membership: whichever is in a block
       // ends the note.
-      final before = notes.get(kPoolNotesKey);
+      final before = notesSnapshot(notes);
       // Noted before it is sent: a step that may be out is never taken for one that is not.
       await noteSent(notes,
           key: key,
@@ -1492,7 +1503,7 @@ class _PoolSectionState extends State<_PoolSection> {
       final key = await core.stakerPublicKey(mnemonic: m);
       final notes = await PrefsNoteStore.open();
       final coin = '${d.txid}:${d.vout}';
-      final before = notes.get(kPoolNotesKey);
+      final before = notesSnapshot(notes);
       final leaveId = await core.txIdOf(txHex: raw);
       // The most its review showed the speed-up may add: the speed-up never pays more.
       await SpeedUpService.instance.capFor(leaveId, leaveSpeedUpMost(rate: fee.rate, paid: paid), at: _state?.tip);

@@ -30,6 +30,8 @@ Future<PoolState> readWith(core.StakingStateRead r,
         Set<String> mined = const {},
         Set<String> known = const {},
         String? spentBy,
+        Map<String, String?>? spentByCoin,
+        Map<String, bool>? inBlockFor,
         bool? inBlock = true,
         Map<String, String?> firstInputs = const {},
         int? bindHeight}) =>
@@ -37,8 +39,13 @@ Future<PoolState> readWith(core.StakingStateRead r,
       key: kKey,
       read: () async => r,
       status: (t) async => (known.contains(t) || mined.contains(t), mined.contains(t)),
-      spender: (_, _) async => spentBy,
-      spentInBlock: (_, _, _) async => inBlock ?? (throw Exception('could not read')),
+      spender: (t, v) async {
+        final by = spentByCoin != null ? spentByCoin['$t:$v'] : spentBy;
+        if (by == 'unreadable') throw Exception('503');
+        return by;
+      },
+      spentInBlock: (b, t, v) async =>
+          (inBlockFor != null ? inBlockFor['$b|$t:$v'] : inBlock) ?? (throw Exception('could not read')),
       firstInput: (t) async => firstInputs.containsKey(t) ? firstInputs[t] : throw Exception('503'),
       notes: notes,
       bindHeight: bindHeight,
@@ -155,36 +162,122 @@ void main() {
     });
   });
 
-  group('a join\'s error forgets its note only with the evidence', () {
-    Future<String?> unspent(String _, int _) async => null;
-    test('nothing handed to the network, its coins read unspent: forgotten', () async {
-      final notes = await joinNoted(txid: '');
-      expect(await forgetIfNeverSent(notes, key: kKey, tried: false, coins: ['cc:0'], spender: unspent), isTrue);
-      expect(notes.get(kPoolNotesKey), isNull);
-    });
-    test('handed to the network (a refused record): kept', () async {
-      final notes = await joinNoted(txid: '');
-      expect(await forgetIfNeverSent(notes, key: kKey, tried: true, coins: ['cc:0'], spender: unspent), isFalse);
-      expect(stored(notes), hasLength(1));
-    });
-    test('a coin spent, a coin that cannot be read, or no coin named: kept', () async {
-      final notes = await joinNoted(txid: '');
-      expect(await forgetIfNeverSent(notes, key: kKey, tried: false, coins: ['cc:0'], spender: (_, _) async => 'p1'), isFalse);
-      expect(await forgetIfNeverSent(notes, key: kKey, tried: false, coins: ['cc:0'], spender: (_, _) async => throw Exception('503')),
-          isFalse);
-      expect(await forgetIfNeverSent(notes, key: kKey, tried: false, coins: const [], spender: unspent), isFalse);
-      expect(stored(notes), hasLength(1));
-    });
-    test('the Stake screen\'s join: only through that rule, and a refused record keeps its note', () {
+  group('a join\'s note guards its record', () {
+    for (final record in core.StepOutcome.values) {
+      for (final payment in core.StepOutcome.values) {
+        final kept = record == core.StepOutcome.accepted || record == core.StepOutcome.unknown;
+        test('payment ${payment.name}, record ${record.name}: the note ${kept ? 'kept' : 'forgotten'}', () {
+          expect(joinNoteKept(record), kept);
+        });
+      }
+    }
+
+    test('the Stake screen\'s join follows that table', () {
       final src = File('lib/src/screens/stake_screen.dart').readAsStringSync();
       final a = src.indexOf('Future<bool> _delegate() async {');
       final body = src.substring(a, src.indexOf('\n  }\n', a));
-      expect(body.contains('forgetUnsent('), isFalse);
-      expect(body.contains('forgetIfNeverSent('), isTrue);
-      final refused = body.indexOf('if (refused != null)');
-      final noted = body.indexOf('txid: sent.txid');
-      expect(noted, greaterThanOrEqualTo(0), reason: 'the note names the record handed to the network');
-      expect(noted, lessThan(refused), reason: 'noted before the refusal is said');
+      final error = body.indexOf('} catch (_) {', body.indexOf('out = await _join('));
+      final errorPath = body.substring(error, body.indexOf('rethrow;', error));
+      expect(errorPath.contains('await forgetUnsent(notes, key: key);'), isTrue, reason: 'an error: nothing was built');
+      final rule = body.indexOf('if (!joinNoteKept(out.recordOutcome)) {');
+      expect(rule, greaterThan(error));
+      final notKept = body.substring(rule, body.indexOf('return false;', rule));
+      expect(notKept.contains('await forgetUnsent(notes, key: key);'), isTrue, reason: 'a record in no node: forgotten');
+      expect(body.contains('pay: out.paymentTxid'), isTrue);
+      expect(body.contains('payIns: out.paymentCoins'), isTrue);
+    });
+
+    Future<MapNoteStore> paid() async {
+      final notes = MapNoteStore();
+      await noteSent(notes,
+          key: kKey, txid: 'r1', expiry: 500, kind: 'join', signer: sig('aa'), coin: 'p1:0', at: 356, pay: 'p1', payIns: ['pi:0']);
+      return notes;
+    }
+
+    test('a coin the payment spends, spent by another transaction in a block while the payment is in none: ended', () async {
+      final notes = await paid();
+      final s = await readWith(st(tip: 400), notes: notes, spentBy: 'w1', inBlock: true);
+      expect(s.canJoin, isTrue);
+      expect(stored(notes).single['ended'], {'by': 'w1', 'coin': 'pi:0'});
+      expect(s.notice, isTrue, reason: 'this wallet spent the coin it needed');
+    });
+
+    test('an ending by a payment coin is read again on that coin', () async {
+      final notes = await paid();
+      await readWith(st(tip: 400), notes: notes, spentByCoin: {'pi:0': 'w1', 'p1:0': null}, inBlockFor: {'w1|pi:0': true});
+      expect(await takeNotice(notes, key: kKey), PoolNotice.spent);
+      final s = await readWith(st(tip: 401),
+          notes: notes, spentByCoin: {'pi:0': 'w1', 'p1:0': null}, inBlockFor: {'w1|pi:0': true, 'w1|p1:0': false});
+      expect(s.canJoin, isTrue, reason: 'still in a block');
+      expect(s.notice, isFalse, reason: 'the ending stands: its notice was said, and is not said again');
+      expect(stored(notes).single['ended'], {'by': 'w1', 'coin': 'pi:0'});
+    });
+
+    test('that block replaced: the note waits again', () async {
+      final notes = await paid();
+      await readWith(st(tip: 400), notes: notes, spentBy: 'w1', inBlock: true);
+      final s = await readWith(st(tip: 399), notes: notes, spentBy: 'w1', inBlock: false);
+      expect(s.canJoin, isFalse);
+      expect(stored(notes).single['ended'], isNull);
+    });
+
+    test('the payment in a block: its own spending of its coins ends nothing', () async {
+      final notes = await paid();
+      final s = await readWith(st(tip: 400),
+          notes: notes, mined: {'p1'}, spentByCoin: {'pi:0': 'p1', 'p1:0': null}, inBlock: true);
+      expect(s.canJoin, isFalse);
+      expect(stored(notes).single['ended'], isNull);
+    });
+
+    test('a payment the explorer does not hold: the record\'s coin is not read, the payment\'s coins are', () async {
+      final notes = await paid();
+      // The record's coin is the payment's output: with the payment nowhere, an answer for it would
+      // be meaningless; the way out spends the payment's coins instead.
+      // An explorer that cannot answer for a coin of a transaction it does not hold.
+      final s = await readWith(st(tip: 600), notes: notes, spentByCoin: {'p1:0': 'unreadable', 'pi:0': null});
+      expect(s.unsureJoin, isTrue, reason: 'past its last block: the way out, its coins known');
+    });
+  });
+
+  group('the lows', () {
+    test('a leave and the join before it both undone, neither held anywhere: never "makes blocks as before"', () async {
+      final notes = MapNoteStore();
+      await noteSent(notes, key: kKey, txid: 'j1', expiry: 500, kind: 'join', signer: sig('aa'), coin: 'cc:0', at: 356);
+      await readWith(st(live: record(sig('aa'), txid: 'j1'), tip: 400), notes: notes, mined: {'j1'});
+      await noteSent(notes, key: kKey, txid: 'l1', kind: 'leave', signer: sig('aa'), coin: '${'j1' * 32}:0', at: 401);
+      final s = await readWith(st(tip: 399), notes: notes);
+      expect(s.phase, isNot(PoolPhase.leaving));
+      expect(s.canJoin, isFalse, reason: 'the join may still be mined');
+      expect(poolStateLine(s), isNot(contains('makes blocks through this pool')));
+    });
+
+    test('a refused step restores notes kept the earlier way too', () async {
+      final notes = MapNoteStore();
+      await notes.set(kLastRecordKey,
+          jsonEncode({'key': kKey, 'txid': 'm1', 'expiry': 500, 'kind': 'move', 'signer': sig('bb'), 'coin': 'cc:0', 'at': 356}));
+      final before = notesSnapshot(notes);
+      await noteSent(notes, key: kKey, txid: 'm2', kind: 'move', signer: sig('bb'), coin: 'cc:0', at: 400);
+      await restoreNote(notes, before);
+      expect(stored(notes).single['txid'], 'm1');
+      final src = File('lib/src/screens/stake_screen.dart').readAsStringSync();
+      expect('final before = notesSnapshot(notes);'.allMatches(src).length, 2, reason: 'move and leave');
+    });
+
+    test('a cap outlives a block that may be replaced, until the ceiling', () {
+      final caps = <String, dynamic>{'l1': {'cap': '4881', 'spent': '0', 'at': 100}};
+      SpeedUpService.pruneCaps(caps, 100 + 10080);
+      expect(caps.containsKey('l1'), isTrue);
+      SpeedUpService.pruneCaps(caps, 101 + 10080);
+      expect(caps.containsKey('l1'), isFalse);
+      expect(File('lib/src/data/speed_up_service.dart').readAsStringSync().contains('t.height != null'), isFalse,
+          reason: 'never dropped for being in a block');
+    });
+
+    test('each child is held to the cap, and the largest is what was paid', () {
+      final caps = <String, dynamic>{'l1': {'cap': '4881', 'spent': '4021'}};
+      expect(SpeedUpService.allowance(caps, 'l1', SeqAssets.policy), (build: true, maxFee: BigInt.from(4881)));
+      expect(SpeedUpService.paidSoFar(BigInt.from(4021), BigInt.from(2000)), BigInt.from(4021));
+      expect(SpeedUpService.paidSoFar(BigInt.from(2000), BigInt.from(4021)), BigInt.from(4021));
     });
   });
 
@@ -197,10 +290,10 @@ void main() {
       expect(SpeedUpService.childFee('', rates)!.assetId, SeqAssets.policy, reason: 'no asset named: tSEQ');
       expect(SpeedUpService.childFee('ab' * 32, rates), isNull, reason: 'an asset the node does not price');
     });
-    test('the figure is a rule: what is left of it, only in tSEQ; nothing left, no child', () {
+    test('the figure is a rule: only in tSEQ; a figure of nothing, no child', () {
       final caps = <String, dynamic>{
         'l1': {'cap': '4881', 'spent': '0'},
-        'l2': {'cap': '4881', 'spent': '4881'},
+        'l2': {'cap': '0', 'spent': '0'},
       };
       expect(SpeedUpService.allowance(caps, 'l1', SeqAssets.policy), (build: true, maxFee: BigInt.from(4881)));
       expect(SpeedUpService.allowance(caps, 'l1', 'ab' * 32).build, isFalse);

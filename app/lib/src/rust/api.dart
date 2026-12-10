@@ -7,7 +7,7 @@ import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `apply_fee_and_finish`, `base64_encode`, `btc_params`, `checked_wollet`, `clear_scan_marks`, `coins_of`, `controller_and_signer`, `covenant_display_ids`, `ct_str`, `ct_u64`, `derive_maker_payout`, `derive_maker_secret`, `enclave_prevout_to_txout`, `enclave_prevouts_to_txouts`, `enclave_sighash_inner`, `err`, `esplora_client`, `fetch_utxo`, `find_own_stakes`, `forget_scan`, `fresh_unblinded_spk`, `hexbytes`, `hexstr_bytes`, `join_payment`, `join_sent`, `last_scan`, `maker_identity_priv`, `mark_scanned`, `openamp_keypair`, `order_from_terms`, `own_stake`, `parse_openamp_tx`, `policy_native_rate`, `priv32`, `record_coins`, `recoverable_signature`, `refuse_pool_step`, `refuse_speed_up`, `rerr`, `rev_hex`, `reviewed_fee`, `same_plan`, `scan_into`, `scanned_recently`, `select_taker_inputs`, `seq_addr_params`, `sequence_fee`, `shape_of`, `synced_now`, `thresholds_at`, `tohex`, `view_sent`, `with_synced_wollet`, `wollet_cache`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `cpfp_child`
 
 /// The active Sequentia network's identifier, e.g. `"sequentia-testnet"`.
@@ -1008,7 +1008,7 @@ Future<StakingStateRead> stakingState({
 );
 
 /// Whether the explorer knows transaction `txid` (in a block or in its mempool), and if so whether
-/// it is mined: (known, mined). The one note of the last record sent is checked against this.
+/// it is mined: (known, mined). Each note of a step sent is checked against this.
 Future<(bool, bool)> txStatus({
   required String esploraUrl,
   required String txid,
@@ -2093,17 +2093,35 @@ class JoinPlan {
           thresholds == other.thresholds;
 }
 
-/// A join handed to the network ([`crate::staking::JoinTry`]): the record built, and what the
-/// wallet says when the network refused it or the payment before it. A join call that returns an
-/// error handed nothing to the network.
+/// A join once something of it was built ([`crate::staking::JoinTry`]): the record (its
+/// transaction, expiry and the coin it spends), what became of the payment and of the record, the
+/// payment's id and the coins it spends, and what the wallet says when either was not taken. A join
+/// call that returns an error handed nothing to the network.
 class JoinSent {
   final SentRecord record;
   final String? refused;
+  final StepOutcome payment;
+  final StepOutcome recordOutcome;
+  final String? paymentTxid;
+  final List<String> paymentCoins;
 
-  const JoinSent({required this.record, this.refused});
+  const JoinSent({
+    required this.record,
+    this.refused,
+    required this.payment,
+    required this.recordOutcome,
+    this.paymentTxid,
+    required this.paymentCoins,
+  });
 
   @override
-  int get hashCode => record.hashCode ^ refused.hashCode;
+  int get hashCode =>
+      record.hashCode ^
+      refused.hashCode ^
+      payment.hashCode ^
+      recordOutcome.hashCode ^
+      paymentTxid.hashCode ^
+      paymentCoins.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -2111,7 +2129,11 @@ class JoinSent {
       other is JoinSent &&
           runtimeType == other.runtimeType &&
           record == other.record &&
-          refused == other.refused;
+          refused == other.refused &&
+          payment == other.payment &&
+          recordOutcome == other.recordOutcome &&
+          paymentTxid == other.paymentTxid &&
+          paymentCoins == other.paymentCoins;
 }
 
 /// An ownership proof over a round-bound message: ECDSA/SHA-256, DER, with the coin's own key.
@@ -2265,8 +2287,8 @@ class SendReady {
           arriving == other.arriving;
 }
 
-/// A record this wallet just sent: its transaction and the expiry signed into its statement (the
-/// one note the wallet keeps).
+/// A record this wallet just sent: its transaction, the expiry signed into its statement and the
+/// coin it spends, which the step's note keeps.
 class SentRecord {
   final String txid;
   final int? expiry;
@@ -2545,6 +2567,9 @@ class StakingStateRead {
           waiting == other.waiting &&
           tip == other.tip;
 }
+
+/// What became of one transaction of a join ([`crate::staking::StepOutcome`]).
+enum StepOutcome { notAttempted, refused, accepted, unknown }
 
 /// A step's transaction (a move or a leave) sent: its id once taken, or when the answer was lost
 /// and it may be out (`surely` false); a refusal by the network is an error, and nothing of it is

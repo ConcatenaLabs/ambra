@@ -26,7 +26,9 @@ Future<MapNoteStore> noted(Map<String, dynamic> t) async {
       kind: n['kind'] as String,
       signer: n['signer'] as String,
       coin: n['coin'] as String,
-      at: n['at'] as int);
+      at: n['at'] as int,
+      pay: n['pay'] as String?,
+      payIns: ((n['payIns'] as List?) ?? const []).cast<String>());
   return notes;
 }
 
@@ -109,6 +111,22 @@ void main() {
         expect(mined.phase, PoolPhase.inPool);
         expect(mined.notice, isFalse, reason: 'mined: no notice left behind');
         expect(await takeNotice(notes, key: kKey), isNull);
+      });
+
+      test('both answers lost, the payment never out: the note waits, then the way out ends it', () async {
+        final t = tape('lost_$chain');
+        final notes = await noted(t);
+        final lost = await readPhase(phase(t, 'lost'), notes, bindOf(chain));
+        expect(lost.canJoin, isFalse, reason: 'the record\'s answer was lost: it may be out');
+        final past = await readPhase(phase(t, 'past'), notes, bindOf(chain));
+        if (chain == 'rule_from_1') {
+          expect(past.canJoin, isTrue, reason: 'where records expire, the expiry ends it');
+        } else {
+          expect(past.unsureJoin, isTrue, reason: 'the uncertain state, with the way out');
+        }
+        final drained = await readPhase(phase(t, 'drained'), notes, bindOf(chain));
+        expect(drained.canJoin, isTrue, reason: 'the payment can never exist, so neither can the record');
+        expect(drained.waiting, isNull);
       });
     });
   }

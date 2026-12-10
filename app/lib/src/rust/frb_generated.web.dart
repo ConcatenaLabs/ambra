@@ -176,6 +176,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FeeAsset dco_decode_fee_asset(dynamic raw);
 
   @protected
+  int dco_decode_i_32(dynamic raw);
+
+  @protected
   PlatformInt64 dco_decode_i_64(dynamic raw);
 
   @protected
@@ -310,6 +313,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   StakingStateRead dco_decode_staking_state_read(dynamic raw);
+
+  @protected
+  StepOutcome dco_decode_step_outcome(dynamic raw);
 
   @protected
   StepSent dco_decode_step_sent(dynamic raw);
@@ -501,6 +507,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FeeAsset sse_decode_fee_asset(SseDeserializer deserializer);
 
   @protected
+  int sse_decode_i_32(SseDeserializer deserializer);
+
+  @protected
   PlatformInt64 sse_decode_i_64(SseDeserializer deserializer);
 
   @protected
@@ -657,6 +666,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   StakingStateRead sse_decode_staking_state_read(SseDeserializer deserializer);
 
   @protected
+  StepOutcome sse_decode_step_outcome(SseDeserializer deserializer);
+
+  @protected
   StepSent sse_decode_step_sent(SseDeserializer deserializer);
 
   @protected
@@ -687,9 +699,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   XchainSecret sse_decode_xchain_secret(SseDeserializer deserializer);
-
-  @protected
-  int sse_decode_i_32(SseDeserializer deserializer);
 
   @protected
   void sse_encode_AnyhowException(
@@ -890,6 +899,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_fee_asset(FeeAsset self, SseSerializer serializer);
 
   @protected
+  void sse_encode_i_32(int self, SseSerializer serializer);
+
+  @protected
   void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer);
 
   @protected
@@ -1088,6 +1100,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_step_outcome(StepOutcome self, SseSerializer serializer);
+
+  @protected
   void sse_encode_step_sent(StepSent self, SseSerializer serializer);
 
   @protected
@@ -1119,9 +1134,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_xchain_secret(XchainSecret self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_i_32(int self, SseSerializer serializer);
 }
 
 // Section: wire_class
