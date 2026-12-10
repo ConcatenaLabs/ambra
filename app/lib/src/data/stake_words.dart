@@ -111,41 +111,66 @@ class StakeWords {
   static const left = 'Left the pool.';
   static const noStakeYet = 'Stake first: a pool makes blocks with your stake.';
 
-  // Where this wallet stands with pools, read from the chain and the mempool (the web wallet's words).
-  static String waitingStep({required bool moves, String? by}) =>
-      '${moves ? 'Moving' : 'Joining'}: waiting for the network. It goes through, or the network drops it'
-      '${by == null ? '' : ' by about $by'}, and then you can try again. Nothing more is paid.';
-  static const leavingNow =
-      'Leaving: waiting for the network. Until it is taken, your stake makes blocks through this pool as before.';
-  static const couldNotRead =
-      'Could not read whether this wallet is in a pool just now, so nothing about pools is offered. Try again in a '
-      'moment.';
-  static String otherJoinWaiting(String pool, {String? by}) =>
-      'A join of this wallet to $pool is also waiting for the network. Moving and leaving wait until the network '
-      'takes it or drops it${by == null ? '' : ' (by about $by)'}.';
-  // A step this wallet cannot tell the fate of: past its last block, not in a block, and not shown by
-  // the network the wallet reads (the web wallet's words).
-  static String unsureStep(String kind, String pool, String date) =>
-      'Your ${kind == 'move' ? 'move' : 'join'} to $pool is not in a block, and this wallet cannot tell whether the '
-      'network still has it: pool steps wait until that is known, or until about $date at the latest.';
-  static String unsureLeave(String pool, String date) =>
-      'Your leave from $pool is not in a block, and this wallet cannot tell whether the network still has it: pool '
-      'steps wait until that is known, or until about $date at the latest.';
-  static const unsureWayOut =
-      'To end the wait now, send all of your tSEQ to yourself: once that payment is in a block, this join can no '
-      'longer go through.';
-  static const unsureRedo =
-      'You can do this step again, or leave the pool: both spend the same membership, so at most one step can go '
-      'through.';
+  // Where this wallet stands with pools: the rows of the staking rule's R4, word for word, the
+  // first that fits shown. POOL is the pool's name ([poolName]).
+  static const couldNotRead = 'Could not read where this wallet stands.';
+  static String movingTo(String pool) => 'Moving to $pool: waiting for a block.';
+  static String leavingPool(String pool) => 'Leaving $pool: waiting for a block.';
+  static const moveUnseen = 'The network has not shown this move.';
+  static const leaveUnseen = 'The network has not shown this leave.';
+  static const doItAgain = 'You can do it again: only one can go through.';
+  static String inPoolNamed(String pool) => 'In $pool.';
+  static String joiningPool(String pool) => 'Joining $pool: waiting for a block.';
+  static const joinNotInTime = 'This join was not included in time. You can join again.';
+  static const paymentInBlock =
+      'The payment for this join is in a block, the join itself is not. You can join again: only one of the two can '
+      'go through.';
+  static const paymentWaiting =
+      'The payment for this join is waiting for a block, and the network has not shown the join itself. You can join '
+      'again: only one of the two can go through.';
+  static const joinUnseen = 'The network has not shown this join. You can join again: only one of the two can go through.';
+  static const notInPool = 'You are not in a pool.';
+  // The buttons the rows offer.
+  static const reload = 'Reload';
+  static const rowJoin = 'Join';
+  static const rowMove = 'Move';
+  static const rowLeave = 'Leave';
+  static const moveAgain = 'Move again';
+  static const leaveAgain = 'Leave again';
+  static const joinAgain = 'Join again';
+  static const chooseAnotherPool = 'Choose another pool';
+  // Right after a join is sent, when the node did not take it: one sentence until a later block,
+  // the node's reason in plain words ([reasonWords]), never its own.
+  static String notTaken(String reason) => 'The network did not take this join: $reason.';
+  static const reasonFee = 'its fee is less than the network asks for today';
+  static const reasonSpent = 'a coin it spends is already spent, or not known to the network yet';
+  static const reasonMember = 'the network already holds a membership of this wallet';
+  static const reasonUnread = 'the network could not read it';
+  static const reasonRule = 'it breaks one of the network’s rules';
+
+  /// The node's reason for a refusal, in plain words (the three wallets' words).
+  static String reasonWords(String why) {
+    final w = why.toLowerCase();
+    if (RegExp(r'min relay fee not met|insufficient fee|rejecting replacement|not enough additional fees|\bdust\b|mempool min fee|insufficient priority')
+        .hasMatch(w)) {
+      return reasonFee;
+    }
+    if (w.contains('missingorspent') || w.contains('missing-inputs')) return reasonSpent;
+    if (RegExp(r'bad-delegation-(?:exists|conflict)').hasMatch(w)) return reasonMember;
+    if (w.contains('decode')) return reasonUnread;
+    return reasonRule;
+  }
   static const sendAllToSelf = 'Send all my tSEQ to myself';
   // The core's refusal of a join whose tSEQ is partly in confidential coins (the web wallet's words).
   static const joinCoinsConfidential =
       'Some of the tSEQ this join needs is in confidential coins, which a join cannot spend. Send all of your tSEQ '
       'to yourself, then try again once that payment is in a block.';
   static const sendAllNoFee = 'This needs its fee paid in tSEQ, which this wallet cannot do just now. Nothing was sent.';
+  // R5: a new step the node refused as a conflict with a step it holds, or as a replacement paying
+  // too little.
   static const earlierWaits =
-      'The earlier step with this pool is still waiting for the network, so this one was not taken. Nothing more was '
-      'sent.';
+      'The network is already holding an earlier step from this wallet that uses these coins. This screen shows where '
+      'you stand once it reaches a block.';
   static const stepChanged =
       'Something changed since this was shown, so nothing was sent. Here it is again with today\'s figures.';
   // A step sent when the network's answer was lost: it may be out.
@@ -153,14 +178,8 @@ class StakeWords {
       'Sent. The network\'s answer did not arrive, so whether it has the step is not known yet: the Stake screen '
       'shows it once it is read. Nothing more is paid.';
   static const stepNotNow = 'That step cannot be taken right now: the Stake screen shows where this wallet stands.';
-  // Said once, on the Stake screen.
-  static const noticeDropped =
-      'A step with a pool did not go through: the network dropped it. Nothing more was paid for it. You can try '
-      'again.';
-  // Said once when another transaction of this wallet spent the coin a step needed (all of its tSEQ
-  // sent to itself, or the step done from another device).
-  static const noticeSpent =
-      'A step with a pool will not go through: this wallet spent the coin it needed. Nothing more was paid for it.';
+  // Said once, when a join's family ended because its coins went to another transaction of this wallet.
+  static const noticeSpent = 'This join did not go through: its coins were used by another payment from this wallet.';
   // A pool that would hold a third or more of all stake with this wallet's stake in it.
   static String poolLarge(String pct) => 'With your stake in it, this pool would hold $pct of all stake: a third or more.';
   static String poolLargeNow(String pct) => 'With your stake in it, this pool holds $pct of all stake: a third or more.';
@@ -314,11 +333,24 @@ class StakeWords {
         joinFees('0.0000074', '0.0000038'),
         joinFeesAfterMove('0.0000074'),
         leaveSpeedUp('0.0012'),
-        unsureStep('join', 'Pool 02aabbcc', 'Thursday 10 December, 14:05'),
-        unsureStep('move', 'Pool 02aabbcc', 'Thursday 10 December, 14:05'),
-        unsureLeave('Pool 02aabbcc', 'Thursday 10 December, 14:05'),
-        unsureWayOut,
-        unsureRedo,
+        couldNotRead,
+        movingTo('Pool 02aabbcc'),
+        leavingPool('Pool 02aabbcc'),
+        moveUnseen,
+        leaveUnseen,
+        doItAgain,
+        inPoolNamed('Pool 02aabbcc'),
+        joiningPool('Pool 02aabbcc'),
+        joinNotInTime,
+        paymentInBlock,
+        paymentWaiting,
+        joinUnseen,
+        notInPool,
+        notTaken(reasonFee),
+        reasonSpent,
+        reasonMember,
+        reasonUnread,
+        reasonRule,
         sendAllToSelf,
         sendAllNoFee,
         earlierWaits,
@@ -326,15 +358,9 @@ class StakeWords {
         moveFee('0.00000826'),
         keptAfter('0.001'),
         leaveBack('0.001'),
-        waitingStep(moves: false),
-        waitingStep(moves: true, by: '14:05'),
-        leavingNow,
-        couldNotRead,
-        otherJoinWaiting('Pool 0000aaaa', by: '14:05'),
         stepChanged,
         stepNotNow,
         sentNotSure,
-        noticeDropped,
         noticeSpent,
         poolLarge('35.3%'),
         poolLargeNow('35.3%'),

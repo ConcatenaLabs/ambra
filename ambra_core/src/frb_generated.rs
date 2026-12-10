@@ -1850,6 +1850,7 @@ fn wire__crate__api__build_delegate_tx_impl(
             let api_fee_asset = <Option<crate::api::FeeAsset>>::sse_decode(&mut deserializer);
             let api_pool_fee = <crate::api::FeeAsset>::sse_decode(&mut deserializer);
             let api_plan = <crate::api::JoinPlan>::sse_decode(&mut deserializer);
+            let api_family = <Vec<crate::api::FamilyJoin>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -1862,6 +1863,7 @@ fn wire__crate__api__build_delegate_tx_impl(
                             api_fee_asset,
                             api_pool_fee,
                             api_plan,
+                            api_family,
                         )?;
                         Ok(output_ok)
                     })(),
@@ -2032,6 +2034,7 @@ fn wire__crate__api__build_join_with_coin_impl(
             let api_signer_pubkey = <String>::sse_decode(&mut deserializer);
             let api_fee = <crate::api::FeeAsset>::sse_decode(&mut deserializer);
             let api_plan = <crate::api::JoinPlan>::sse_decode(&mut deserializer);
+            let api_family = <Vec<crate::api::FamilyJoin>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -2042,6 +2045,7 @@ fn wire__crate__api__build_join_with_coin_impl(
                             api_signer_pubkey,
                             api_fee,
                             api_plan,
+                            api_family,
                         )?;
                         Ok(output_ok)
                     })(),
@@ -3574,12 +3578,17 @@ fn wire__crate__api__join_plan_impl(
             let api_mnemonic = <String>::sse_decode(&mut deserializer);
             let api_esplora_url = <String>::sse_decode(&mut deserializer);
             let api_fee = <crate::api::FeeAsset>::sse_decode(&mut deserializer);
+            let api_family = <Vec<crate::api::FamilyJoin>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
                     (move || {
-                        let output_ok =
-                            crate::api::join_plan(api_mnemonic, api_esplora_url, api_fee)?;
+                        let output_ok = crate::api::join_plan(
+                            api_mnemonic,
+                            api_esplora_url,
+                            api_fee,
+                            api_family,
+                        )?;
                         Ok(output_ok)
                     })(),
                 )
@@ -4396,12 +4405,17 @@ fn wire__crate__api__send_join_impl(
             let api_mnemonic = <String>::sse_decode(&mut deserializer);
             let api_esplora_url = <String>::sse_decode(&mut deserializer);
             let api_built = <crate::api::JoinBuilt>::sse_decode(&mut deserializer);
+            let api_family = <Vec<crate::api::FamilyJoin>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
                     (move || {
-                        let output_ok =
-                            crate::api::send_join(api_mnemonic, api_esplora_url, api_built)?;
+                        let output_ok = crate::api::send_join(
+                            api_mnemonic,
+                            api_esplora_url,
+                            api_built,
+                            api_family,
+                        )?;
                         Ok(output_ok)
                     })(),
                 )
@@ -6883,6 +6897,22 @@ impl SseDecode for f64 {
     }
 }
 
+impl SseDecode for crate::api::FamilyJoin {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_record = <Option<String>>::sse_decode(deserializer);
+        let mut var_recordCoin = <Option<String>>::sse_decode(deserializer);
+        let mut var_pay = <Option<String>>::sse_decode(deserializer);
+        let mut var_payIns = <Vec<String>>::sse_decode(deserializer);
+        return crate::api::FamilyJoin {
+            record: var_record,
+            record_coin: var_recordCoin,
+            pay: var_pay,
+            pay_ins: var_payIns,
+        };
+    }
+}
+
 impl SseDecode for crate::api::FeeAsset {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -6937,6 +6967,7 @@ impl SseDecode for crate::api::JoinPlan {
         let mut var_paymentCoins = <Vec<String>>::sse_decode(deserializer);
         let mut var_paymentFee = <u64>::sse_decode(deserializer);
         let mut var_paymentRefused = <Option<String>>::sse_decode(deserializer);
+        let mut var_familyCoins = <Vec<String>>::sse_decode(deserializer);
         let mut var_record = <u64>::sse_decode(deserializer);
         let mut var_createFee = <u64>::sse_decode(deserializer);
         let mut var_rate = <u64>::sse_decode(deserializer);
@@ -6947,6 +6978,7 @@ impl SseDecode for crate::api::JoinPlan {
             payment_coins: var_paymentCoins,
             payment_fee: var_paymentFee,
             payment_refused: var_paymentRefused,
+            family_coins: var_familyCoins,
             record: var_record,
             create_fee: var_createFee,
             rate: var_rate,
@@ -6959,14 +6991,16 @@ impl SseDecode for crate::api::JoinSent {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_record = <crate::api::SentRecord>::sse_decode(deserializer);
-        let mut var_refused = <Option<String>>::sse_decode(deserializer);
+        let mut var_reason = <Option<String>>::sse_decode(deserializer);
+        let mut var_conflict = <bool>::sse_decode(deserializer);
         let mut var_payment = <crate::api::StepOutcome>::sse_decode(deserializer);
         let mut var_recordOutcome = <crate::api::StepOutcome>::sse_decode(deserializer);
         let mut var_paymentTxid = <Option<String>>::sse_decode(deserializer);
         let mut var_paymentCoins = <Vec<String>>::sse_decode(deserializer);
         return crate::api::JoinSent {
             record: var_record,
-            refused: var_refused,
+            reason: var_reason,
+            conflict: var_conflict,
             payment: var_payment,
             record_outcome: var_recordOutcome,
             payment_txid: var_paymentTxid,
@@ -7083,6 +7117,30 @@ impl SseDecode for Vec<crate::api::EnclavePrevout> {
     }
 }
 
+impl SseDecode for Vec<crate::api::FamilyJoin> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::FamilyJoin>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::api::MempoolStep> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::MempoolStep>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<u32> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -7151,6 +7209,24 @@ impl SseDecode for crate::api::signer::LnNodeKeys {
         return crate::api::signer::LnNodeKeys {
             transport_privkey: var_transportPrivkey,
             signing_seed: var_signingSeed,
+        };
+    }
+}
+
+impl SseDecode for crate::api::MempoolStep {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_kind = <String>::sse_decode(deserializer);
+        let mut var_txid = <String>::sse_decode(deserializer);
+        let mut var_signer = <Option<String>>::sse_decode(deserializer);
+        let mut var_coin = <Option<String>>::sse_decode(deserializer);
+        let mut var_payIns = <Vec<String>>::sse_decode(deserializer);
+        return crate::api::MempoolStep {
+            kind: var_kind,
+            txid: var_txid,
+            signer: var_signer,
+            coin: var_coin,
+            pay_ins: var_payIns,
         };
     }
 }
@@ -7482,10 +7558,12 @@ impl SseDecode for crate::api::StakingStateRead {
         let mut var_live = <Option<crate::api::DelegationRecord>>::sse_decode(deserializer);
         let mut var_waiting = <Option<crate::api::WaitingRecordInfo>>::sse_decode(deserializer);
         let mut var_tip = <u32>::sse_decode(deserializer);
+        let mut var_steps = <Vec<crate::api::MempoolStep>>::sse_decode(deserializer);
         return crate::api::StakingStateRead {
             live: var_live,
             waiting: var_waiting,
             tip: var_tip,
+            steps: var_steps,
         };
     }
 }
@@ -8313,6 +8391,24 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::EnclaveSpendEffects>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::FamilyJoin {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.record.into_into_dart().into_dart(),
+            self.record_coin.into_into_dart().into_dart(),
+            self.pay.into_into_dart().into_dart(),
+            self.pay_ins.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::FamilyJoin {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::FamilyJoin> for crate::api::FamilyJoin {
+    fn into_into_dart(self) -> crate::api::FamilyJoin {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::FeeAsset {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -8357,6 +8453,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::JoinPlan {
             self.payment_coins.into_into_dart().into_dart(),
             self.payment_fee.into_into_dart().into_dart(),
             self.payment_refused.into_into_dart().into_dart(),
+            self.family_coins.into_into_dart().into_dart(),
             self.record.into_into_dart().into_dart(),
             self.create_fee.into_into_dart().into_dart(),
             self.rate.into_into_dart().into_dart(),
@@ -8376,7 +8473,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::JoinSent {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
             self.record.into_into_dart().into_dart(),
-            self.refused.into_into_dart().into_dart(),
+            self.reason.into_into_dart().into_dart(),
+            self.conflict.into_into_dart().into_dart(),
             self.payment.into_into_dart().into_dart(),
             self.record_outcome.into_into_dart().into_dart(),
             self.payment_txid.into_into_dart().into_dart(),
@@ -8409,6 +8507,25 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::signer::LnNodeKeys>
     for crate::api::signer::LnNodeKeys
 {
     fn into_into_dart(self) -> crate::api::signer::LnNodeKeys {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::MempoolStep {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.kind.into_into_dart().into_dart(),
+            self.txid.into_into_dart().into_dart(),
+            self.signer.into_into_dart().into_dart(),
+            self.coin.into_into_dart().into_dart(),
+            self.pay_ins.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::MempoolStep {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::MempoolStep> for crate::api::MempoolStep {
+    fn into_into_dart(self) -> crate::api::MempoolStep {
         self
     }
 }
@@ -8701,6 +8818,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::StakingStateRead {
             self.live.into_into_dart().into_dart(),
             self.waiting.into_into_dart().into_dart(),
             self.tip.into_into_dart().into_dart(),
+            self.steps.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -9112,6 +9230,16 @@ impl SseEncode for f64 {
     }
 }
 
+impl SseEncode for crate::api::FamilyJoin {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Option<String>>::sse_encode(self.record, serializer);
+        <Option<String>>::sse_encode(self.record_coin, serializer);
+        <Option<String>>::sse_encode(self.pay, serializer);
+        <Vec<String>>::sse_encode(self.pay_ins, serializer);
+    }
+}
+
 impl SseEncode for crate::api::FeeAsset {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -9154,6 +9282,7 @@ impl SseEncode for crate::api::JoinPlan {
         <Vec<String>>::sse_encode(self.payment_coins, serializer);
         <u64>::sse_encode(self.payment_fee, serializer);
         <Option<String>>::sse_encode(self.payment_refused, serializer);
+        <Vec<String>>::sse_encode(self.family_coins, serializer);
         <u64>::sse_encode(self.record, serializer);
         <u64>::sse_encode(self.create_fee, serializer);
         <u64>::sse_encode(self.rate, serializer);
@@ -9165,7 +9294,8 @@ impl SseEncode for crate::api::JoinSent {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <crate::api::SentRecord>::sse_encode(self.record, serializer);
-        <Option<String>>::sse_encode(self.refused, serializer);
+        <Option<String>>::sse_encode(self.reason, serializer);
+        <bool>::sse_encode(self.conflict, serializer);
         <crate::api::StepOutcome>::sse_encode(self.payment, serializer);
         <crate::api::StepOutcome>::sse_encode(self.record_outcome, serializer);
         <Option<String>>::sse_encode(self.payment_txid, serializer);
@@ -9263,6 +9393,26 @@ impl SseEncode for Vec<crate::api::EnclavePrevout> {
     }
 }
 
+impl SseEncode for Vec<crate::api::FamilyJoin> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::FamilyJoin>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::MempoolStep> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::MempoolStep>::sse_encode(item, serializer);
+        }
+    }
+}
+
 impl SseEncode for Vec<u32> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -9318,6 +9468,17 @@ impl SseEncode for crate::api::signer::LnNodeKeys {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <Vec<u8>>::sse_encode(self.transport_privkey, serializer);
         <String>::sse_encode(self.signing_seed, serializer);
+    }
+}
+
+impl SseEncode for crate::api::MempoolStep {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.kind, serializer);
+        <String>::sse_encode(self.txid, serializer);
+        <Option<String>>::sse_encode(self.signer, serializer);
+        <Option<String>>::sse_encode(self.coin, serializer);
+        <Vec<String>>::sse_encode(self.pay_ins, serializer);
     }
 }
 
@@ -9557,6 +9718,7 @@ impl SseEncode for crate::api::StakingStateRead {
         <Option<crate::api::DelegationRecord>>::sse_encode(self.live, serializer);
         <Option<crate::api::WaitingRecordInfo>>::sse_encode(self.waiting, serializer);
         <u32>::sse_encode(self.tip, serializer);
+        <Vec<crate::api::MempoolStep>>::sse_encode(self.steps, serializer);
     }
 }
 

@@ -211,7 +211,12 @@ Generated bindings live in `app/lib/src/rust/`; the Rust source of truth is
   `join_cost` (what a join pays its staking key m/2/0 at the rate in force: a record
   of the dust floor plus eleven move fees, or 0.001 tSEQ if that is more, and the fee
   of creating it), `pool_thresholds` (every threshold at a rate, reading nothing),
-  `join_plan` (what a join would do now, read from a fresh scan of the wallet: the smallest
+  `join_plan` (what a join would do now, read from a fresh scan of the wallet, given the live
+  family of the join's notes, if any (`FamilyJoin`: each join's record, record coin, payment and
+  payment coins, the newest last): with a family, from its coins (`staking::plan_join_in`: the
+  family's record coin whole while it funds a record at today's figures, else a payment that
+  must spend it, `family_coins`; or, when the family's payment can be read nowhere, a payment
+  that must spend that payment's coins); with none, the smallest
   confirmed coin at the staking address holding at least a full join's amount and its
   creation's fee and at most twice that (`staking::join_coins`, `PoolCosts::least_join_coin`,
   `most_join_coin`), wholly into the record with no change, or else an exact payment, with
@@ -225,18 +230,19 @@ Generated bindings live in `app/lib/src/rust/`; the Rust source of truth is
   moment, at the rate the review was priced at, is not the one the confirmation showed, when
   the payment spends other coins or a higher fee than shown (`staking::payment_as_reviewed`),
   or when a fee shown no longer clears the network's minimum at the rate now
-  (`staking::fee_holds`; a rate that moved within that changes nothing). `join_plan` refuses
-  (`staking::JOIN_PAYMENT_WAITING`) while an earlier join's payment that would serve is at the
-  staking address and not in a block. `send_join` sends exactly what was built, each
-  transaction checked against the id built and noted, the payment first; an error means nothing
-  was sent; otherwise the answer is a `JoinSent`: the record (its transaction, the expiry
-  signed into its statement, the coin it spends), what became of the payment and of the record
-  (`StepOutcome`: not attempted, refused, accepted, or unknown when no answer came; an
-  explorer's refusal counts as refused only for the node's own reject codes -22, -25 and -26,
-  -27 or "already" as accepted, anything else unknown: `staking::answer_class`), the payment's
-  id and the coins it spends, and, when either was not taken, what the wallet says
-  (`staking::send_join`; a refused payment is not followed by
-  its record). `spender_in_block` corroborates the explorer's spender of a coin (its
+  (`staking::fee_holds`; a rate that moved within that changes nothing). `send_join` sends
+  exactly what was built, the payment first, after checking on the signed bytes that each
+  transaction is the one noted (its id, and the coins it spends) and that the join conflicts
+  with every earlier join of its family (`staking::conflicts_with_every`, ancestors among the
+  family's payments counted); an error means nothing was sent; otherwise the answer is a
+  `JoinSent`: the record (its transaction, the expiry signed into its statement, the coin it
+  spends), what became of the payment and of the record (`StepOutcome`), the payment's id and
+  the coins it spends, and, when the node refused either, its reason and whether that refusal
+  was a conflict with a step it holds (`staking::refused_for_conflict`). The answer only
+  chooses one sentence; it never changes a note's life (`staking::answer_class` reads the
+  node's code; "already known", -27 and `txn-same-nonwitness-data-in-mempool` mean the node
+  holds it; with no code, as this network's public explorer passes on only the last line of the
+  node's error, that line is the node's refusal when it is in the node's own words). `spender_in_block` corroborates the explorer's spender of a coin (its
   transaction spends that coin and names a block; one the explorer no longer holds is in no
   block; any other answer is could not read), and `first_input` reads the coin a transaction
   spends first. `step_fee_holds` applies the
@@ -244,7 +250,9 @@ Generated bindings live in `app/lib/src/rust/`; the Rust source of truth is
   refusal because an earlier step on the same coin still waits is said as
   `staking::EARLIER_WAITS` (`staking::step_refused`). `staking_state` reads where the key stands
   with pools (the record in force, a record of the key waiting in the mempool with its
-  expiry and whether it moves, the tip; an error is "could not read"), `tx_status` whether
+  expiry and whether it moves, the tip, and the steps of this key the wallet holds that are not
+  in a block yet and spend only its coins, `staking::mempool_steps`; an error is "could not
+  read"), `tx_status` whether
   the explorer knows a transaction and whether it is mined (read from `/tx/:txid`, since
   `/tx/:txid/status` answers "unconfirmed" for any txid), and `stake_tx_expiry` the expiry
   in a built record transaction. A join's payment (`build_delegate_tx`, from a scan made then)

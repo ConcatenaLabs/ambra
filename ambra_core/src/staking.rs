@@ -603,11 +603,28 @@ pub fn pay_from_fewest<T>(
     short: Option<&'static str>,
     need: u64,
     least_fee: u64,
+    build: impl FnMut(Vec<lwk_wollet::elements::OutPoint>) -> Result<T>,
+) -> Result<T> {
+    pay_with(&[], candidates, short, need, least_fee, build)
+}
+
+/// [`pay_from_fewest`], every coin of `forced` (a live family's) always spent, then the fewest of
+/// `candidates` that cover the rest.
+pub fn pay_with<T>(
+    forced: &[(lwk_wollet::elements::OutPoint, u64)],
+    candidates: &[(lwk_wollet::elements::OutPoint, u64)],
+    short: Option<&'static str>,
+    need: u64,
+    least_fee: u64,
     mut build: impl FnMut(Vec<lwk_wollet::elements::OutPoint>) -> Result<T>,
 ) -> Result<T> {
     let mut last = None;
-    for k in 1..=candidates.len() {
-        match build(candidates[..k].iter().map(|(o, _)| *o).collect()) {
+    let candidates: Vec<_> = candidates.iter().filter(|c| !forced.iter().any(|f| f.0 == c.0)).cloned().collect();
+    let start = if forced.is_empty() { 1 } else { 0 };
+    for k in start..=candidates.len() {
+        let mut picked: Vec<_> = forced.iter().map(|(o, _)| *o).collect();
+        picked.extend(candidates[..k].iter().map(|(o, _)| *o));
+        match build(picked) {
             Ok(t) => return Ok(t),
             Err(e) => last = Some(e),
         }
@@ -615,7 +632,7 @@ pub fn pay_from_fewest<T>(
     if let Some(words) = short {
         return Err(refusal(words));
     }
-    let held: u64 = candidates.iter().map(|(_, v)| *v).sum();
+    let held: u64 = candidates.iter().chain(forced.iter()).map(|(_, v)| *v).sum();
     let lacking = (need + least_fee).saturating_sub(held);
     if lacking > 0 {
         return Err(refusal(&not_enough_for_join(lacking)));
@@ -683,6 +700,69 @@ pub fn pool_steps_in(wollet: &Wollet, controller: &[u8]) -> Result<std::collecti
     Ok(pool_step_txids(&held, controller))
 }
 
+/// A step of this wallet's staking key that the reading finds in the mempool, that no note may name
+/// (a second device, a reinstall): treated as a noted step (R7). `kind`: "join" (a record from a coin
+/// at the staking address), "move", "leave", or "payment" (a payment to the staking address, whose
+/// record is not known). `coin`: the coin its record spends, or for a payment the coin it makes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MempoolStep {
+    pub kind: String,
+    pub txid: String,
+    pub signer: Option<String>,
+    pub coin: Option<String>,
+    pub pay_ins: Vec<String>,
+}
+
+/// The steps of `controller` among the wallet's transactions not in a block yet, each spending ONLY
+/// this wallet's coins ([`MempoolStep`]). A payment to the staking address that spends anyone
+/// else's coin is never one. `txs`: id, height, the transaction, and for each input whether it is
+/// the wallet's.
+pub fn mempool_steps(txs: &[(Txid, Option<u32>, Transaction, Vec<bool>)], controller: &[u8]) -> Vec<MempoolStep> {
+    let key = p2wpkh_script_pubkey(controller);
+    let by_id: std::collections::HashMap<Txid, &Transaction> = txs.iter().map(|t| (t.0, &t.2)).collect();
+    let spends_record = |tx: &Transaction| -> Option<lwk_wollet::elements::OutPoint> {
+        tx.input
+            .iter()
+            .find(|i| {
+                by_id.get(&i.previous_output.txid).is_some_and(|prev| {
+                    prev.output
+                        .get(i.previous_output.vout as usize)
+                        .is_some_and(|o| parse_delegation_script(&o.script_pubkey).is_some_and(|(c, _)| c == controller))
+                })
+            })
+            .map(|i| i.previous_output)
+    };
+    let mut out = vec![];
+    for (id, height, tx, own) in txs {
+        if height.is_some() || own.is_empty() || !own.iter().all(|o| *o) {
+            continue;
+        }
+        let point = |o: lwk_wollet::elements::OutPoint| format!("{}:{}", o.txid, o.vout);
+        let new_record = tx.output.iter().find_map(|o| parse_delegation_script(&o.script_pubkey).filter(|(c, _)| c == controller));
+        let from_record = spends_record(tx);
+        let step = match (new_record, from_record) {
+            (Some((_, signer)), Some(i)) => Some(("move", Some(signer), Some(point(i)), vec![])),
+            (Some((_, signer)), None) => Some(("join", Some(signer), tx.input.first().map(|i| point(i.previous_output)), vec![])),
+            (None, Some(i)) => Some(("leave", None, Some(point(i)), vec![])),
+            (None, None) => tx.output.iter().position(|o| o.script_pubkey == key).map(|v| {
+                let mut ins: Vec<String> = tx.input.iter().map(|i| point(i.previous_output)).collect();
+                ins.sort();
+                ("payment", None, Some(format!("{id}:{v}")), ins)
+            }),
+        };
+        if let Some((kind, signer, coin, pay_ins)) = step {
+            out.push(MempoolStep {
+                kind: kind.to_string(),
+                txid: id.to_string(),
+                signer: signer.map(|s| tohex(&s)),
+                coin,
+                pay_ins,
+            });
+        }
+    }
+    out
+}
+
 /// Whether a child may speed up `tx` (a child spends one of its outputs): not when `tx` is a step
 /// with a pool ([`is_pool_step`]). A leave, or anything a step stands on, may be sped up.
 pub fn may_speed_up(tx: &Transaction, controller: &[u8]) -> bool {
@@ -743,8 +823,8 @@ pub fn floor_at(rate: u64) -> Result<StakeFee> {
 
 /// What a step says when the network refused it because an earlier step of this wallet with the
 /// pool, spending the same coin, is still waiting for the network.
-pub const EARLIER_WAITS: &str = "The earlier step with this pool is still waiting for the network, so this one was not \
-taken. Nothing more was sent.";
+pub const EARLIER_WAITS: &str = "The network is already holding an earlier step from this wallet that uses these \
+coins. This screen shows where you stand once it reaches a block.";
 
 /// What an explorer's refusal to relay a transaction (an HTTP 4xx) says of it, from the node's RPC
 /// code in its body (the explorer writes "sendrawtransaction RPC error <code>: <message>"; an
@@ -757,16 +837,41 @@ taken. Nothing more was sent.";
 ///   it ("txn-already-in-mempool", "txn-already-known", "already in block chain");
 /// - [`StepOutcome::Unknown`]: anything else (the explorer could not read the node's reply, lost its
 ///   connection, or answered something it made itself): the node may have taken it.
+///
+/// This network's public explorer passes on only the last line of the node's error, with no code
+/// ("bad-txns-inputs-missingorspent", "insufficient fee, rejecting replacement …"): with no code,
+/// that line is the node's refusal when it is in the node's own words ([`NODE_WORDS`]). The class
+/// only ever chooses the one sentence said after a send; it never changes a note.
 pub fn answer_class(body: &str) -> StepOutcome {
     let lower = body.to_lowercase();
-    if ["txn-already-in-mempool", "txn-already-known", "already in block chain"].iter().any(|t| lower.contains(t)) {
+    if ["txn-already-in-mempool", "txn-already-known", "already in block chain", "already in the block chain",
+        "already in utxo set", "txn-same-nonwitness-data-in-mempool"]
+        .iter()
+        .any(|t| lower.contains(t))
+    {
         return StepOutcome::Accepted;
     }
     match rpc_code(body) {
         Some(-27) => StepOutcome::Accepted,
         Some(-26) | Some(-25) | Some(-22) => StepOutcome::Refused,
-        _ => StepOutcome::Unknown,
+        Some(_) => StepOutcome::Unknown,
+        None if NODE_WORDS.iter().any(|w| last_line(body).to_lowercase().starts_with(w)) => StepOutcome::Refused,
+        None => StepOutcome::Unknown,
     }
+}
+
+/// How the node's own refusals begin (lower case), as an explorer passes them on without a code.
+const NODE_WORDS: &[&str] = &[
+    "bad-", "txn-", "non-mandatory-", "mandatory-", "min relay fee", "mempool min fee", "insufficient fee",
+    "rejecting replacement", "not enough additional fees", "replacement-adds-unconfirmed",
+    "too many potential replacements", "too-long-mempool-chain", "non-final", "non-bip68-final", "dust", "tx-size",
+    "version", "scriptpubkey", "scriptsig", "multi-op-return", "tx decode failed", "missing-inputs",
+    "absurdly-high-fee", "max-fee-exceeded", "fee exceeds maximum",
+];
+
+/// The last line of an answer, trimmed: what an explorer passes on of the node's error.
+fn last_line(body: &str) -> &str {
+    body.trim().lines().last().unwrap_or("").trim()
 }
 
 /// The node's RPC error code in an explorer's answer: "RPC error <code>:" or `"code":<code>`.
@@ -793,7 +898,14 @@ pub fn step_refused(why: &str) -> anyhow::Error {
 /// coin, still waiting ([`EARLIER_WAITS`]).
 pub fn refused_for_conflict(why: &str) -> bool {
     let w = why.to_lowercase();
-    ["txn-mempool-conflict", "rejecting replacement", "insufficient fee", "not enough additional fees"]
+    [
+        "txn-mempool-conflict",
+        "rejecting replacement",
+        "insufficient fee",
+        "not enough additional fees",
+        "replacement-adds-unconfirmed",
+        "too many potential replacements",
+    ]
         .iter()
         .any(|c| w.contains(c))
 }
@@ -802,8 +914,8 @@ pub fn refused_for_conflict(why: &str) -> bool {
 /// ([`plan_join`]) must be the one its review showed, or nothing is sent ([`STEP_CHANGED`]). The
 /// reviewed coin gone (spent by another device) or a coin arriving that spares the payment both
 /// change it; a larger coin beside the reviewed one does not, as the smallest that serves is used.
-pub fn join_as_reviewed(coins: &[KeyCoin], fee: &StakeFee, reviewed: &JoinShape) -> Result<()> {
-    if &plan_join(coins, fee) != reviewed {
+pub fn join_as_reviewed(coins: &[KeyCoin], anchor: Option<&FamilyAnchor>, fee: &StakeFee, reviewed: &JoinShape) -> Result<()> {
+    if &plan_join_in(coins, anchor, fee)?.shape != reviewed {
         return Err(refusal(STEP_CHANGED));
     }
     Ok(())
@@ -819,27 +931,120 @@ pub fn join_coins(coins: Vec<lwk_wollet::StakingKeyCoin>, asset: AssetId) -> Vec
         .collect()
 }
 
-/// The coins at the staking address not in a block yet: explicit Sequence token coins, from the
-/// kit's list of the key's coins. A join's payment that went out waits here until its block.
-pub fn waiting_join_coins(coins: Vec<lwk_wollet::StakingKeyCoin>, asset: AssetId) -> Vec<KeyCoin> {
-    coins
-        .into_iter()
-        .filter(|c| c.asset == asset && !c.confidential && c.height.is_none())
-        .map(|c| KeyCoin { txid: c.outpoint.txid, vout: c.outpoint.vout, value: c.value })
-        .collect()
+/// One join of a family as its note names it: its record (its id, `None` while only its payment is
+/// known), the coin the record spends (`txid:vout`), and for a join with a payment, the payment's id
+/// and every coin it spends. Notes that share any coin are one family.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FamilyJoin {
+    pub record: Option<String>,
+    pub record_coin: Option<String>,
+    pub pay: Option<String>,
+    pub pay_ins: Vec<String>,
 }
 
-/// Whether a coin at the staking address that is not in a block yet ([`waiting_join_coins`]) would
-/// serve a join at `fee` (a full join's amount and its fee, at most twice that): then no second
-/// payment is planned; the join waits for that coin's block ([`JOIN_PAYMENT_WAITING`]).
-pub fn payment_waits(waiting: &[KeyCoin], fee: &StakeFee) -> bool {
+/// Every coin a join spends and the transaction spending it: the record's coin by the record, the
+/// payment's coins by the payment, and the same for each family payment whose output any of them
+/// spends (an ancestor without which it cannot be mined).
+fn spent_by(j: &FamilyJoin, family: &[FamilyJoin]) -> Vec<(String, String)> {
+    let mut out = vec![];
+    let mut seen = std::collections::HashSet::new();
+    let mut todo: Vec<(String, String)> = vec![];
+    if let Some(c) = &j.record_coin {
+        let spender = j.record.clone().unwrap_or_else(|| format!("record of {}", j.pay.clone().unwrap_or_default()));
+        todo.push((c.clone(), spender));
+    }
+    if let Some(p) = &j.pay {
+        seen.insert(p.clone());
+        for c in &j.pay_ins {
+            todo.push((c.clone(), p.clone()));
+        }
+    }
+    while let Some((coin, spender)) = todo.pop() {
+        let parent = coin.split(':').next().unwrap_or_default().to_string();
+        if !seen.contains(&parent) {
+            if let Some(f) = family.iter().find(|f| f.pay.as_deref() == Some(parent.as_str())) {
+                seen.insert(parent.clone());
+                for c in &f.pay_ins {
+                    todo.push((c.clone(), parent.clone()));
+                }
+            }
+        }
+        out.push((coin, spender));
+    }
+    out
+}
+
+/// Whether two joins can never both be mined: some coin is spent by a transaction of one and by a
+/// different transaction of the other, ancestors among the family's payments included.
+pub fn joins_conflict(a: &FamilyJoin, b: &FamilyJoin, family: &[FamilyJoin]) -> bool {
+    let sa = spent_by(a, family);
+    let sb = spent_by(b, family);
+    sa.iter().any(|(c, x)| sb.iter().any(|(d, y)| c == d && x != y))
+}
+
+/// R3: a join made while its family is live must conflict with EVERY earlier join of the family, so
+/// that at most one record of the family can ever be in a block. Checked on the signed bytes before
+/// anything is sent; otherwise nothing is sent. A join built again byte for byte (the same coins,
+/// pool and tip) is the earlier join itself, sent again: one transaction, never two records.
+pub fn conflicts_with_every(new: &FamilyJoin, family: &[FamilyJoin]) -> Result<()> {
+    let mut all = family.to_vec();
+    all.push(new.clone());
+    for e in family {
+        let itself = new.record.is_some() && new.record == e.record;
+        if !itself && !joins_conflict(new, e, &all) {
+            return Err(refusal(STEP_CHANGED));
+        }
+    }
+    Ok(())
+}
+
+/// A live family's newest join, as a join made again reads it: the coin its record spends, when
+/// that coin can be read with its value; whether it had a payment, and whether that payment can be
+/// read (in a block or in the mempool); and the coins that payment spends.
+#[derive(Debug, Clone, Default)]
+pub struct FamilyAnchor {
+    pub record_coin: Option<KeyCoin>,
+    pub has_pay: bool,
+    pub pay_readable: bool,
+    pub pay_ins: Vec<lwk_wollet::elements::OutPoint>,
+}
+
+/// A join as planned: its shape, and the coins its payment must spend (a live family's).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JoinPlanned {
+    pub shape: JoinShape,
+    pub forced: Vec<lwk_wollet::elements::OutPoint>,
+}
+
+/// R3, the join a review shows. With no live family: [`plan_join`] from the confirmed coins at the
+/// staking address. With one, from the family's coins: its payment can be read, or it had none,
+/// so the new record spends the family's record coin whole while that coin funds a record at
+/// today's figures, and otherwise a new payment spends that coin with others and the record spends
+/// the payment; its payment can be read nowhere, so the new payment spends the same coins (and
+/// more, only if today's figures need more). The family's record coin gone: nothing is built.
+pub fn plan_join_in(coins: &[KeyCoin], anchor: Option<&FamilyAnchor>, fee: &StakeFee) -> Result<JoinPlanned> {
+    let Some(a) = anchor else {
+        return Ok(JoinPlanned { shape: plan_join(coins, fee), forced: vec![] });
+    };
     let costs = pool_costs(fee);
-    waiting.iter().any(|c| c.value >= costs.least_join_coin() && c.value <= costs.most_join_coin())
+    let payment = JoinShape {
+        coin: None,
+        payment: costs.join_payment(fee),
+        record: costs.join_record(),
+        fee: costs.join_create_fee(fee),
+    };
+    if !a.has_pay || a.pay_readable {
+        let k = a.record_coin.clone().ok_or_else(|| refusal(EARLIER_WAITS))?;
+        if k.value >= costs.least_record() + costs.create {
+            return Ok(JoinPlanned {
+                shape: JoinShape { coin: Some(k.clone()), payment: 0, record: k.value - costs.create, fee: costs.create },
+                forced: vec![],
+            });
+        }
+        return Ok(JoinPlanned { shape: payment, forced: vec![lwk_wollet::elements::OutPoint::new(k.txid, k.vout)] });
+    }
+    Ok(JoinPlanned { shape: payment, forced: a.pay_ins.clone() })
 }
-
-/// A join planned while an earlier join's payment, which would serve it, waits for a block.
-pub const JOIN_PAYMENT_WAITING: &str = "The payment for an earlier join is waiting for a block: Join uses it once it is \
-in one, in about a minute.";
 
 /// The join a review shows, from the confirmed coins at the staking address ([`join_coins`]) at
 /// `fee`, by the rule all three Sequentia wallets share:
@@ -975,22 +1180,33 @@ pub struct JoinTry {
     pub record: String,
     pub expiry: Option<u32>,
     pub coin: KeyCoin,
-    pub refused: Option<String>,
+    /// The node's own reason when it refused the payment or the record (only to say so once).
+    pub reason: Option<String>,
+    /// The refusal was a conflict with a transaction the node holds, or a replacement paying too
+    /// little ([`EARLIER_WAITS`] is said).
+    pub conflict: bool,
     pub payment: StepOutcome,
     pub record_outcome: StepOutcome,
     pub payment_txid: Option<String>,
     pub payment_coins: Vec<String>,
 }
 
-/// The network did not take a join's payment: nothing of the join was sent.
-pub const PAYMENT_NOT_TAKEN: &str = "The network did not take the payment for this join, so nothing was sent. You can \
-try again.";
-
-/// The network refused a join's record and gave no answer for its payment.
-pub const JOIN_PAYMENT_UNKNOWN: &str = "The network refused the membership, and whether the payment for it went out \
-is not known yet. If it did, it is in this wallet, at its staking address: once it is in a block, the next join uses \
-it and pays nothing more, as long as tSEQ's rate for fees has not fallen meanwhile; if it has, the next join pays \
-again and this payment is an ordinary coin of your balance. You can try again.";
+/// The node's reason in an explorer's refusal: the message after "RPC error <code>: ", or the JSON
+/// error's message, else the answer as it is.
+pub fn node_reason(why: &str) -> String {
+    if let Some(i) = why.find("RPC error ") {
+        if let Some(j) = why[i..].find(": ") {
+            return why[i + j + 2..].trim().to_string();
+        }
+    }
+    let json = why.find('{').map(|i| &why[i..]).unwrap_or(why).trim();
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(json) {
+        if let Some(m) = v.get("message").and_then(|m| m.as_str()) {
+            return m.to_string();
+        }
+    }
+    last_line(why).to_string()
+}
 
 /// A join built and signed, nothing of it sent: the record (its transaction, id, the expiry signed
 /// into it, the coin it spends) and, for a join funded by its own payment, that payment (its
@@ -1077,63 +1293,86 @@ pub fn build_join_from_coin(
     })
 }
 
-/// The id of a transaction in hex, read from its bytes.
-fn id_of(hex: &str) -> Result<Txid> {
-    let tx: Transaction =
-        lwk_wollet::elements::encode::deserialize(&Vec::<u8>::from_hex(hex).map_err(|e| anyhow!("{e:?}"))?)
-            .map_err(|e| anyhow!("{e:?}"))?;
-    Ok(tx.txid())
-}
 
 /// Send a join exactly as it was built ([`JoinBuilt`]): its payment first, when it has one, then its
 /// record. Each is checked to be the very transaction built and noted (its bytes give the id the
 /// note keeps) before it is sent; anything else is an error and nothing is sent. A payment the
 /// network refused is not followed by its record. The answer says what became of each.
-pub fn send_join(esplora_url: &str, built: &JoinBuilt) -> Result<JoinTry> {
-    let record_id = id_of(&built.record_hex)?;
-    if record_id.to_string() != built.record {
+pub fn send_join(esplora_url: &str, built: &JoinBuilt, family: &[FamilyJoin]) -> Result<JoinTry> {
+    let record_tx = tx_of(&built.record_hex)?;
+    if record_tx.txid().to_string() != built.record {
         return Err(anyhow!("the record to send is not the one built"));
+    }
+    // The coin the record spends, read from its bytes, is the one noted.
+    let noted_coin = lwk_wollet::elements::OutPoint::new(built.coin.txid, built.coin.vout);
+    if record_tx.input.len() != 1 || record_tx.input[0].previous_output != noted_coin {
+        return Err(anyhow!("the record to send spends another coin than the one noted"));
     }
     let pay = match (&built.payment_hex, &built.payment_txid) {
         (Some(hex), Some(id)) => {
-            let pid = id_of(hex)?;
-            if pid.to_string() != *id {
+            let ptx = tx_of(hex)?;
+            if ptx.txid().to_string() != *id {
                 return Err(anyhow!("the payment to send is not the one built"));
             }
-            Some((hex, pid))
+            // The coins the payment spends, read from its bytes, are the ones noted.
+            let mut ins: Vec<String> =
+                ptx.input.iter().map(|i| format!("{}:{}", i.previous_output.txid, i.previous_output.vout)).collect();
+            ins.sort();
+            let mut noted = built.payment_coins.clone();
+            noted.sort();
+            if ins != noted {
+                return Err(anyhow!("the payment to send spends other coins than the ones noted"));
+            }
+            Some((hex, ptx.txid()))
         }
         (None, None) => None,
         _ => return Err(anyhow!("a payment without its id")),
     };
-    let tried = |payment: StepOutcome, record_outcome: StepOutcome, refused: Option<String>| JoinTry {
+    // R3, on the signed bytes: the new join conflicts with every earlier join of its family.
+    conflicts_with_every(&built.as_family_join(), family)?;
+    let record_id = record_tx.txid();
+    let tried = |payment: StepOutcome, record_outcome: StepOutcome, reason: Option<String>, conflict: bool| JoinTry {
         record: built.record.clone(),
         expiry: built.expiry,
         coin: built.coin.clone(),
-        refused,
+        reason,
+        conflict,
         payment,
         record_outcome,
         payment_txid: built.payment_txid.clone(),
         payment_coins: built.payment_coins.clone(),
     };
-    let payment = match pay {
-        Some((hex, pid)) => StepOutcome::from(&send_step(esplora_url, hex, &pid)),
-        None => StepOutcome::NotAttempted,
+    let paid = match pay {
+        Some((hex, pid)) => Some(send_step(esplora_url, hex, &pid)),
+        None => None,
     };
-    if payment == StepOutcome::Refused {
-        return Ok(tried(payment, StepOutcome::NotAttempted, Some(refusal(PAYMENT_NOT_TAKEN).to_string())));
+    let payment = paid.as_ref().map(StepOutcome::from).unwrap_or(StepOutcome::NotAttempted);
+    if let Some(Sending::Refused(why)) = &paid {
+        return Ok(tried(payment, StepOutcome::NotAttempted, Some(node_reason(why)), refused_for_conflict(why)));
     }
     let sent = send_step(esplora_url, &built.record_hex, &record_id);
-    let record_outcome = StepOutcome::from(&sent);
-    let refused = match (&sent, payment) {
-        (Sending::Refused(_), StepOutcome::Accepted) => Some(refusal(JOIN_HALF).to_string()),
-        (Sending::Refused(_), StepOutcome::NotAttempted) => {
-            let Sending::Refused(why) = &sent else { unreachable!() };
-            Some(step_refused(why).to_string())
-        }
-        (Sending::Refused(_), _) => Some(refusal(JOIN_PAYMENT_UNKNOWN).to_string()),
-        _ => None,
+    let (reason, conflict) = match &sent {
+        Sending::Refused(why) => (Some(node_reason(why)), refused_for_conflict(why)),
+        _ => (None, false),
     };
-    Ok(tried(payment, record_outcome, refused))
+    Ok(tried(payment, StepOutcome::from(&sent), reason, conflict))
+}
+
+fn tx_of(hex: &str) -> Result<Transaction> {
+    lwk_wollet::elements::encode::deserialize(&Vec::<u8>::from_hex(hex).map_err(|e| anyhow!("{e:?}"))?)
+        .map_err(|e| anyhow!("{e:?}"))
+}
+
+impl JoinBuilt {
+    /// The join as its note names it ([`FamilyJoin`]).
+    pub fn as_family_join(&self) -> FamilyJoin {
+        FamilyJoin {
+            record: Some(self.record.clone()),
+            record_coin: Some(format!("{}:{}", self.coin.txid, self.coin.vout)),
+            pay: self.payment_txid.clone(),
+            pay_ins: self.payment_coins.clone(),
+        }
+    }
 }
 
 /// A join funded by its own payment, built ([`build_join_with_signed`]) and sent at once
@@ -1148,7 +1387,7 @@ pub fn try_join_with_signed(
     shape: &JoinShape,
 ) -> Result<JoinTry> {
     let built = build_join_with_signed(chain, esplora_url, authorization, controller_secret, signer, fee, shape)?;
-    send_join(esplora_url, &built)
+    send_join(esplora_url, &built, &[])
 }
 
 /// [`try_join_with_signed`], a refusal after anything was sent returned as an error.
@@ -1162,8 +1401,9 @@ pub fn join_with_signed(
     shape: &JoinShape,
 ) -> Result<(String, Option<u32>)> {
     let t = try_join_with_signed(chain, esplora_url, authorization, controller_secret, signer, fee, shape)?;
-    match t.refused {
-        Some(words) => Err(anyhow!("{words}")),
+    match t.reason {
+        Some(_) if t.conflict => Err(refusal(EARLIER_WAITS)),
+        Some(why) => Err(anyhow!("the network did not take this join: {why}")),
         None => Ok((t.record, t.expiry)),
     }
 }
@@ -1176,12 +1416,6 @@ pub fn statement_expiry_in(raw_hex: &str) -> Option<u32> {
         .find_map(|o| lwk_wollet::parse_record_statement(&o.script_pubkey).map(|(_, exp, _)| exp))
 }
 
-/// What a join says when its payment went out and its record was refused.
-pub const JOIN_HALF: &str = "The payment for this join went out, but the network refused the membership itself, so this \
-join did not happen. The payment is in this wallet, at its staking address: once it is in a block, the next join uses \
-it and pays nothing more, as long as tSEQ's rate for fees has not fallen meanwhile; if it has, the next join pays again \
-and this payment is an ordinary coin of your balance. You can try again.";
-
 /// A join from a coin already at the staking address, built ([`build_join_from_coin`]) and sent at
 /// once ([`send_join`]): for callers that keep no note between the two.
 pub fn try_join_from_coin(
@@ -1193,7 +1427,7 @@ pub fn try_join_from_coin(
     shape: &JoinShape,
 ) -> Result<JoinTry> {
     let built = build_join_from_coin(chain, esplora_url, controller_secret, signer, fee, shape)?;
-    send_join(esplora_url, &built)
+    send_join(esplora_url, &built, &[])
 }
 
 /// [`try_join_from_coin`], a refusal returned as an error.
@@ -1206,8 +1440,9 @@ pub fn join_from_coin(
     shape: &JoinShape,
 ) -> Result<(String, Option<u32>)> {
     let t = try_join_from_coin(chain, esplora_url, controller_secret, signer, fee, shape)?;
-    match t.refused {
-        Some(words) => Err(anyhow!("{words}")),
+    match t.reason {
+        Some(_) if t.conflict => Err(refusal(EARLIER_WAITS)),
+        Some(why) => Err(anyhow!("the network did not take this join: {why}")),
         None => Ok((t.record, t.expiry)),
     }
 }
@@ -2612,18 +2847,18 @@ mod tests {
         let reviewed_coin = coin(1, 120_000);
         let reviewed = plan_join(&[reviewed_coin.clone()], &fee);
         assert_eq!(reviewed.coin.as_ref(), Some(&reviewed_coin));
-        join_as_reviewed(&[reviewed_coin.clone()], &fee, &reviewed).unwrap();
+        join_as_reviewed(&[reviewed_coin.clone()], None, &fee, &reviewed).unwrap();
 
         // Spent meanwhile by another device: refused.
-        assert_eq!(join_as_reviewed(&[], &fee, &reviewed).unwrap_err().to_string(), changed, "coin spent");
+        assert_eq!(join_as_reviewed(&[], None, &fee, &reviewed).unwrap_err().to_string(), changed, "coin spent");
         // A larger coin added by another device: the reviewed coin is still the one used.
-        join_as_reviewed(&[coin(2, 150_000), reviewed_coin.clone()], &fee, &reviewed).unwrap();
+        join_as_reviewed(&[coin(2, 150_000), reviewed_coin.clone()], None, &fee, &reviewed).unwrap();
         // So is a payout too large to be locked into a record.
-        join_as_reviewed(&[coin(5, 5_000_000), reviewed_coin.clone()], &fee, &reviewed).unwrap();
+        join_as_reviewed(&[coin(5, 5_000_000), reviewed_coin.clone()], None, &fee, &reviewed).unwrap();
         // The same plan priced at another rate is not the reviewed one.
         let dearer = StakeFee::at_node_rate(rate / 2).unwrap();
         assert_eq!(
-            join_as_reviewed(&[reviewed_coin.clone()], &dearer, &reviewed).unwrap_err().to_string(),
+            join_as_reviewed(&[reviewed_coin.clone()], None, &dearer, &reviewed).unwrap_err().to_string(),
             changed,
             "the rate moved: the plan's fee and record differ"
         );
@@ -2632,8 +2867,8 @@ mod tests {
         // paid twice; a coin too small to make one changes nothing.
         let pay = plan_join(&[], &fee);
         assert!(pay.coin.is_none() && pay.payment > 0);
-        assert_eq!(join_as_reviewed(&[coin(3, 200_000)], &fee, &pay).unwrap_err().to_string(), changed);
-        join_as_reviewed(&[coin(4, 100)], &fee, &pay).unwrap();
+        assert_eq!(join_as_reviewed(&[coin(3, 200_000)], None, &fee, &pay).unwrap_err().to_string(), changed);
+        join_as_reviewed(&[coin(4, 100)], None, &fee, &pay).unwrap();
     }
 
     /// The thresholds, priced from the sizes the web wallet carries (create 370,
@@ -3030,9 +3265,17 @@ mod tests {
     /// sent, for the record or the payment.
     #[test]
     fn a_join_is_sent_only_as_built() {
-        let tx = Transaction { version: 2, lock_time: lwk_wollet::elements::LockTime::ZERO, input: vec![], output: vec![] };
-        let hex = lwk_wollet::elements::encode::serialize_hex(&tx);
         let coin = KeyCoin { txid: Txid::from_slice(&[1; 32]).unwrap(), vout: 0, value: 5 };
+        let input = lwk_wollet::elements::TxIn {
+            previous_output: lwk_wollet::elements::OutPoint::new(coin.txid, coin.vout),
+            is_pegin: false,
+            script_sig: Script::new(),
+            sequence: lwk_wollet::elements::Sequence::MAX,
+            asset_issuance: Default::default(),
+            witness: Default::default(),
+        };
+        let tx = Transaction { version: 2, lock_time: lwk_wollet::elements::LockTime::ZERO, input: vec![input], output: vec![] };
+        let hex = lwk_wollet::elements::encode::serialize_hex(&tx);
         let built = |record: String, payment_txid: Option<String>| JoinBuilt {
             record_hex: hex.clone(),
             record,
@@ -3045,8 +3288,8 @@ mod tests {
         // No explorer is reached: each is refused before anything is sent.
         let nowhere = "http://127.0.0.1:9";
         let other = "aa".repeat(32);
-        assert!(send_join(nowhere, &built(other.clone(), None)).unwrap_err().to_string().contains("not the one built"));
-        assert!(send_join(nowhere, &built(tx.txid().to_string(), Some(other))).unwrap_err().to_string().contains("not the one built"));
+        assert!(send_join(nowhere, &built(other.clone(), None), &[]).unwrap_err().to_string().contains("not the one built"));
+        assert!(send_join(nowhere, &built(tx.txid().to_string(), Some(other)), &[]).unwrap_err().to_string().contains("not the one built"));
     }
 
     /// An explorer's 4xx is a refusal only for the node's own reject codes; the node already having
@@ -3072,6 +3315,83 @@ mod tests {
         assert_eq!(answer_class("Missing tx"), Unknown);
         assert_eq!(answer_class(&electrs(-1, "something odd")), Unknown);
         assert_eq!(answer_class(""), Unknown);
+        // This network's public explorer: the node's last line, no code.
+        for words in [
+            "bad-txns-inputs-missingorspent",
+            "insufficient fee, rejecting replacement ab; new feerate 0.00002005 RFU/kvB <= old feerate 0.00002005 RFU/kvB",
+            "min relay fee not met, 10 < 37",
+            "TX decode failed. Make sure the tx has at least one input.",
+            "bad-delegation-exists",
+        ] {
+            assert_eq!(answer_class(words), Refused, "{words}");
+            assert_eq!(node_reason(words), words);
+        }
+        assert!(refused_for_conflict("insufficient fee, rejecting replacement ab; new feerate 0.00002005 RFU/kvB <= old feerate 0.00002005 RFU/kvB"));
+        assert_eq!(answer_class("invalid transaction hex"), Unknown, "the explorer's own check: the node never saw it");
+        assert_eq!(answer_class("Transaction already in block chain"), Accepted);
+    }
+
+    fn fj(record: &str, coin: &str, pay: Option<&str>, ins: &[&str]) -> FamilyJoin {
+        FamilyJoin {
+            record: Some(record.to_string()),
+            record_coin: Some(coin.to_string()),
+            pay: pay.map(str::to_string),
+            pay_ins: ins.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_join_again_must_conflict_with_every_earlier_join_of_its_family() {
+        // Two joins of a family, the second adding coin C to the first's coin A.
+        let j1 = fj("r1", "p1:0", Some("p1"), &["a:0"]);
+        let j2 = fj("r2", "p2:0", Some("p2"), &["a:0", "c:0"]);
+        let family = vec![j1.clone(), j2.clone()];
+        // A join spending A again conflicts with both.
+        assert!(conflicts_with_every(&fj("r3", "p3:0", Some("p3"), &["a:0", "d:0"]), &family).is_ok());
+        // One spending C only conflicts with the newest, never with the first: refused.
+        let c_only = fj("r3", "p3:0", Some("p3"), &["c:0", "d:0"]);
+        assert!(joins_conflict(&c_only, &j2, &family) && !joins_conflict(&c_only, &j1, &family));
+        assert!(conflicts_with_every(&c_only, &family).is_err());
+        // From other coins altogether: refused.
+        assert!(conflicts_with_every(&fj("r3", "p3:0", Some("p3"), &["e:0"]), &family).is_err());
+        // A record spending the first's record coin (its payment's output) conflicts with the first
+        // by that coin, and with the second through the first's payment, its ancestor.
+        let from_coin = FamilyJoin { record: Some("r3".into()), record_coin: Some("p1:0".into()), pay: None, pay_ins: vec![] };
+        assert!(conflicts_with_every(&from_coin, &family).is_ok());
+        // The same transaction twice is no conflict, and sending it again is no second record.
+        assert!(!joins_conflict(&j1, &j1, &family));
+        assert!(conflicts_with_every(&j1, &[j1.clone()]).is_ok());
+        assert!(conflicts_with_every(&j2, &[j1.clone(), j2.clone()]).is_ok());
+        // A note found in the mempool with no record yet (R7): a record from its coin conflicts with
+        // any other record from it.
+        let found = FamilyJoin { record: None, record_coin: Some("p1:0".into()), pay: Some("p1".into()), pay_ins: vec!["a:0".into()] };
+        assert!(conflicts_with_every(&from_coin, &[found]).is_ok());
+    }
+
+    #[test]
+    fn a_join_again_is_planned_from_its_family_s_coins() {
+        let fee = StakeFee::at_node_rate(100_000_000).unwrap();
+        let costs = pool_costs(&fee);
+        let txid = |b: u8| Txid::from_slice(&[b; 32]).unwrap();
+        let k = KeyCoin { txid: txid(1), vout: 0, value: costs.join_payment(&fee) };
+        let payout = KeyCoin { txid: txid(2), vout: 0, value: costs.least_join_coin() };
+        let ins = vec![lwk_wollet::elements::OutPoint::new(txid(3), 1)];
+        // No family: a first join may use a coin at the staking address.
+        assert_eq!(plan_join_in(&[payout.clone()], None, &fee).unwrap().shape.coin, Some(payout.clone()));
+        // The family's payment readable: its record coin, whole; never the payout.
+        let readable = FamilyAnchor { record_coin: Some(k.clone()), has_pay: true, pay_readable: true, pay_ins: ins.clone() };
+        let p = plan_join_in(&[payout.clone()], Some(&readable), &fee).unwrap();
+        assert_eq!((p.shape.coin, p.shape.payment, p.forced.len()), (Some(k.clone()), 0, 0));
+        // Its record coin too small at today's figures: a payment that spends it.
+        let small = KeyCoin { value: costs.least_record(), ..k.clone() };
+        let p = plan_join_in(&[payout.clone()], Some(&FamilyAnchor { record_coin: Some(small), ..readable.clone() }), &fee).unwrap();
+        assert_eq!((p.shape.coin, p.forced), (None, vec![lwk_wollet::elements::OutPoint::new(k.txid, k.vout)]));
+        // Its record coin cannot be read: nothing is planned.
+        assert!(plan_join_in(&[], Some(&FamilyAnchor { record_coin: None, ..readable.clone() }), &fee).is_err());
+        // The payment read nowhere: a payment spending the same coins.
+        let lost = FamilyAnchor { pay_readable: false, ..readable };
+        let p = plan_join_in(&[payout], Some(&lost), &fee).unwrap();
+        assert_eq!((p.shape.coin, p.forced), (None, ins));
     }
 
     /// A step the network refused because an earlier one spending the same coin still waits is
@@ -3091,7 +3411,7 @@ mod tests {
     /// staking key's coin.
     #[test]
     fn refusals_are_in_plain_words() {
-        for t in [MOVE_UNAFFORDABLE, LEAVE_UNAFFORDABLE, STEP_CHANGED, JOIN_HALF, PAYMENT_NOT_TAKEN, JOIN_PAYMENT_UNKNOWN, JOIN_PAYMENT_WAITING, POOL_STEP_NOT_REPLACED, COINS_ARRIVING, COINS_CONFIDENTIAL, EARLIER_WAITS] {
+        for t in [MOVE_UNAFFORDABLE, LEAVE_UNAFFORDABLE, STEP_CHANGED, POOL_STEP_NOT_REPLACED, COINS_ARRIVING, COINS_CONFIDENTIAL, EARLIER_WAITS] {
             for w in ["atom", "record", "staking key"] {
                 assert!(!t.to_lowercase().contains(w), "{t:?} says {w}");
             }

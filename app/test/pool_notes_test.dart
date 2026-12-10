@@ -14,7 +14,13 @@ String sig(String b) => '02${b * 32}';
 final kKey = sig('99');
 
 core.StakingStateRead st({core.DelegationRecord? live, core.WaitingRecordInfo? waiting, int tip = 100}) =>
-    core.StakingStateRead(live: live, waiting: waiting, tip: tip);
+    core.StakingStateRead(live: live, waiting: waiting, tip: tip, steps: const []);
+
+/// What ended a note, without the height of the reading that saw it.
+Map<String, dynamic>? endedOf(MapNoteStore notes) {
+  final e = stored(notes).single['ended'] as Map?;
+  return e == null ? null : (Map<String, dynamic>.from(e)..remove('at'));
+}
 
 core.DelegationRecord record(String signer, {String txid = 'r1'}) => core.DelegationRecord(
     txid: txid * 32, vout: 0, value: BigInt.from(100000), signer: signer, confirmed: true);
@@ -66,7 +72,7 @@ void main() {
       final notes = await joinNoted();
       final mined = await readWith(st(live: record(sig('aa')), tip: 400), notes: notes, mined: {'j1'});
       expect(mined.phase, PoolPhase.inPool);
-      expect(stored(notes).single['ended'], {'by': 'j1'});
+      expect(endedOf(notes), {'by': 'j1'});
       final replaced = await readWith(st(waiting: waitingJoin('j1'), tip: 399), notes: notes, known: {'j1'});
       expect(replaced.canJoin, isFalse);
       expect(replaced.phase, PoolPhase.waiting);
@@ -74,7 +80,7 @@ void main() {
       expect(stored(notes).single['txid'], 'j1');
       final again = await readWith(st(live: record(sig('aa')), tip: 401), notes: notes, mined: {'j1'});
       expect(again.waiting, isNull);
-      expect(stored(notes).single['ended'], {'by': 'j1'});
+      expect(endedOf(notes), {'by': 'j1'});
     });
 
     test('mined and gone from the explorer altogether: waiting again, never "no pool"', () async {
@@ -122,12 +128,12 @@ void main() {
       expect(unreadable.phase, PoolPhase.unknown, reason: 'an ending read again that cannot be read');
     });
 
-    test('an ending is kept until the kit\'s ceiling, then goes', () async {
+    test('an ended family is kept for 10,080 blocks after the reading that saw its ending, then goes', () async {
       final notes = await joinNoted();
       await readWith(st(live: record(sig('aa')), tip: 400), notes: notes, mined: {'j1'});
-      await readWith(st(live: record(sig('aa')), tip: 356 + kMaxExpiryBlocks), notes: notes, mined: {'j1'});
+      await readWith(st(live: record(sig('aa')), tip: 400 + kEndedKeptBlocks), notes: notes, mined: {'j1'});
       expect(stored(notes), hasLength(1));
-      await readWith(st(live: record(sig('aa')), tip: 357 + kMaxExpiryBlocks), notes: notes, mined: {'j1'});
+      await readWith(st(live: record(sig('aa')), tip: 401 + kEndedKeptBlocks), notes: notes, mined: {'j1'});
       expect(notes.get(kPoolNotesKey), isNull);
     });
 
@@ -141,57 +147,30 @@ void main() {
       expect(stored(notes), hasLength(2));
       expect(stored(notes).every((n) => n['ended'] == null), isTrue);
       expect(s.canJoin || s.canMoveOrLeave, isFalse);
-      expect(s.waiting!.txid, 'm1', reason: 'the newer step\'s state');
-      expect(s.waiting!.moves, isTrue);
-      // What the screen shows there (said in the hand-back).
+      expect((s.row, s.pool), (PoolRow.stepWaiting, sig('bb')), reason: 'the move, the first row that fits');
       // ignore: avoid_print
-      print('two notes waiting, the screen shows: ${poolStateLine(s)}');
+      print('two notes waiting, the screen shows: ${rowWords(s)}');
     });
 
-    test('a note that did not name its coin: taken from its transaction; unreadable: no way out', () async {
+    test('a note that did not name its coin: taken from its transaction', () async {
       final notes = await joinNoted(coin: null);
       final found = await readWith(st(tip: 600), notes: notes, firstInputs: {'j1': 'cc:0'});
       expect(stored(notes).single['coin'], 'cc:0');
-      expect(found.unsureJoin, isTrue, reason: 'past its last block, unknown: the way out, its coin known');
+      expect(found.family.single.recordCoin, 'cc:0');
       final blind = await joinNoted(coin: null);
       final s = await readWith(st(tip: 600), notes: blind);
-      expect(s.unsure, isTrue);
-      expect(s.unsureJoin, isFalse, reason: 'no way-out sentence or button');
-      expect(unsureLine(s), isNull);
-      expect(poolStateLine(s), contains('at the latest'), reason: 'it says the date pool steps wait until');
+      expect(s.row, PoolRow.joinUnseen, reason: 'still live: never dropped for what it does not name');
     });
   });
 
   group('a join\'s note guards its record', () {
-    for (final record in core.StepOutcome.values) {
-      for (final payment in core.StepOutcome.values) {
-        final kept = record == core.StepOutcome.accepted || record == core.StepOutcome.unknown;
-        test('payment ${payment.name}, record ${record.name}: the note ${kept ? 'kept' : 'forgotten'}', () {
-          expect(joinNoteKept(record), kept);
-        });
-      }
-    }
-
-    test('the Stake screen\'s join follows that table', () {
-      final src = File('lib/src/screens/stake_screen.dart').readAsStringSync();
-      final a = src.indexOf('Future<bool> _delegate() async {');
-      final body = src.substring(a, src.indexOf('\n  }\n', a));
-      final error = body.indexOf('} catch (_) {', body.indexOf('out = await core.sendJoin('));
-      final errorPath = body.substring(error, body.indexOf('rethrow;', error));
-      expect(errorPath.contains('await forgetUnsent(notes, key: key);'), isTrue, reason: 'an error: nothing was built');
-      final rule = body.indexOf('if (!joinNoteKept(out.recordOutcome)) {');
-      expect(rule, greaterThan(error));
-      final notKept = body.substring(rule, body.indexOf('return false;', rule));
-      expect(notKept.contains('await forgetUnsent(notes, key: key);'), isTrue, reason: 'a record in no node: forgotten');
-    });
-
     test('authenticated, built and signed, noted whole, and only then sent: exactly what was built', () {
       final src = File('lib/src/screens/stake_screen.dart').readAsStringSync();
       final a = src.indexOf('Future<bool> _delegate() async {');
       final body = src.substring(a, src.indexOf('\n  }\n', a));
-      final build = body.indexOf('final built = await _buildJoin(m, target, plan, now);');
+      final build = body.indexOf('final built = await _buildJoin(m, target, plan, now, family);');
       final note = body.indexOf('await noteBuiltJoin(notes, key: key, signer: target, at: _state?.tip, built: built);');
-      final send = body.indexOf('out = await core.sendJoin(mnemonic: m, esploraUrl: Backend.esplora, built: built);');
+      final send = body.indexOf('final out = await core.sendJoin(mnemonic: m, esploraUrl: Backend.esplora, built: built, family: family);');
       expect([build, note, send].every((i) => i >= 0), isTrue);
       expect(build < note && note < send, isTrue);
       expect(body.contains("txid: ''"), isFalse, reason: 'no note without its transaction');
@@ -236,7 +215,7 @@ void main() {
       final notes = await paid();
       final s = await readWith(st(tip: 400), notes: notes, spentBy: 'w1', inBlock: true);
       expect(s.canJoin, isTrue);
-      expect(stored(notes).single['ended'], {'by': 'w1', 'coin': 'pi:0'});
+      expect(endedOf(notes), {'by': 'w1', 'coin': 'pi:0', 'other': true});
       expect(s.notice, isTrue, reason: 'this wallet spent the coin it needed');
     });
 
@@ -248,7 +227,7 @@ void main() {
           notes: notes, spentByCoin: {'pi:0': 'w1', 'p1:0': null}, inBlockFor: {'w1|pi:0': true, 'w1|p1:0': false});
       expect(s.canJoin, isTrue, reason: 'still in a block');
       expect(s.notice, isFalse, reason: 'the ending stands: its notice was said, and is not said again');
-      expect(stored(notes).single['ended'], {'by': 'w1', 'coin': 'pi:0'});
+      expect(endedOf(notes), {'by': 'w1', 'coin': 'pi:0', 'other': true});
     });
 
     test('that block replaced: the note waits again', () async {
@@ -273,7 +252,8 @@ void main() {
       // be meaningless; the way out spends the payment's coins instead.
       // An explorer that cannot answer for a coin of a transaction it does not hold.
       final s = await readWith(st(tip: 600), notes: notes, spentByCoin: {'p1:0': 'unreadable', 'pi:0': null});
-      expect(s.unsureJoin, isTrue, reason: 'past its last block: the way out, its coins known');
+      expect(s.row, PoolRow.joinUnseen);
+      expect(s.family.single.payIns, ['pi:0']);
     });
   });
 
@@ -286,19 +266,18 @@ void main() {
       final s = await readWith(st(tip: 399), notes: notes);
       expect(s.phase, isNot(PoolPhase.leaving));
       expect(s.canJoin, isFalse, reason: 'the join may still be mined');
-      expect(poolStateLine(s), isNot(contains('makes blocks through this pool')));
+      expect(s.row, PoolRow.stepUnseen, reason: 'the first row that fits: the leave, read nowhere');
+      expect(s.canMoveOrLeave, isFalse, reason: 'no membership to spend: the step is refused if tried');
+      expect(rowWords(s).join(' '), isNot(contains('makes blocks through this pool')));
     });
 
-    test('a refused step restores notes kept the earlier way too', () async {
+    test('a note kept the earlier way is read into the list, and a new step is kept beside it', () async {
       final notes = MapNoteStore();
       await notes.set(kLastRecordKey,
           jsonEncode({'key': kKey, 'txid': 'm1', 'expiry': 500, 'kind': 'move', 'signer': sig('bb'), 'coin': 'cc:0', 'at': 356}));
-      final before = notesSnapshot(notes);
       await noteSent(notes, key: kKey, txid: 'm2', kind: 'move', signer: sig('bb'), coin: 'cc:0', at: 400);
-      await restoreNote(notes, before);
-      expect(stored(notes).single['txid'], 'm1');
-      final src = File('lib/src/screens/stake_screen.dart').readAsStringSync();
-      expect('final before = notesSnapshot(notes);'.allMatches(src).length, 2, reason: 'move and leave');
+      expect(stored(notes).map((n) => n['txid']), ['m1', 'm2']);
+      expect(notes.get(kLastRecordKey), isNull);
     });
 
     test('a cap outlives a block that may be replaced, until the ceiling', () {

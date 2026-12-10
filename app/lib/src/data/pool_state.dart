@@ -1,9 +1,9 @@
-/// Where this wallet stands with pools, read from the chain and the mempool, never from its own
-/// storage: in a pool; leaving one; a join or a move of this key waiting for the network; in no
-/// pool; or could not read. Pool steps are offered only in "none" (Join) and "in a pool" with
-/// nothing waiting (Move, Leave); taking a stake back and returning it stay available in every
-/// state. A note is kept for each step this wallet sends, as a guard (a reading that does not show
-/// it yet still waits) and for one sentence afterwards when the step ended without being mined.
+/// Where this wallet stands with pools, read from the chain and the mempool, and the notes of the
+/// steps it sent. The rule is one text for the three Sequentia wallets (the staking rule "join again
+/// from the same coins"): a note is written whole before anything is sent and kept until a block
+/// ends it (R1, R2); notes that share a coin are one family, and a join made while its family is
+/// live is built from the family's coins so that at most one of its records can ever be in a block
+/// (R3); the screen shows the first row of R4 that fits what the wallet can read.
 library;
 
 import 'dart:convert';
@@ -13,81 +13,119 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../rust/api.dart' as core;
 
 /// The height from which this network's nodes drop a record whose statement expired. Unknown
-/// (null) for the testnet until the release sets it: then no time is ever promised for a waiting
-/// record. A chain with the rule from its first block would carry 1.
+/// (null) for the testnet until the release sets it. A chain with the rule from its first block
+/// would carry 1.
 const int? kStatementsBindHeight = null;
 
+/// Where the wallet stands, coarsely, for the parts of the app that need no more: the idle
+/// question, and the balance's count of a record.
 enum PoolPhase { inPool, leaving, waiting, none, unknown }
 
-/// A record of this key waiting for the network: its pool, its expiry (from its own statement),
-/// whether it moves (else joins), and whether the explorer shows it yet (false: only the note).
+/// The rows of R4, in the order they are tried: the first that fits is shown.
+enum PoolRow {
+  /// 1. The reading failed.
+  couldNotRead,
+
+  /// 2. A move or a leave of this wallet is in the mempool.
+  stepWaiting,
+
+  /// 3. A move or a leave was noted, its note is live, and it can be read nowhere.
+  stepUnseen,
+
+  /// 4. A record of this wallet is in a block.
+  inPool,
+
+  /// 5. A join's record is in the mempool.
+  joining,
+
+  /// 6. A live family whose record can be read nowhere, where the statements rule binds and its
+  /// last block has passed.
+  notInTime,
+
+  /// 7. A live family whose payment is in a block, its record nowhere.
+  paymentInBlock,
+
+  /// 8. A live family whose payment is in the mempool, its record nowhere.
+  paymentWaiting,
+
+  /// 9. A live family, nothing of it in the mempool or in a block.
+  joinUnseen,
+
+  /// 10. No live family, not in a pool.
+  notInPool,
+}
+
+/// A record of this key waiting in the mempool, as the explorer shows it: its pool, its expiry,
+/// whether it moves (else joins), and what it holds.
 class WaitingStep {
-  const WaitingStep(
-      {required this.signer, this.expiry, required this.moves, this.unseen = false, this.txid = '', this.vout = 0, this.value});
+  const WaitingStep({required this.signer, this.expiry, required this.moves, this.txid = '', this.vout = 0, this.value});
   final String txid;
   final int vout;
-
-  /// What the record holds, as the explorer shows it (null when only the note knows it).
   final BigInt? value;
   final String signer;
   final int? expiry;
   final bool moves;
-  final bool unseen;
 }
 
 class PoolState {
-  const PoolState(this.phase, {this.record, this.waiting, this.tip, this.notice = false, this.unsureUntil, this.wayOut = true});
-  final PoolPhase phase;
+  const PoolState(this.row,
+      {this.record, this.waiting, this.tip, this.notice = false, this.pool, this.stepKind, this.family = const []});
 
-  /// The step noted is past the last block it could be in, is not in a block, and the explorer does
-  /// not show it: this wallet cannot tell whether the network still has it. Pool steps wait until
-  /// this height at the latest (the kit's ceiling past the tip it was sent at). A move or a leave
-  /// may then be done again: it spends the same membership, so at most one can be in a block.
-  final int? unsureUntil;
-  bool get unsure => unsureUntil != null;
+  /// The row of R4 shown.
+  final PoolRow row;
 
-  /// Whether the step noted names a coin whose spending is seen to end it (the coin its record
-  /// spends, or for a join funded by its own payment, the coins that payment spends): only then is
-  /// a way out offered for a join this wallet cannot tell the fate of.
-  final bool wayOut;
-
-  /// The membership in force (in a pool, or being left).
+  /// The membership in force (rows 3 and 4), or being left.
   final core.DelegationRecord? record;
 
-  /// A record of this key waiting (the phase is waiting, or in a pool with another device's join waiting).
+  /// A record of this key in the mempool, as the explorer shows it.
   final WaitingStep? waiting;
   final int? tip;
 
-  /// A step this wallet sent ended without being mined: said once ([takeNotice]).
+  /// A family ended because its coins went to another transaction of this wallet: said once.
   final bool notice;
 
-  bool get canJoin => phase == PoolPhase.none;
-  bool get canMoveOrLeave =>
-      record != null &&
-      ((phase == PoolPhase.inPool && (waiting == null || (unsure && waiting!.moves && waiting!.unseen))) ||
-          (phase == PoolPhase.leaving && unsure));
+  /// The pool the row names.
+  final String? pool;
 
-  /// A join this wallet cannot tell the fate of: it ends at once when the wallet's tSEQ is sent to
-  /// itself, which spends the coin the join needs.
-  bool get unsureJoin => unsure && wayOut && phase == PoolPhase.waiting && waiting != null && !waiting!.moves;
+  /// Rows 2 and 3: "move" or "leave".
+  final String? stepKind;
+
+  /// Rows 6 to 9: the live family's joins, as a join made again needs them (the newest last).
+  final List<core.FamilyJoin> family;
+
+  PoolPhase get phase => switch (row) {
+        PoolRow.couldNotRead => PoolPhase.unknown,
+        PoolRow.stepWaiting => stepKind == 'leave' ? PoolPhase.leaving : PoolPhase.inPool,
+        PoolRow.stepUnseen || PoolRow.inPool => PoolPhase.inPool,
+        PoolRow.notInPool => PoolPhase.none,
+        _ => PoolPhase.waiting,
+      };
+
+  /// Row 10: Join.
+  bool get canJoin => row == PoolRow.notInPool;
+
+  /// Rows 6 to 9: Join again, or another pool, from the family's coins.
+  bool get canJoinAgain =>
+      row == PoolRow.notInTime || row == PoolRow.paymentInBlock || row == PoolRow.paymentWaiting || row == PoolRow.joinUnseen;
+
+  /// Rows 3 and 4: Move and Leave (row 3: again).
+  bool get canMoveOrLeave => (row == PoolRow.inPool || row == PoolRow.stepUnseen) && record != null;
 }
 
-/// The notes: the steps (records, leaves) this wallet sent, and the notice that the network dropped
-/// one. Each belongs to one staking key, kept beside it: another wallet's are ignored, and all are
-/// cleared when the wallet is removed ([clearNotes]). A note the chain ended (its record in a block,
-/// or its coin spent by another transaction in a block) is kept, marked with what ended it, until
-/// the kit's ceiling, and is active again whenever a reading no longer finds that in a block.
+/// The notes: the steps (joins, moves, leaves) this wallet sent, and those of this key it found in
+/// the mempool (R7). Each belongs to one staking key: another wallet's are ignored, and all are
+/// cleared when the wallet is removed ([clearNotes]). A note is kept until a block ends it.
 const kPoolNotesKey = 'seq.staking.poolNotes';
 const kPoolNoticeKey = 'seq.staking.poolNotice';
 
 /// Where a single note was kept before notes were a list: read once into the list.
 const kLastRecordKey = 'seq.staking.lastRecord';
 
-/// The furthest past the tip a record's expiry can be (the kit's ceiling,
-/// `RECORD_STATEMENT_MAX_EXPIRY_BLOCKS`): a note claiming more is taken as passed.
-const kMaxExpiryBlocks = 10080;
+/// How long an ended family is kept after the block that ended its last note, in blocks.
+const kEndedKeptBlocks = 10080;
 
-/// Where the note lives: SharedPreferences in the app, a map in the tests.
+/// Where the notes live: SharedPreferences in the app, a map in the tests. A write that fails
+/// throws, so a step whose note was not written is not sent.
 abstract class NoteStore {
   String? get(String key);
   Future<void> set(String key, String? value);
@@ -100,15 +138,26 @@ class PrefsNoteStore implements NoteStore {
   @override
   String? get(String key) => _p.getString(key);
   @override
-  Future<void> set(String key, String? value) => value == null ? _p.remove(key) : _p.setString(key, value);
+  Future<void> set(String key, String? value) => written(value == null ? _p.remove(key) : _p.setString(key, value));
+
+  /// A write's answer: a write the store refused throws, so the step that needed it is not sent.
+  static Future<void> written(Future<bool> write) async {
+    if (!await write) throw StateError('the note of this step could not be written, so nothing was sent');
+  }
 }
 
 class MapNoteStore implements NoteStore {
   final Map<String, String> v = {};
+
+  /// Set to make every write fail, as a full or broken store does.
+  bool failWrites = false;
   @override
   String? get(String key) => v[key];
   @override
-  Future<void> set(String key, String? value) async => value == null ? v.remove(key) : v[key] = value;
+  Future<void> set(String key, String? value) async {
+    if (failWrites) throw StateError('the note of this step could not be written, so nothing was sent');
+    value == null ? v.remove(key) : v[key] = value;
+  }
 }
 
 /// The notes as stored, a note kept the earlier way included.
@@ -127,24 +176,51 @@ Future<void> _writeNotes(NoteStore notes, List<Map<String, dynamic>> list) async
   if (notes.get(kLastRecordKey) != null) await notes.set(kLastRecordKey, null);
 }
 
-bool _sent(Map<String, dynamic> n) => '${n['txid']}'.isNotEmpty && n['txid'] != null;
+bool _sent(Map<String, dynamic> n) => '${n['txid']}'.isNotEmpty && n['txid'] != null && n['txid'] != 'null';
 
-/// The newest note of [key] that the chain has not ended, by its place in [list].
-int? _newestActive(List<Map<String, dynamic>> list, String key) {
-  for (var i = list.length - 1; i >= 0; i--) {
-    if (list[i]['key'] == key && list[i]['ended'] == null) return i;
+/// Every coin a note's step spends, with the transaction that spends it: the record's coin by the
+/// record (one not yet known, by the note itself), the payment's coins by the payment.
+Map<String, String> _spendsOf(Map<String, dynamic> n, int index) => {
+      for (final c in ((n['payIns'] as List?) ?? const []).map((e) => '$e')) c: '${n['pay']}',
+      if (n['coin'] is String) n['coin'] as String: _sent(n) ? '${n['txid']}' : 'note $index',
+    };
+
+/// Whether two notes' steps conflict: two different transactions, one of each, spend the same
+/// coin. A coin reached through one and the same payment is no conflict.
+bool _conflict(Map<String, String> a, Map<String, String> b) => a.entries.any((e) => b[e.key] != null && b[e.key] != e.value);
+
+/// The families among [list]'s notes of [key]: groups of note indices whose steps conflict,
+/// directly or through another note.
+List<List<int>> _families(List<Map<String, dynamic>> list, String key) {
+  final idx = [for (var i = 0; i < list.length; i++) if (list[i]['key'] == key) i];
+  final parent = {for (final i in idx) i: i};
+  int find(int i) => parent[i] == i ? i : (parent[i] = find(parent[i]!));
+  final spends = {for (final i in idx) i: _spendsOf(list[i], i)};
+  for (final a in idx) {
+    for (final b in idx) {
+      if (a < b && _conflict(spends[a]!, spends[b]!)) parent[find(a)] = find(b);
+    }
   }
-  return null;
+  final groups = <int, List<int>>{};
+  for (final i in idx) {
+    groups.putIfAbsent(find(i), () => []).add(i);
+  }
+  return groups.values.toList();
 }
 
-/// Keep the note of a step of the staking key [key], written before it is sent: its transaction
-/// (empty while not yet known), its expiry (null for a leave, or not yet known), its kind, the
-/// coin it spends ([coin], `txid:vout`), the tip it was sent at ([at]), the earlier steps of
-/// this wallet that spend the same coin ([prior], from [priorSteps]): whichever of them is in a
-/// block ends the note, with no notice; and for a join funded by its own payment, that payment
-/// ([pay]) and the coins it spends ([payIns]). It takes the place of the newest active note of [key]
-/// when that one was not sent yet or spends the same coin (the step it does again); otherwise it
-/// is kept beside the others.
+/// A join note as a join made again names it ([core.FamilyJoin]).
+core.FamilyJoin familyJoinOf(Map<String, dynamic> n) => core.FamilyJoin(
+      record: _sent(n) ? '${n['txid']}' : null,
+      recordCoin: n['coin'] is String ? n['coin'] as String : null,
+      pay: n['pay'] is String && (n['pay'] as String).isNotEmpty ? n['pay'] as String : null,
+      payIns: ((n['payIns'] as List?) ?? const []).map((e) => '$e').toList(),
+    );
+
+/// Keep the note of a step of the staking key [key], written whole before anything is sent (R1):
+/// its transaction, its last block ([expiry]; none for a leave), its kind, the coin it spends
+/// ([coin], `txid:vout`), the tip it was sent at ([at]), and for a join with a payment, that
+/// payment ([pay]) and the coins it spends ([payIns]). Each note is kept beside the others; a write
+/// that fails throws, and then nothing is sent.
 Future<void> noteSent(NoteStore notes,
     {required String key,
     required String txid,
@@ -153,11 +229,10 @@ Future<void> noteSent(NoteStore notes,
     required String signer,
     String? coin,
     int? at,
-    List<String> prior = const [],
     String? pay,
     List<String> payIns = const []}) async {
   final list = _notesIn(notes);
-  final note = {
+  list.add({
     'key': key,
     'txid': txid,
     'expiry': expiry,
@@ -165,22 +240,15 @@ Future<void> noteSent(NoteStore notes,
     'signer': signer,
     'coin': coin,
     'at': at,
-    if (prior.isNotEmpty) 'prior': prior,
     'pay': ?pay,
     if (payIns.isNotEmpty) 'payIns': payIns,
-  };
-  final i = _newestActive(list, key);
-  if (i != null && (!_sent(list[i]) || (coin != null && list[i]['coin'] == coin))) {
-    list[i] = note;
-  } else {
-    list.add(note);
-  }
+  });
   await _writeNotes(notes, list);
 }
 
 /// The note of a join built and signed, written whole before anything of it is sent ([built]): the
-/// record's id, its expiry and the coin it spends, and for a join funded by its own payment, the
-/// payment's id and the coins it spends. Whatever happens after, the chain's facts can end it.
+/// record's id, its last block and the coin it spends, and for a join funded by its own payment,
+/// the payment's id and the coins it spends.
 Future<void> noteBuiltJoin(NoteStore notes,
         {required String key, required String signer, required int? at, required core.JoinBuilt built}) =>
     noteSent(notes,
@@ -194,44 +262,13 @@ Future<void> noteBuiltJoin(NoteStore notes,
         pay: built.paymentTxid,
         payIns: built.paymentCoins);
 
-/// The earlier steps of the staking key [key] that spend [coin], as the newest active note has
-/// them: the step noted, and those it was itself done again for. Empty when it is another coin's.
-List<String> priorSteps(NoteStore notes, {required String key, required String coin}) {
-  final list = _notesIn(notes);
-  final i = _newestActive(list, key);
-  if (i == null || list[i]['coin'] != coin) return const [];
-  final n = list[i];
-  return [
-    ...((n['prior'] as List?) ?? const []).map((e) => '$e'),
-    if (_sent(n) && n['txid'] != 'null') '${n['txid']}',
-  ];
-}
+/// A family's end, said once: its coins went to another transaction of this wallet.
+enum PoolNotice { spent }
 
-/// The notes as stored now, wherever they are kept, for [restoreNote].
-String? notesSnapshot(NoteStore notes) {
-  final list = _notesIn(notes);
-  return list.isEmpty ? null : jsonEncode(list);
-}
-
-/// The notes as they were before a step that the network refused ([notesSnapshot] then): the
-/// earlier step they guarded still may be out, so its note stays.
-Future<void> restoreNote(NoteStore notes, String? raw) async {
-  await notes.set(kPoolNotesKey, raw);
-  if (notes.get(kLastRecordKey) != null) await notes.set(kLastRecordKey, null);
-}
-
-/// A step's ending, said once: the network dropped it at its expiry ([dropped]), or another
-/// transaction of this wallet spent the coin it needed ([spent]).
-enum PoolNotice { dropped, spent }
-
-/// The notice, said once: the first time after a step of the staking key [key] ended without being
-/// mined, which ending; null when there is none to say. A notice that belongs to a note's ending
-/// ([PoolNotice.spent]) is withdrawn when that ending is undone (see [readPoolState]).
+/// The notice, said once: the first time after a join family of the staking key [key] ended because
+/// its coins went to another transaction of this wallet; null when there is none to say. A notice
+/// is withdrawn when its ending is undone (see [readPoolState]).
 Future<PoolNotice?> takeNotice(NoteStore notes, {required String key}) async {
-  if (notes.get(kPoolNoticeKey) == key) {
-    await notes.set(kPoolNoticeKey, null);
-    return PoolNotice.dropped;
-  }
   final list = _notesIn(notes);
   for (final n in list) {
     if (n['key'] == key && n['notice'] == 'spent' && n['told'] != true) {
@@ -243,32 +280,13 @@ Future<PoolNotice?> takeNotice(NoteStore notes, {required String key}) async {
   return null;
 }
 
-/// Whether a notice that a step's coin was spent ([PoolNotice.spent]) still stands for the staking
-/// key [key], said or not: once its ending is undone it is withdrawn.
+/// Whether the notice of a family's end still stands for [key], said or not: once its ending is
+/// undone it is withdrawn.
 bool spentNoticeStands(NoteStore notes, {required String key}) =>
     _notesIn(notes).any((n) => n['key'] == key && n['notice'] == 'spent');
 
-/// Whether a notice of the staking key [key] waits to be said.
 bool _noticeWaits(NoteStore notes, String key) =>
-    notes.get(kPoolNoticeKey) == key ||
     _notesIn(notes).any((n) => n['key'] == key && n['notice'] == 'spent' && n['told'] != true);
-
-/// A step whose record is in no node (never sent, or refused): its note goes, as it never was.
-Future<void> forgetUnsent(NoteStore notes, {required String key}) async {
-  final list = _notesIn(notes);
-  final i = _newestActive(list, key);
-  if (i == null) return;
-  list.removeAt(i);
-  await _writeNotes(notes, list);
-}
-
-/// Whether a join's note is kept, by what became of its record ([record]): a record the network
-/// refused, or one never handed to it, is in no node, so nothing is guarded and the note is
-/// forgotten at once, whatever became of the payment (a payment that went out is an ordinary coin
-/// of this wallet at its staking address, which the next join uses). A record taken, or one whose
-/// answer was lost, may be mined: its note is kept, and ends only by the chain's facts.
-bool joinNoteKept(core.StepOutcome record) =>
-    record == core.StepOutcome.accepted || record == core.StepOutcome.unknown;
 
 /// The wallet was removed: nothing of its pool steps stays.
 Future<void> clearNotes(NoteStore notes) async {
@@ -277,22 +295,27 @@ Future<void> clearNotes(NoteStore notes) async {
   await notes.set(kPoolNoticeKey, null);
 }
 
+/// What one note's reading found.
+class _Read {
+  bool live = false;
+  bool known = false;
+  bool mined = false;
+  bool payKnown = false;
+  bool payMined = false;
+}
+
 /// [PoolState] from the core's reading ([read]: `core.stakingState`) and the notes of the staking
 /// key [key], checked against the explorer ([status]: `core.txStatus`, (known, mined); [spender]:
-/// `core.coinSpender`, who spends a coin; [spentInBlock]: `core.spenderInBlock`, whether that
-/// spender, read and found to spend the coin, names a block; [firstInput]: `core.firstInput`, the
-/// coin a transaction spends first). Any lookup that fails: unknown.
+/// `core.coinSpender`; [spentInBlock]: `core.spenderInBlock`, whether that spender, read and found
+/// to spend the coin, names a block; [firstInput]: `core.firstInput`). Any lookup that fails: row 1.
 ///
-/// A note is written before a step is sent, so it covers a step that may be out. It keeps the
-/// record waiting, so no fresh pool step is offered, until a reading shows how it ended: its record
-/// in a block; or its coin spent by another transaction that is in a block (read on every reading,
-/// the spender corroborated); or, where this network's nodes drop a record at its expiry
-/// ([bindHeight] known and reached), the expiry reached; at the latest, the kit's ceiling past the
-/// tip it was sent at. An ending by a block is kept and read again on every reading: a block can
-/// be replaced (every block follows a Bitcoin block), and then the note is active again exactly as
-/// it was. A leave the explorer holds reads as leaving. A record the network dropped at its expiry
-/// is said once, by the reading that removes its note. Where several notes are active, the newest
-/// one's state shows and each guards.
+/// R7: a step of this key that the reading finds in the mempool, spending only this wallet's coins
+/// and named by no note, is written as a note. R2: a note is ended only by a block (its record in
+/// one; the coin its record spends spent by another transaction in one; or, while its payment is in
+/// none, one of the payment's coins spent so), and every ending is read again at every reading: when
+/// its block is replaced, the note is live again. Nothing else ends a note. A family whose notes are
+/// all ended is pruned [kEndedKeptBlocks] after the reading that saw its last ending. R4: the first
+/// row that fits is returned.
 Future<PoolState> readPoolState({
   required String key,
   required Future<core.StakingStateRead> Function() read,
@@ -307,43 +330,46 @@ Future<PoolState> readPoolState({
   try {
     r = await read();
   } catch (_) {
-    return const PoolState(PoolPhase.unknown);
+    return const PoolState(PoolRow.couldNotRead);
   }
-  WaitingStep? waitingOf(core.WaitingRecordInfo? w) =>
-      w == null
-          ? null
-          : WaitingStep(txid: w.txid, signer: w.signer, expiry: w.expiry, moves: w.moves, vout: w.vout, value: w.value);
-  var state = r.live != null
-      ? PoolState(PoolPhase.inPool, record: r.live, waiting: waitingOf(r.waiting), tip: r.tip)
-      : r.waiting != null
-          ? PoolState(PoolPhase.waiting, waiting: waitingOf(r.waiting), tip: r.tip)
-          : PoolState(PoolPhase.none, tip: r.tip);
   final raw = notes.get(kPoolNotesKey) ?? notes.get(kLastRecordKey);
   final list = _notesIn(notes);
-  if (raw != null && list.isEmpty) await _writeNotes(notes, list);
-  final drop = <int>{};
   var changed = false;
-  var dropped = false;
-  // The newest active note's waiting step, and every active note's transaction: where the reading
-  // shows an older step of this wallet waiting, the newer one's state is shown.
-  WaitingStep? newest;
-  final active = <String>{};
+  // R7: steps of this key in the mempool, spending only this wallet's coins, that no note names.
+  for (final s in r.steps) {
+    final named = list.any((n) => n['key'] == key && (n['txid'] == s.txid || n['pay'] == s.txid));
+    if (named) continue;
+    final payment = s.kind == 'payment';
+    list.add({
+      'key': key,
+      'txid': payment ? '' : s.txid,
+      'expiry': null,
+      'kind': payment ? 'join' : s.kind,
+      'signer': s.signer ?? r.live?.signer ?? '',
+      'coin': s.coin,
+      'at': r.tip,
+      if (payment) 'pay': s.txid,
+      if (s.payIns.isNotEmpty) 'payIns': s.payIns,
+      'found': true,
+    });
+    changed = true;
+  }
+  final families = _families(list, key);
+  final familyOf = <int, List<int>>{for (final f in families) for (final i in f) i: f};
+  final reads = <int, _Read>{};
   for (var i = list.length - 1; i >= 0; i--) {
     final note = list[i];
     if (note['key'] != key) continue;
     final txid = '${note['txid']}';
-    final sent = txid.isNotEmpty && txid != 'null';
+    final sent = _sent(note);
     final kind = '${note['kind']}';
-    final expiry = (note['expiry'] as num?)?.toInt();
-    final at = (note['at'] as num?)?.toInt() ?? (expiry == null ? null : expiry - 144);
-    // Past the kit's ceiling for an expiry, counted from the tip it was sent at, or claiming an
-    // expiry beyond that ceiling: it guards nothing, and an ending kept that long goes too.
-    final pastCeiling =
-        at == null || r.tip > at + kMaxExpiryBlocks || (expiry != null && expiry > at + kMaxExpiryBlocks);
-    if (pastCeiling) {
-      drop.add(i);
-      continue;
-    }
+    final fam = familyOf[i] ?? [i];
+    final familyTxids = {
+      for (final j in fam) ...[
+        if (_sent(list[j])) '${list[j]['txid']}',
+        if (list[j]['pay'] is String) list[j]['pay'] as String,
+      ]
+    };
     // A note written before its coin was named: the coin its own transaction spends first.
     if (note['coin'] is! String && sent && firstInput != null) {
       try {
@@ -356,73 +382,63 @@ Future<PoolState> readPoolState({
     }
     final coin = note['coin'] is String ? (note['coin'] as String).split(':') : null;
     final hasCoin = coin != null && coin.length == 2;
-    // An ending by a block, read again: still in a block, it stands; otherwise the note is active
-    // again exactly as it was.
+    // An ending by a block, read again: still in a block, it stands; otherwise the note is live
+    // again exactly as it was, and the notice its ending gave is withdrawn.
     final ended = note['ended'];
     if (ended is Map) {
       final by = '${ended['by']}';
-      // The coin its spender spent: the note's own, or one its payment spends.
-      final spent = ended['coin'] is String ? (ended['coin'] as String).split(':') : coin;
+      final spentCoin = ended['coin'] is String ? (ended['coin'] as String).split(':') : coin;
       final bool stands;
       try {
         stands = by == txid
             ? (await status(txid)).$2
-            : spent != null && spent.length == 2 && await spentInBlock(by, spent[0], int.tryParse(spent[1]) ?? 0);
+            : spentCoin != null &&
+                spentCoin.length == 2 &&
+                await spentInBlock(by, spentCoin[0], int.tryParse(spentCoin[1]) ?? 0);
       } catch (_) {
-        return const PoolState(PoolPhase.unknown);
+        return const PoolState(PoolRow.couldNotRead);
       }
-      if (stands) continue;
-      // Undone: the note is active again, and the notice its ending gave is withdrawn.
+      if (stands) {
+        if (ended['at'] == null) {
+          ended['at'] = r.tip;
+          changed = true;
+        }
+        continue;
+      }
       note
         ..remove('ended')
         ..remove('notice')
         ..remove('told');
       changed = true;
     }
-    var st = (false, false);
-    if (sent) {
-      try {
-        st = await status(txid);
-      } catch (_) {
-        return const PoolState(PoolPhase.unknown);
+    final rd = _Read();
+    try {
+      if (sent) {
+        final (k, m) = await status(txid);
+        rd
+          ..known = k
+          ..mined = m;
       }
-    }
-    final (known, mined) = st;
-    // A join funded by its own payment: the payment and the coins it spends. While the explorer
-    // does not hold the payment, the record's coin (the payment's output) does not exist to read.
-    final pay = note['pay'] is String && (note['pay'] as String).isNotEmpty ? note['pay'] as String : null;
-    final payIns = ((note['payIns'] as List?) ?? const []).map((e) => '$e').toList();
-    var payKnown = true;
-    var payMined = false;
-    if (pay != null && !mined) {
-      try {
-        (payKnown, payMined) = await status(pay);
-      } catch (_) {
-        return const PoolState(PoolPhase.unknown);
+      final pay = note['pay'] is String && (note['pay'] as String).isNotEmpty ? note['pay'] as String : null;
+      if (pay != null && !rd.mined) {
+        final (k, m) = await status(pay);
+        rd
+          ..payKnown = k
+          ..payMined = m;
       }
-    }
-    final binds = bindHeight != null && r.tip + 1 >= bindHeight && expiry != null;
-    final prior = ((note['prior'] as List?) ?? const []).map((e) => '$e').toSet();
-    // The coin it spends, read on every reading: once another transaction that spends it is in a
-    // block (read, and found to spend it), this step can no longer go through. An explorer that
-    // does not show the step, or shows the coin unspent, may lag, so only that ends it before
-    // records expire.
-    String? by;
-    String? endedCoin;
-    var otherMined = false;
-    if (!mined && hasCoin && payKnown) {
-      try {
+      final payIns = ((note['payIns'] as List?) ?? const []).map((e) => '$e').toList();
+      String? by;
+      String? endedCoin;
+      var otherMined = false;
+      // The coin the record spends (when its payment, if any, can be read): another transaction
+      // that spends it in a block ends the note.
+      if (!rd.mined && hasCoin && (pay == null || rd.payKnown)) {
         by = await spender(coin[0], int.tryParse(coin[1]) ?? 0);
         if (by != null && by != txid) otherMined = await spentInBlock(by, coin[0], int.tryParse(coin[1]) ?? 0);
-      } catch (_) {
-        return const PoolState(PoolPhase.unknown);
       }
-    }
-    // A join's record can never be mined once a coin its payment spends is spent by another
-    // transaction in a block while the payment itself is in no block: the payment, and so the
-    // record, cannot exist. Read on every reading, the spender corroborated.
-    if (!mined && !otherMined && !payMined && payIns.isNotEmpty) {
-      try {
+      // While the payment is in no block, one of its coins spent by another transaction in a block
+      // ends it: the payment, and so the record, cannot exist.
+      if (!rd.mined && !otherMined && !rd.payMined && payIns.isNotEmpty) {
         for (final c in payIns) {
           final parts = c.split(':');
           if (parts.length != 2) continue;
@@ -434,87 +450,102 @@ Future<PoolState> readPoolState({
             break;
           }
         }
-      } catch (_) {
-        return const PoolState(PoolPhase.unknown);
       }
-    }
-    // The last block it could be in: its expiry, or for a leave (which has none) a day past the tip
-    // it was sent at.
-    final last = expiry ?? at + 144;
-    bool? waits;
-    int? unsureUntil;
-    if (mined) {
-      // Mined. (A notice an earlier ending gave was withdrawn when that ending was undone.)
-      note['ended'] = {'by': txid};
-      changed = true;
-    } else if (otherMined) {
-      // Another transaction of this wallet spent its coin: an earlier step done again went through
-      // (nothing to say), or anything else (said once: this wallet spent the coin it needed).
-      note['ended'] = {'by': by, 'coin': ?endedCoin};
-      if (!prior.contains(by) && kind != 'leave') {
-        note
-          ..['notice'] = 'spent'
-          ..['told'] = false;
-      }
-      changed = true;
-    } else if (binds) {
-      if (r.tip < expiry) {
-        waits = true;
+      if (rd.mined) {
+        note['ended'] = {'by': txid, 'at': r.tip};
+        changed = true;
+      } else if (otherMined) {
+        // Its coins went to a transaction outside its family: once the whole family has ended, a
+        // join family says so once (below).
+        note['ended'] = {'by': by, 'coin': ?endedCoin, 'at': r.tip, if (!familyTxids.contains(by) && kind == 'join') 'other': true};
+        changed = true;
       } else {
-        drop.add(i);
-        if (!known && kind != 'leave') dropped = true;
+        rd.live = true;
       }
-    } else {
-      waits = true;
-      if (!known && r.tip >= last) unsureUntil = at + kMaxExpiryBlocks;
+    } catch (_) {
+      return const PoolState(PoolRow.couldNotRead);
     }
-    if (waits == true) {
-      active.add(txid);
-      if (kind != 'leave' && newest == null && active.length == 1) {
-        newest = WaitingStep(txid: txid, signer: '${note['signer']}', expiry: expiry, moves: kind == 'move', unseen: !known);
+    reads[i] = rd;
+  }
+  // A join family ended, every note of it, at least one by a transaction outside it: said once.
+  for (final f in families) {
+    if (f.any((i) => reads[i]?.live ?? false)) {
+      // Live again (an ending undone): a notice its end gave is withdrawn.
+      for (final i in f.where((i) => list[i]['notice'] != null)) {
+        list[i]
+          ..remove('notice')
+          ..remove('told');
+        changed = true;
       }
-      if (kind == 'leave') {
-        // Leaving only while a membership is in force, or the leave itself is in the mempool
-        // (where it hides the membership from the lookups); a leave with neither says nothing.
-        if ((state.phase == PoolPhase.none && known) || state.phase == PoolPhase.inPool) {
-          state = PoolState(PoolPhase.leaving, record: state.record, tip: r.tip, unsureUntil: unsureUntil, wayOut: hasCoin);
-        }
-      } else {
-        final w = WaitingStep(txid: txid, signer: '${note['signer']}', expiry: expiry, moves: kind == 'move', unseen: !known);
-        if (state.phase == PoolPhase.none) {
-          state = PoolState(PoolPhase.waiting,
-              waiting: w, tip: r.tip, unsureUntil: unsureUntil, wayOut: hasCoin || payIns.isNotEmpty);
-        }
-        if (state.phase == PoolPhase.inPool && state.waiting == null) {
-          state = PoolState(PoolPhase.inPool,
-              record: state.record, waiting: w, tip: r.tip, unsureUntil: unsureUntil, wayOut: hasCoin);
-        }
-      }
+      continue;
+    }
+    if (f.any((i) => list[i]['notice'] != null)) continue;
+    final other = f.where((i) => list[i]['ended'] is Map && (list[i]['ended'] as Map)['other'] == true);
+    if (other.isNotEmpty) {
+      list[other.first]
+        ..['notice'] = 'spent'
+        ..['told'] = false;
+      changed = true;
     }
   }
-  final shown = state.waiting;
-  final n = newest;
-  if (state.phase == PoolPhase.waiting && n != null && shown != null && shown.txid != n.txid && active.contains(shown.txid)) {
-    state = PoolState(PoolPhase.waiting,
-        waiting: WaitingStep(
-            txid: n.txid, signer: n.signer, expiry: n.expiry, moves: n.moves, unseen: n.unseen, vout: shown.vout, value: shown.value),
-        tip: state.tip,
-        unsureUntil: state.unsureUntil,
-        wayOut: state.wayOut);
+  // An ended family is pruned well after the block that ended its last note.
+  final drop = <int>{};
+  for (final f in families) {
+    if (f.any((i) => reads[i]?.live ?? false)) continue;
+    final last = f.map((i) => (list[i]['ended'] is Map ? (list[i]['ended'] as Map)['at'] : null) as int? ?? r.tip).fold(0, (a, b) => a > b ? a : b);
+    if (r.tip > last + kEndedKeptBlocks) drop.addAll(f);
   }
-  // Written only by the reading that still finds the notes as it read them: one notice, never two.
   if ((changed || drop.isNotEmpty) && (notes.get(kPoolNotesKey) ?? notes.get(kLastRecordKey)) == raw) {
     await _writeNotes(notes, [for (var i = 0; i < list.length; i++) if (!drop.contains(i)) list[i]]);
-    if (dropped) await notes.set(kPoolNoticeKey, key);
   }
   final notice = _noticeWaits(notes, key);
-  return PoolState(state.phase,
-      record: state.record,
-      waiting: state.waiting,
-      tip: state.tip,
-      notice: notice,
-      unsureUntil: state.unsureUntil,
-      wayOut: state.wayOut);
+  WaitingStep? waitingOf(core.WaitingRecordInfo? w) =>
+      w == null ? null : WaitingStep(txid: w.txid, signer: w.signer, expiry: w.expiry, moves: w.moves, vout: w.vout, value: w.value);
+  final waiting = waitingOf(r.waiting);
+  final live = [for (var i = list.length - 1; i >= 0; i--) if (reads[i]?.live ?? false) i];
+  PoolState row(PoolRow row, {String? pool, String? stepKind, List<core.FamilyJoin> family = const []}) => PoolState(row,
+      record: r.live, waiting: waiting, tip: r.tip, notice: notice, pool: pool, stepKind: stepKind, family: family);
+  // 2. A move or a leave in the mempool.
+  if (waiting != null && waiting.moves) return row(PoolRow.stepWaiting, pool: waiting.signer, stepKind: 'move');
+  for (final i in live) {
+    final k = '${list[i]['kind']}';
+    if ((k == 'move' || k == 'leave') && reads[i]!.known) {
+      return row(PoolRow.stepWaiting, pool: '${list[i]['signer']}', stepKind: k);
+    }
+  }
+  // 3. A move or a leave noted, its note live, read nowhere.
+  for (final i in live) {
+    final k = '${list[i]['kind']}';
+    if ((k == 'move' || k == 'leave') && !reads[i]!.known) {
+      return row(PoolRow.stepUnseen, pool: '${list[i]['signer']}', stepKind: k);
+    }
+  }
+  // 4. A record of this wallet in a block.
+  if (r.live != null) return row(PoolRow.inPool, pool: r.live!.signer);
+  // 5. A join's record in the mempool.
+  if (waiting != null) return row(PoolRow.joining, pool: waiting.signer);
+  for (final i in live) {
+    if (list[i]['kind'] == 'join' && reads[i]!.known) return row(PoolRow.joining, pool: '${list[i]['signer']}');
+  }
+  // 6 to 9. A live join family, its record read nowhere: from its newest live note.
+  for (final i in live) {
+    if (list[i]['kind'] != 'join') continue;
+    final n = list[i];
+    final rd = reads[i]!;
+    final fam = (familyOf[i] ?? [i]).where((j) => list[j]['kind'] == 'join').toList()..sort();
+    final family = [for (final j in fam) if (j != i) familyJoinOf(list[j]), familyJoinOf(n)];
+    final pool = '${n['signer']}';
+    final expiry = (n['expiry'] as num?)?.toInt();
+    final binds = bindHeight != null && r.tip + 1 >= bindHeight && expiry != null;
+    // The family's payment: any live join of it whose payment can be read.
+    final famLive = (familyOf[i] ?? [i]).where((j) => reads[j]?.live ?? false).map((j) => reads[j]!);
+    if (binds && r.tip >= expiry) return row(PoolRow.notInTime, pool: pool, family: family);
+    if (rd.payMined || famLive.any((x) => x.payMined)) return row(PoolRow.paymentInBlock, pool: pool, family: family);
+    if (rd.payKnown || famLive.any((x) => x.payKnown)) return row(PoolRow.paymentWaiting, pool: pool, family: family);
+    return row(PoolRow.joinUnseen, pool: pool, family: family);
+  }
+  // 10. No live family, not in a pool.
+  return row(PoolRow.notInPool);
 }
 
 /// The record whose Sequence token counts at the staking key in the balance: the one in force, or
@@ -525,20 +556,8 @@ core.DelegationRecord? countedRecord(PoolState s) {
   if (s.phase == PoolPhase.leaving) return null;
   if (s.record != null) return s.record;
   final w = s.waiting;
-  if (s.phase != PoolPhase.waiting || w == null || w.value == null) return null;
+  if (s.row != PoolRow.joining || w == null || w.value == null) return null;
   return core.DelegationRecord(txid: w.txid, vout: w.vout, value: w.value!, signer: w.signer, confirmed: false);
-}
-
-/// Blocks until the network drops a waiting record, or null when that is not known to be true:
-/// only where this network's nodes drop records at their expiry ([bindHeight] known and reached),
-/// and from the expiry signed into the record itself, never an assumed window.
-int? blocksUntilDropped({required int? bindHeight, required int? expiry, required int? tip}) {
-  if (bindHeight == null || expiry == null || tip == null) return null;
-  if (tip + 1 < bindHeight) return null;
-  // The network drops it as it connects the block of its expiry: in the mempool at the tip before,
-  // gone at that tip.
-  final left = expiry - tip;
-  return left < 0 ? 0 : left;
 }
 
 /// A pool's share of all stake once this key's stake ([stake]) is with it, as the node counts

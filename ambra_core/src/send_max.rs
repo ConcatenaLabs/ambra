@@ -96,6 +96,18 @@ pub fn is_carrier(o: &TxOut) -> bool {
     o.script_pubkey.as_bytes() == [0x6a] && o.value.is_confidential() && o.nonce.is_null()
 }
 
+/// Every check a drain passes before it is shown: it spends exactly the coins behind the figure
+/// ([`spends_exactly`]), it is one payment to `to`, its fee and at most one carrier ([`drained`]),
+/// and the payment and the fee are the figure to the atom. What it pays and its fee.
+pub fn checked_drain(tx: &Transaction, coins: &SendCoins, to: &Address) -> Result<(u64, u64)> {
+    spends_exactly(tx, coins)?;
+    let (amount, fee) = drained(tx, to)?;
+    if amount + fee != coins.atoms {
+        return Err(anyhow!("the drain pays {amount} and {fee}, not the {} behind the figure", coins.atoms));
+    }
+    Ok((amount, fee))
+}
+
 /// Whether a built drain spends exactly the coins behind the figure, no more and no fewer.
 pub fn spends_exactly(tx: &Transaction, coins: &SendCoins) -> Result<()> {
     let mut ins: Vec<OutPoint> = tx.input.iter().map(|i| i.previous_output).collect();

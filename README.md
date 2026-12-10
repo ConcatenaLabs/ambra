@@ -948,49 +948,58 @@ module that implements it.
   confirmation, is asked again at the next opening. A choice made at start-up that the
   Stake screen cannot carry out (its reading failed, the wallet is in a pool by now, the
   stake can no longer be taken back, or the wallet locked first) is said there in words.
-- Where the wallet stands with pools is read each time from the chain and the mempool, never
-  kept on the phone (`app/lib/src/data/pool_state.dart`): in a pool, leaving one, a join or
-  move of this key waiting for the network, in no pool, or could not read. A pool board that
-  does not answer makes "in no pool" read as could not read, with no Join. Join is offered
-  only in no pool, and Move and Leave only in a pool with nothing of this key waiting;
-  taking a stake back and returning it are offered in every state. The phone keeps a note
-  for each step its staking key sends, written whole before anything is sent, with the coin
-  that step spends: a join is authenticated, built and signed first, and its note names the
-  record, its coin, and the payment with the coins that payment spends. A reading that does not show the record mined still counts it as waiting until it
-  is seen mined, or the coin it spends is spent by another transaction in a block (read on
-  every reading; the spender's own transaction is read, must spend that coin and must name a
-  block), or, where this network's nodes drop records at their statement's expiry, that
-  expiry is reached; at the latest, at the kit's ceiling for an expiry. An ending by a block
-  is kept until that ceiling and read again on every reading: a block can be replaced, since
-  every block follows a Bitcoin block, and then the note waits again exactly as before, and a
-  notice its ending gave is withdrawn. When a step ended unmined, the Stake screen says so
-  once: that the network dropped it, or that this wallet spent the coin it needed. A step the
-  network refused leaves the notes as they were before it. A join
-  keeps its note only while its record may be mined: a record the network refused, or one
-  never sent, guards nothing, and its note goes at once (a payment that went out is a coin of
-  this wallet at its staking address: once it is in a block, the next join uses it and pays
-  nothing more, as long as tSEQ's rate for fees has not fallen meanwhile; while it waits for its
-  block, Join says so and plans no second payment). A
-  record taken, or one whose answer was lost, keeps its note until the chain shows how it
-  ended, including when a coin its payment spends is spent by another transaction in a block
-  while the payment is in no block. Where several notes
-  wait, the newest one's state shows, and each guards.
-- Where records do not expire, a step past the last block it could be in (its expiry; for a
-  leave, a day after it was sent), not in a block and not shown by the explorer, is one the
-  wallet cannot tell the fate of: the Stake screen says so, with the date pool steps wait
-  until at the latest (the kit's ceiling). For a join it offers **Send all my tSEQ to
-  myself**: the Send tab opens with Max of tSEQ to the wallet's own address in the clear and
-  its ordinary review, and once that payment is in a block the join can no longer go
-  through. The same button sits under the sentence that some of a join's tSEQ is in
-  confidential coins; it is not offered for a step whose note does not name its coin, which
-  then waits until that date. A move or a leave can be done again: it spends the same
-  membership, so at most one goes through. A leave has no expiry, so its redo stays offered
-  where records expire too. The note then keeps the earlier step too, and whichever is in a
-  block ends it without a notice. If the network still has the earlier step, it may take the
-  new one in its place (one paying more replaces it) or refuse it; only on a refusal does the
-  screen say the earlier step is still waiting. Removing the wallet removes the note. While a reading fails, the membership last read still counts in the
-  balance, for ten minutes at most. A waiting record is shown with a time only where this network's nodes drop
-  a record at its statement's expiry, from that expiry itself; the testnet promises no time.
+- Where the wallet stands with pools is read each time from the chain and the mempool, and from
+  the notes of the steps it sent (`app/lib/src/data/pool_state.dart`), by the staking rule the
+  three Sequentia wallets share. The chain itself allows at most one unspent membership record
+  per staking key, so a person can never hold two memberships; what the notes guard against is
+  a record of an earlier join coming back after a leave.
+  - **The note** of each step is written whole before anything is sent: a join is
+    authenticated, built and signed first, and its note names the record, the coin it spends,
+    its last block, and for a join with a payment, the payment and every coin it spends. A note
+    that cannot be written stops the step. What is sent is checked against the note first, from
+    the signed bytes.
+  - **A note is kept until a block ends it:** its record in a block, or the coin its record
+    spends spent by another transaction in a block, or, while its payment is in no block, one of
+    the payment's coins spent so. Every ending is read again at every reading (a block can be
+    replaced, since every block follows a Bitcoin block), and the note is live again when its
+    block is gone. Nothing else ends a note: not the node's answer, not an expiry, not its age.
+    Notes whose transactions conflict (two different transactions, one of each, spend the same
+    coin) are one family; an ended family is kept for 10,080 blocks.
+  - **A join made again** while its family is live is built from the family's coins: the new
+    record spends the family's record coin (or a new payment spends it with other coins), or,
+    when the family's payment can be read nowhere, the new payment spends the same coins as the
+    noted one. Before sending, the wallet checks on the signed bytes that the new join conflicts
+    with every earlier join of the family, so at most one of their records can ever be in a
+    block; otherwise nothing is sent. A coin at the staking address that is not in a block and
+    is not the family's own never funds a record.
+  - **A step of this key found in the mempool**, spending only this wallet's coins and named by
+    no note (another device, a reinstall), is noted as if this wallet had sent it.
+  - **The Stake screen** shows the first of these that fits, with its buttons: the reading
+    failed ("Could not read where this wallet stands.", Reload); a move or a leave in the
+    mempool ("Moving to POOL: waiting for a block." / "Leaving POOL: …"); a move or a leave
+    noted and read nowhere ("The network has not shown this move." … "You can do it again: only
+    one can go through.", Move again beside Leave, or Leave again beside Move); a record in a block ("In
+    POOL.", Move, Leave); a join's record in the mempool ("Joining POOL: waiting for a block.");
+    a live family not included in time where records expire, its payment in a block, its
+    payment waiting for a block, or nothing of it shown (each says so, and that joining again
+    is safe: Join again, Choose another pool, and **Send all my tSEQ to myself**); not in a
+    pool ("You are not in a pool.", Join). Right after a join is sent, a refusal by the node
+    adds one sentence until a later block: "The network did not take this join: …", the reason
+    in plain words, or, for a conflict with a step the node holds, "The network is already
+    holding an earlier step from this wallet that uses these coins. This screen shows where you
+    stand once it reaches a block." The node's answer is read by its words, since the public
+    explorer passes on only the last line of the node's error, and it only chooses that sentence.
+    A family ended because its coins went to another payment of this wallet says so once.
+  - **The way out**, **Send all my tSEQ to myself**, opens the Send tab with Max of tSEQ to the
+    wallet's own address in the clear and its ordinary review. It ends a family only when nothing
+    of the family is held, so that its coins read unspent: in a block, it spends them. A step held
+    where the wallet can see it has already spent those coins, so the Send takes the rest and the
+    step goes on to its block; a step held where the wallet cannot see it makes the Send conflict,
+    and the network may refuse it, which the Send tab says with the same sentence as above.
+    Nothing prices a replacement: a held step is outlived, never cancelled. The same button sits
+    under the sentence that some of a join's tSEQ is in confidential coins.
+  - Removing the wallet removes the notes. While a reading fails, the membership last read
+    still counts in the balance, for ten minutes at most.
 - Joining or moving to a pool creates a record that carries the staking key's signed
   statement over it, which the chain requires of every new record. Every threshold is
   priced from the sizes the web wallet uses too (a membership's creation 370 vbytes, a

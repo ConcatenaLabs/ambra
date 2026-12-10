@@ -40,6 +40,7 @@ Future<PoolState> readPhase(Map<String, dynamic> p, MapNoteStore notes, int? bin
   return readPoolState(
     key: kKey,
     read: () async => core.StakingStateRead(
+      steps: const [],
       tip: r['tip'] as int,
       live: live == null
           ? null
@@ -119,11 +120,9 @@ void main() {
         final lost = await readPhase(phase(t, 'lost'), notes, bindOf(chain));
         expect(lost.canJoin, isFalse, reason: 'the record\'s answer was lost: it may be out');
         final past = await readPhase(phase(t, 'past'), notes, bindOf(chain));
-        if (chain == 'rule_from_1') {
-          expect(past.canJoin, isTrue, reason: 'where records expire, the expiry ends it');
-        } else {
-          expect(past.unsureJoin, isTrue, reason: 'the uncertain state, with the way out');
-        }
+        expect(past.canJoin, isFalse, reason: 'past its last block the note stays: no fresh join');
+        expect(past.canJoinAgain, isTrue, reason: 'Join again, from the same coins, and the way out');
+        expect(past.row, chain == 'rule_from_1' ? PoolRow.notInTime : PoolRow.joinUnseen);
         final drained = await readPhase(phase(t, 'drained'), notes, bindOf(chain));
         expect(drained.canJoin, isTrue, reason: 'the payment can never exist, so neither can the record');
         expect(drained.waiting, isNull);

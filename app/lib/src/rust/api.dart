@@ -6,8 +6,8 @@
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_fee_and_finish`, `base64_encode`, `btc_params`, `checked_wollet`, `clear_scan_marks`, `coins_of`, `controller_and_signer`, `covenant_display_ids`, `ct_str`, `ct_u64`, `derive_maker_payout`, `derive_maker_secret`, `enclave_prevout_to_txout`, `enclave_prevouts_to_txouts`, `enclave_sighash_inner`, `err`, `esplora_client`, `fetch_utxo`, `find_own_stakes`, `forget_scan`, `fresh_unblinded_spk`, `hexbytes`, `hexstr_bytes`, `join_built`, `join_payment`, `join_sent`, `last_scan`, `maker_identity_priv`, `mark_scanned`, `openamp_keypair`, `order_from_terms`, `own_stake`, `parse_openamp_tx`, `policy_native_rate`, `priv32`, `record_coins`, `recoverable_signature`, `refuse_pool_step`, `refuse_speed_up`, `rerr`, `rev_hex`, `reviewed_fee`, `same_plan`, `scan_into`, `scanned_recently`, `select_taker_inputs`, `seq_addr_params`, `sequence_fee`, `shape_of`, `synced_now`, `thresholds_at`, `tohex`, `view_sent`, `with_synced_wollet`, `wollet_cache`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
+// These functions are ignored because they are not marked as `pub`: `anchor_of`, `apply_fee_and_finish`, `base64_encode`, `btc_params`, `checked_wollet`, `clear_scan_marks`, `coins_of`, `controller_and_signer`, `covenant_display_ids`, `ct_str`, `ct_u64`, `derive_maker_payout`, `derive_maker_secret`, `enclave_prevout_to_txout`, `enclave_prevouts_to_txouts`, `enclave_sighash_inner`, `err`, `esplora_client`, `family_of`, `fetch_utxo`, `find_own_stakes`, `forget_scan`, `fresh_unblinded_spk`, `hexbytes`, `hexstr_bytes`, `join_built`, `join_payment`, `join_sent`, `last_scan`, `maker_identity_priv`, `mark_scanned`, `openamp_keypair`, `order_from_terms`, `outpoint_of`, `own_stake`, `parse_openamp_tx`, `policy_native_rate`, `priv32`, `record_coins`, `recoverable_signature`, `refuse_pool_step`, `refuse_speed_up`, `rerr`, `rev_hex`, `reviewed_fee`, `same_plan`, `scan_into`, `scanned_recently`, `select_taker_inputs`, `seq_addr_params`, `sequence_fee`, `shape_of`, `synced_now`, `thresholds_at`, `tohex`, `view_sent`, `with_synced_wollet`, `wollet_cache`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `cpfp_child`
 
 /// The active Sequentia network's identifier, e.g. `"sequentia-testnet"`.
@@ -878,10 +878,12 @@ Future<JoinPlan> joinPlan({
   required String mnemonic,
   required String esploraUrl,
   required FeeAsset fee,
+  required List<FamilyJoin> family,
 }) => RustLib.instance.api.crateApiJoinPlan(
   mnemonic: mnemonic,
   esploraUrl: esploraUrl,
   fee: fee,
+  family: family,
 );
 
 /// Who spends the coin `txid:vout` (`None`: unspent), as the explorer has it.
@@ -939,12 +941,14 @@ Future<JoinBuilt> buildJoinWithCoin({
   required String signerPubkey,
   required FeeAsset fee,
   required JoinPlan plan,
+  required List<FamilyJoin> family,
 }) => RustLib.instance.api.crateApiBuildJoinWithCoin(
   mnemonic: mnemonic,
   esploraUrl: esploraUrl,
   signerPubkey: signerPubkey,
   fee: fee,
   plan: plan,
+  family: family,
 );
 
 /// Send a join exactly as it was built ([`build_join_with_coin`], [`build_join_with_payment`]):
@@ -955,10 +959,12 @@ Future<JoinSent> sendJoin({
   required String mnemonic,
   required String esploraUrl,
   required JoinBuilt built,
+  required List<FamilyJoin> family,
 }) => RustLib.instance.api.crateApiSendJoin(
   mnemonic: mnemonic,
   esploraUrl: esploraUrl,
   built: built,
+  family: family,
 );
 
 /// Join a pool, step one, when its review said a payment funds it: an unsigned PSET in which this
@@ -977,6 +983,7 @@ Future<String> buildDelegateTx({
   FeeAsset? feeAsset,
   required FeeAsset poolFee,
   required JoinPlan plan,
+  required List<FamilyJoin> family,
 }) => RustLib.instance.api.crateApiBuildDelegateTx(
   mnemonic: mnemonic,
   esploraUrl: esploraUrl,
@@ -985,6 +992,7 @@ Future<String> buildDelegateTx({
   feeAsset: feeAsset,
   poolFee: poolFee,
   plan: plan,
+  family: family,
 );
 
 /// Join a pool, step two: finalize the signed PSET from [`build_delegate_tx`] (the payment) and
@@ -2025,6 +2033,38 @@ class EnclaveSpendEffects {
           anyConfidential == other.anyConfidential;
 }
 
+/// One join of a live family, as its note names it ([`crate::staking::FamilyJoin`]): its record's
+/// id (none while only its payment is known), the coin the record spends, its payment's id and the
+/// coins that payment spends. A join made again is planned from the newest, and must conflict with
+/// every one of them.
+class FamilyJoin {
+  final String? record;
+  final String? recordCoin;
+  final String? pay;
+  final List<String> payIns;
+
+  const FamilyJoin({
+    this.record,
+    this.recordCoin,
+    this.pay,
+    required this.payIns,
+  });
+
+  @override
+  int get hashCode =>
+      record.hashCode ^ recordCoin.hashCode ^ pay.hashCode ^ payIns.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FamilyJoin &&
+          runtimeType == other.runtimeType &&
+          record == other.record &&
+          recordCoin == other.recordCoin &&
+          pay == other.pay &&
+          payIns == other.payIns;
+}
+
 /// Pay the fee in any accepted asset at the node's published rate.
 class FeeAsset {
   final String assetId;
@@ -2107,6 +2147,9 @@ class JoinPlan {
   /// Why the chain cannot make the payment now, when it cannot: said unless its tSEQ is moved out
   /// of the Ark first.
   final String? paymentRefused;
+
+  /// The coins of a live family the payment must spend (`txid:vout`), whatever else it spends.
+  final List<String> familyCoins;
   final BigInt record;
   final BigInt createFee;
   final BigInt rate;
@@ -2118,6 +2161,7 @@ class JoinPlan {
     required this.paymentCoins,
     required this.paymentFee,
     this.paymentRefused,
+    required this.familyCoins,
     required this.record,
     required this.createFee,
     required this.rate,
@@ -2131,6 +2175,7 @@ class JoinPlan {
       paymentCoins.hashCode ^
       paymentFee.hashCode ^
       paymentRefused.hashCode ^
+      familyCoins.hashCode ^
       record.hashCode ^
       createFee.hashCode ^
       rate.hashCode ^
@@ -2146,6 +2191,7 @@ class JoinPlan {
           paymentCoins == other.paymentCoins &&
           paymentFee == other.paymentFee &&
           paymentRefused == other.paymentRefused &&
+          familyCoins == other.familyCoins &&
           record == other.record &&
           createFee == other.createFee &&
           rate == other.rate &&
@@ -2158,7 +2204,12 @@ class JoinPlan {
 /// call that returns an error handed nothing to the network.
 class JoinSent {
   final SentRecord record;
-  final String? refused;
+
+  /// The node's own reason when it refused the payment or the record.
+  final String? reason;
+
+  /// That refusal was a conflict with a step the node holds ([`crate::staking::EARLIER_WAITS`]).
+  final bool conflict;
   final StepOutcome payment;
   final StepOutcome recordOutcome;
   final String? paymentTxid;
@@ -2166,7 +2217,8 @@ class JoinSent {
 
   const JoinSent({
     required this.record,
-    this.refused,
+    this.reason,
+    required this.conflict,
     required this.payment,
     required this.recordOutcome,
     this.paymentTxid,
@@ -2176,7 +2228,8 @@ class JoinSent {
   @override
   int get hashCode =>
       record.hashCode ^
-      refused.hashCode ^
+      reason.hashCode ^
+      conflict.hashCode ^
       payment.hashCode ^
       recordOutcome.hashCode ^
       paymentTxid.hashCode ^
@@ -2188,11 +2241,48 @@ class JoinSent {
       other is JoinSent &&
           runtimeType == other.runtimeType &&
           record == other.record &&
-          refused == other.refused &&
+          reason == other.reason &&
+          conflict == other.conflict &&
           payment == other.payment &&
           recordOutcome == other.recordOutcome &&
           paymentTxid == other.paymentTxid &&
           paymentCoins == other.paymentCoins;
+}
+
+/// A step of this wallet's staking key not in a block yet ([`crate::staking::MempoolStep`]).
+class MempoolStep {
+  final String kind;
+  final String txid;
+  final String? signer;
+  final String? coin;
+  final List<String> payIns;
+
+  const MempoolStep({
+    required this.kind,
+    required this.txid,
+    this.signer,
+    this.coin,
+    required this.payIns,
+  });
+
+  @override
+  int get hashCode =>
+      kind.hashCode ^
+      txid.hashCode ^
+      signer.hashCode ^
+      coin.hashCode ^
+      payIns.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MempoolStep &&
+          runtimeType == other.runtimeType &&
+          kind == other.kind &&
+          txid == other.txid &&
+          signer == other.signer &&
+          coin == other.coin &&
+          payIns == other.payIns;
 }
 
 /// An ownership proof over a round-bound message: ECDSA/SHA-256, DER, with the coin's own key.
@@ -2612,10 +2702,20 @@ class StakingStateRead {
   final WaitingRecordInfo? waiting;
   final int tip;
 
-  const StakingStateRead({this.live, this.waiting, required this.tip});
+  /// Steps of this key the wallet holds that are not in a block yet and spend only its coins
+  /// ([`crate::staking::mempool_steps`]): each is treated as a noted step.
+  final List<MempoolStep> steps;
+
+  const StakingStateRead({
+    this.live,
+    this.waiting,
+    required this.tip,
+    required this.steps,
+  });
 
   @override
-  int get hashCode => live.hashCode ^ waiting.hashCode ^ tip.hashCode;
+  int get hashCode =>
+      live.hashCode ^ waiting.hashCode ^ tip.hashCode ^ steps.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -2624,7 +2724,8 @@ class StakingStateRead {
           runtimeType == other.runtimeType &&
           live == other.live &&
           waiting == other.waiting &&
-          tip == other.tip;
+          tip == other.tip &&
+          steps == other.steps;
 }
 
 /// What became of one transaction of a join ([`crate::staking::StepOutcome`]).

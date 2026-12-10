@@ -280,6 +280,7 @@ abstract class RustLibApi extends BaseApi {
     FeeAsset? feeAsset,
     required FeeAsset poolFee,
     required JoinPlan plan,
+    required List<FamilyJoin> family,
   });
 
   Future<String> crateApiBuildDelegationSpend({
@@ -312,6 +313,7 @@ abstract class RustLibApi extends BaseApi {
     required String signerPubkey,
     required FeeAsset fee,
     required JoinPlan plan,
+    required List<FamilyJoin> family,
   });
 
   Future<JoinBuilt> crateApiBuildJoinWithPayment({
@@ -544,6 +546,7 @@ abstract class RustLibApi extends BaseApi {
     required String mnemonic,
     required String esploraUrl,
     required FeeAsset fee,
+    required List<FamilyJoin> family,
   });
 
   void crateApiLeavesLeavesClose();
@@ -642,6 +645,7 @@ abstract class RustLibApi extends BaseApi {
     required String mnemonic,
     required String esploraUrl,
     required JoinBuilt built,
+    required List<FamilyJoin> family,
   });
 
   Future<SendReady> crateApiSendReady({
@@ -2377,6 +2381,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     FeeAsset? feeAsset,
     required FeeAsset poolFee,
     required JoinPlan plan,
+    required List<FamilyJoin> family,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -2389,6 +2394,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_opt_box_autoadd_fee_asset(feeAsset, serializer);
           sse_encode_box_autoadd_fee_asset(poolFee, serializer);
           sse_encode_box_autoadd_join_plan(plan, serializer);
+          sse_encode_list_family_join(family, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -2409,6 +2415,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           feeAsset,
           poolFee,
           plan,
+          family,
         ],
         apiImpl: this,
       ),
@@ -2425,6 +2432,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       "feeAsset",
       "poolFee",
       "plan",
+      "family",
     ],
   );
 
@@ -2570,6 +2578,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String signerPubkey,
     required FeeAsset fee,
     required JoinPlan plan,
+    required List<FamilyJoin> family,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -2580,6 +2589,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(signerPubkey, serializer);
           sse_encode_box_autoadd_fee_asset(fee, serializer);
           sse_encode_box_autoadd_join_plan(plan, serializer);
+          sse_encode_list_family_join(family, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -2592,7 +2602,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_AnyhowException,
         ),
         constMeta: kCrateApiBuildJoinWithCoinConstMeta,
-        argValues: [mnemonic, esploraUrl, signerPubkey, fee, plan],
+        argValues: [mnemonic, esploraUrl, signerPubkey, fee, plan, family],
         apiImpl: this,
       ),
     );
@@ -2600,7 +2610,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiBuildJoinWithCoinConstMeta => const TaskConstMeta(
     debugName: "build_join_with_coin",
-    argNames: ["mnemonic", "esploraUrl", "signerPubkey", "fee", "plan"],
+    argNames: [
+      "mnemonic",
+      "esploraUrl",
+      "signerPubkey",
+      "fee",
+      "plan",
+      "family",
+    ],
   );
 
   @override
@@ -4068,6 +4085,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String mnemonic,
     required String esploraUrl,
     required FeeAsset fee,
+    required List<FamilyJoin> family,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -4076,6 +4094,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(mnemonic, serializer);
           sse_encode_String(esploraUrl, serializer);
           sse_encode_box_autoadd_fee_asset(fee, serializer);
+          sse_encode_list_family_join(family, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -4088,7 +4107,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_AnyhowException,
         ),
         constMeta: kCrateApiJoinPlanConstMeta,
-        argValues: [mnemonic, esploraUrl, fee],
+        argValues: [mnemonic, esploraUrl, fee, family],
         apiImpl: this,
       ),
     );
@@ -4096,7 +4115,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiJoinPlanConstMeta => const TaskConstMeta(
     debugName: "join_plan",
-    argNames: ["mnemonic", "esploraUrl", "fee"],
+    argNames: ["mnemonic", "esploraUrl", "fee", "family"],
   );
 
   @override
@@ -4780,6 +4799,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String mnemonic,
     required String esploraUrl,
     required JoinBuilt built,
+    required List<FamilyJoin> family,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -4788,6 +4808,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(mnemonic, serializer);
           sse_encode_String(esploraUrl, serializer);
           sse_encode_box_autoadd_join_built(built, serializer);
+          sse_encode_list_family_join(family, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -4800,7 +4821,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_AnyhowException,
         ),
         constMeta: kCrateApiSendJoinConstMeta,
-        argValues: [mnemonic, esploraUrl, built],
+        argValues: [mnemonic, esploraUrl, built, family],
         apiImpl: this,
       ),
     );
@@ -4808,7 +4829,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   TaskConstMeta get kCrateApiSendJoinConstMeta => const TaskConstMeta(
     debugName: "send_join",
-    argNames: ["mnemonic", "esploraUrl", "built"],
+    argNames: ["mnemonic", "esploraUrl", "built", "family"],
   );
 
   @override
@@ -7224,6 +7245,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FamilyJoin dco_decode_family_join(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return FamilyJoin(
+      record: dco_decode_opt_String(arr[0]),
+      recordCoin: dco_decode_opt_String(arr[1]),
+      pay: dco_decode_opt_String(arr[2]),
+      payIns: dco_decode_list_String(arr[3]),
+    );
+  }
+
+  @protected
   FeeAsset dco_decode_fee_asset(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -7267,18 +7302,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   JoinPlan dco_decode_join_plan(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 9)
-      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
     return JoinPlan(
       coin: dco_decode_opt_box_autoadd_stake_coin(arr[0]),
       payment: dco_decode_u_64(arr[1]),
       paymentCoins: dco_decode_list_String(arr[2]),
       paymentFee: dco_decode_u_64(arr[3]),
       paymentRefused: dco_decode_opt_String(arr[4]),
-      record: dco_decode_u_64(arr[5]),
-      createFee: dco_decode_u_64(arr[6]),
-      rate: dco_decode_u_64(arr[7]),
-      thresholds: dco_decode_pool_thresholds(arr[8]),
+      familyCoins: dco_decode_list_String(arr[5]),
+      record: dco_decode_u_64(arr[6]),
+      createFee: dco_decode_u_64(arr[7]),
+      rate: dco_decode_u_64(arr[8]),
+      thresholds: dco_decode_pool_thresholds(arr[9]),
     );
   }
 
@@ -7286,15 +7322,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   JoinSent dco_decode_join_sent(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 6)
-      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
     return JoinSent(
       record: dco_decode_sent_record(arr[0]),
-      refused: dco_decode_opt_String(arr[1]),
-      payment: dco_decode_step_outcome(arr[2]),
-      recordOutcome: dco_decode_step_outcome(arr[3]),
-      paymentTxid: dco_decode_opt_String(arr[4]),
-      paymentCoins: dco_decode_list_String(arr[5]),
+      reason: dco_decode_opt_String(arr[1]),
+      conflict: dco_decode_bool(arr[2]),
+      payment: dco_decode_step_outcome(arr[3]),
+      recordOutcome: dco_decode_step_outcome(arr[4]),
+      paymentTxid: dco_decode_opt_String(arr[5]),
+      paymentCoins: dco_decode_list_String(arr[6]),
     );
   }
 
@@ -7359,6 +7396,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<FamilyJoin> dco_decode_list_family_join(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_family_join).toList();
+  }
+
+  @protected
+  List<MempoolStep> dco_decode_list_mempool_step(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_mempool_step).toList();
+  }
+
+  @protected
   Uint32List dco_decode_list_prim_u_32_strict(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as Uint32List;
@@ -7403,6 +7452,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return LnNodeKeys(
       transportPrivkey: dco_decode_list_prim_u_8_strict(arr[0]),
       signingSeed: dco_decode_String(arr[1]),
+    );
+  }
+
+  @protected
+  MempoolStep dco_decode_mempool_step(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    return MempoolStep(
+      kind: dco_decode_String(arr[0]),
+      txid: dco_decode_String(arr[1]),
+      signer: dco_decode_opt_String(arr[2]),
+      coin: dco_decode_opt_String(arr[3]),
+      payIns: dco_decode_list_String(arr[4]),
     );
   }
 
@@ -7672,12 +7736,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   StakingStateRead dco_decode_staking_state_read(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return StakingStateRead(
       live: dco_decode_opt_box_autoadd_delegation_record(arr[0]),
       waiting: dco_decode_opt_box_autoadd_waiting_record_info(arr[1]),
       tip: dco_decode_u_32(arr[2]),
+      steps: dco_decode_list_mempool_step(arr[3]),
     );
   }
 
@@ -8275,6 +8340,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  FamilyJoin sse_decode_family_join(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_record = sse_decode_opt_String(deserializer);
+    var var_recordCoin = sse_decode_opt_String(deserializer);
+    var var_pay = sse_decode_opt_String(deserializer);
+    var var_payIns = sse_decode_list_String(deserializer);
+    return FamilyJoin(
+      record: var_record,
+      recordCoin: var_recordCoin,
+      pay: var_pay,
+      payIns: var_payIns,
+    );
+  }
+
+  @protected
   FeeAsset sse_decode_fee_asset(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_assetId = sse_decode_String(deserializer);
@@ -8321,6 +8401,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_paymentCoins = sse_decode_list_String(deserializer);
     var var_paymentFee = sse_decode_u_64(deserializer);
     var var_paymentRefused = sse_decode_opt_String(deserializer);
+    var var_familyCoins = sse_decode_list_String(deserializer);
     var var_record = sse_decode_u_64(deserializer);
     var var_createFee = sse_decode_u_64(deserializer);
     var var_rate = sse_decode_u_64(deserializer);
@@ -8331,6 +8412,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       paymentCoins: var_paymentCoins,
       paymentFee: var_paymentFee,
       paymentRefused: var_paymentRefused,
+      familyCoins: var_familyCoins,
       record: var_record,
       createFee: var_createFee,
       rate: var_rate,
@@ -8342,14 +8424,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   JoinSent sse_decode_join_sent(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_record = sse_decode_sent_record(deserializer);
-    var var_refused = sse_decode_opt_String(deserializer);
+    var var_reason = sse_decode_opt_String(deserializer);
+    var var_conflict = sse_decode_bool(deserializer);
     var var_payment = sse_decode_step_outcome(deserializer);
     var var_recordOutcome = sse_decode_step_outcome(deserializer);
     var var_paymentTxid = sse_decode_opt_String(deserializer);
     var var_paymentCoins = sse_decode_list_String(deserializer);
     return JoinSent(
       record: var_record,
-      refused: var_refused,
+      reason: var_reason,
+      conflict: var_conflict,
       payment: var_payment,
       recordOutcome: var_recordOutcome,
       paymentTxid: var_paymentTxid,
@@ -8480,6 +8564,30 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<FamilyJoin> sse_decode_list_family_join(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <FamilyJoin>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_family_join(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<MempoolStep> sse_decode_list_mempool_step(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <MempoolStep>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_mempool_step(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   Uint32List sse_decode_list_prim_u_32_strict(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var len_ = sse_decode_i_32(deserializer);
@@ -8544,6 +8652,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return LnNodeKeys(
       transportPrivkey: var_transportPrivkey,
       signingSeed: var_signingSeed,
+    );
+  }
+
+  @protected
+  MempoolStep sse_decode_mempool_step(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_kind = sse_decode_String(deserializer);
+    var var_txid = sse_decode_String(deserializer);
+    var var_signer = sse_decode_opt_String(deserializer);
+    var var_coin = sse_decode_opt_String(deserializer);
+    var var_payIns = sse_decode_list_String(deserializer);
+    return MempoolStep(
+      kind: var_kind,
+      txid: var_txid,
+      signer: var_signer,
+      coin: var_coin,
+      payIns: var_payIns,
     );
   }
 
@@ -8847,7 +8972,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       deserializer,
     );
     var var_tip = sse_decode_u_32(deserializer);
-    return StakingStateRead(live: var_live, waiting: var_waiting, tip: var_tip);
+    var var_steps = sse_decode_list_mempool_step(deserializer);
+    return StakingStateRead(
+      live: var_live,
+      waiting: var_waiting,
+      tip: var_tip,
+      steps: var_steps,
+    );
   }
 
   @protected
@@ -9372,6 +9503,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_family_join(FamilyJoin self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_opt_String(self.record, serializer);
+    sse_encode_opt_String(self.recordCoin, serializer);
+    sse_encode_opt_String(self.pay, serializer);
+    sse_encode_list_String(self.payIns, serializer);
+  }
+
+  @protected
   void sse_encode_fee_asset(FeeAsset self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.assetId, serializer);
@@ -9409,6 +9549,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_list_String(self.paymentCoins, serializer);
     sse_encode_u_64(self.paymentFee, serializer);
     sse_encode_opt_String(self.paymentRefused, serializer);
+    sse_encode_list_String(self.familyCoins, serializer);
     sse_encode_u_64(self.record, serializer);
     sse_encode_u_64(self.createFee, serializer);
     sse_encode_u_64(self.rate, serializer);
@@ -9419,7 +9560,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void sse_encode_join_sent(JoinSent self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_sent_record(self.record, serializer);
-    sse_encode_opt_String(self.refused, serializer);
+    sse_encode_opt_String(self.reason, serializer);
+    sse_encode_bool(self.conflict, serializer);
     sse_encode_step_outcome(self.payment, serializer);
     sse_encode_step_outcome(self.recordOutcome, serializer);
     sse_encode_opt_String(self.paymentTxid, serializer);
@@ -9532,6 +9674,30 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_family_join(
+    List<FamilyJoin> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_family_join(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_mempool_step(
+    List<MempoolStep> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_mempool_step(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_prim_u_32_strict(
     Uint32List self,
     SseSerializer serializer,
@@ -9601,6 +9767,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_list_prim_u_8_strict(self.transportPrivkey, serializer);
     sse_encode_String(self.signingSeed, serializer);
+  }
+
+  @protected
+  void sse_encode_mempool_step(MempoolStep self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.kind, serializer);
+    sse_encode_String(self.txid, serializer);
+    sse_encode_opt_String(self.signer, serializer);
+    sse_encode_opt_String(self.coin, serializer);
+    sse_encode_list_String(self.payIns, serializer);
   }
 
   @protected
@@ -9856,6 +10032,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_box_autoadd_delegation_record(self.live, serializer);
     sse_encode_opt_box_autoadd_waiting_record_info(self.waiting, serializer);
     sse_encode_u_32(self.tip, serializer);
+    sse_encode_list_mempool_step(self.steps, serializer);
   }
 
   @protected

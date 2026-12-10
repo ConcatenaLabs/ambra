@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../rust/api.dart' as core;
+import '../data/stake_words.dart';
 import '../data/api_client.dart';
 import '../data/ark_btc_service.dart';
 import '../data/asset_picker.dart';
@@ -2081,8 +2082,17 @@ class _Row extends StatelessWidget {
       );
 }
 
+/// What a send's error says, as the Send tab shows it ([_pretty]).
+String sendErrorText(Object e) => _pretty(e);
+
 String _pretty(Object e) {
   final s = e.toString().replaceFirst('Exception: ', '');
+  // The network refusing it for a step it already holds on the same coins (a step with a pool, or
+  // the way out of one while that step waits): never "not enough funds".
+  final lower = s.toLowerCase();
+  if (['txn-mempool-conflict', 'rejecting replacement', 'not enough additional fees'].any(lower.contains)) {
+    return StakeWords.earlierWaits;
+  }
   if (s.toLowerCase().contains('insufficient') || s.contains('InsufficientFunds')) {
     return 'Not enough funds to cover the amount plus the network fee. Try a smaller amount.';
   }

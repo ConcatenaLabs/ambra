@@ -833,90 +833,90 @@ BigInt leaveSpeedUpMost({required BigInt rate, required BigInt paid}) {
   return atoms > paid ? atoms - paid : BigInt.zero;
 }
 
-/// The date by which pool steps stop waiting on a step this wallet cannot tell the fate of: the
-/// block [until], at [blockSeconds] a block from [tip], as "Thursday 10 December, 14:05".
-String unsureDate(int until, int tip, {int blockSeconds = 60, DateTime? now}) {
-  final blocks = until - tip < 0 ? 0 : until - tip;
-  final at = (now ?? DateTime.now()).add(Duration(seconds: blocks * blockSeconds)).toLocal();
-  const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-  const months = [
-    'January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November',
-    'December'
-  ];
-  String two(int n) => n.toString().padLeft(2, '0');
-  return '${days[at.weekday - 1]} ${at.day} ${months[at.month - 1]}, ${two(at.hour)}:${two(at.minute)}';
-}
-
 /// What a reading made while the pool board did not answer shows: in no pool is then not known
 /// (the record may be with a pool only the board names), so it is "could not read", and no Join is
 /// offered.
 PoolState boardReadState(PoolState st, {required bool boardRead}) =>
-    !boardRead && st.phase == PoolPhase.none ? const PoolState(PoolPhase.unknown) : st;
+    !boardRead && st.row == PoolRow.notInPool ? const PoolState(PoolRow.couldNotRead) : st;
 
 /// Whether a step reviewed with its pool's share ([shownLarge]: the review said a third or more)
 /// may go on with the share read again at Confirm ([now]): a pool that now holds a third or more
 /// stops a step whose review did not say so; nothing else changes the step.
 bool shareStillAsShown(PoolShare? now, {required bool shownLarge}) => shownLarge || !(now?.overThird ?? false);
 
-/// "by about 14:05", or null when no drop time is true (the rule is not known to bind here).
-String? dropTimeOf(WaitingStep? w, int? tip, {int blockSeconds = 60, DateTime? now}) {
-  final blocks = blocksUntilDropped(bindHeight: kStatementsBindHeight, expiry: w?.expiry, tip: tip);
-  if (blocks == null) return null;
-  final at = (now ?? DateTime.now()).add(Duration(seconds: blocks * blockSeconds)).toLocal();
-  String two(int n) => n.toString().padLeft(2, '0');
-  return '${two(at.hour)}:${two(at.minute)}';
+/// The words of the row of R4 a reading shows ([PoolState.row]), word for word: POOL is the pool's
+/// name. Before the first reading: none.
+List<String> rowWords(PoolState? st) {
+  if (st == null) return const [];
+  final pool = StakeWords.poolName(st.pool ?? st.record?.signer ?? '00000000');
+  final leave = st.stepKind == 'leave';
+  return switch (st.row) {
+    PoolRow.couldNotRead => [StakeWords.couldNotRead],
+    PoolRow.stepWaiting => [leave ? StakeWords.leavingPool(pool) : StakeWords.movingTo(pool)],
+    PoolRow.stepUnseen => [leave ? StakeWords.leaveUnseen : StakeWords.moveUnseen, StakeWords.doItAgain],
+    PoolRow.inPool => [StakeWords.inPoolNamed(pool)],
+    PoolRow.joining => [StakeWords.joiningPool(pool)],
+    PoolRow.notInTime => [StakeWords.joinNotInTime],
+    PoolRow.paymentInBlock => [StakeWords.paymentInBlock],
+    PoolRow.paymentWaiting => [StakeWords.paymentWaiting],
+    PoolRow.joinUnseen => [StakeWords.joinUnseen],
+    PoolRow.notInPool => [StakeWords.notInPool],
+  };
 }
 
-/// The line saying where this wallet stands with pools, or null in no pool (and before the first
-/// reading). A waiting record carries a time only where [dropTimeOf] gives one.
-String? poolStateLine(PoolState? st, {int blockSeconds = 60, DateTime? now}) {
-  if (st == null) return null;
-  final by = dropTimeOf(st.waiting, st.tip, blockSeconds: blockSeconds, now: now);
-  final until = st.unsureUntil;
-  if (until != null && st.tip != null) {
-    final date = unsureDate(until, st.tip!, blockSeconds: blockSeconds, now: now);
-    final w = st.waiting;
-    if (st.phase == PoolPhase.leaving && st.record != null) {
-      return StakeWords.unsureLeave(StakeWords.poolName(st.record!.signer), date);
-    }
-    if (w != null) return StakeWords.unsureStep(w.moves ? 'move' : 'join', StakeWords.poolName(w.signer), date);
+/// The buttons of the row of R4 shown, in the table's order. In the rows where a join can be made
+/// again, the ordinary Send of everything to the wallet's own address follows, as a quiet third
+/// choice (R6).
+List<String> rowButtons(PoolState? st) {
+  if (st == null) return const [];
+  final leave = st.stepKind == 'leave';
+  return switch (st.row) {
+    PoolRow.couldNotRead => [StakeWords.reload],
+    PoolRow.stepWaiting || PoolRow.joining => const [],
+    // Again, and the other step: Move again beside Leave; Leave again beside Move.
+    PoolRow.stepUnseen => leave ? [StakeWords.leaveAgain, StakeWords.rowMove] : [StakeWords.moveAgain, StakeWords.rowLeave],
+    PoolRow.inPool => [StakeWords.rowMove, StakeWords.rowLeave],
+    PoolRow.notInTime || PoolRow.paymentInBlock || PoolRow.paymentWaiting || PoolRow.joinUnseen => [
+        StakeWords.joinAgain,
+        StakeWords.chooseAnotherPool,
+        StakeWords.sendAllToSelf,
+      ],
+    PoolRow.notInPool => [StakeWords.rowJoin],
+  };
+}
+
+/// The row of R4 on the screen: its words, the one sentence the node's answer adds right after a
+/// send ([after]), and its buttons in the table's order, each calling [onButton] with its label.
+class PoolRowView extends StatelessWidget {
+  const PoolRowView({super.key, required this.state, this.after, required this.onButton, this.busy = false});
+  final PoolState? state;
+  final String? after;
+  final void Function(String label) onButton;
+  final bool busy;
+
+  @override
+  Widget build(BuildContext context) {
+    final words = rowWords(state);
+    final buttons = rowButtons(state);
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      for (final w in words) ...[
+        Text(w, key: ValueKey('rowWords-$w'), style: AmbraText.body),
+        const SizedBox(height: 6),
+      ],
+      if (after != null) ...[
+        Text(after!, key: const ValueKey('rowAfterSend'), style: AmbraText.sub),
+        const SizedBox(height: 6),
+      ],
+      for (final (i, b) in buttons.indexed) ...[
+        const SizedBox(height: 6),
+        if (i == 0)
+          PrimaryButton(key: ValueKey('rowButton-$b'), label: b, busy: busy, onPressed: busy ? null : () => onButton(b))
+        else
+          GhostButton(key: ValueKey('rowButton-$b'), label: b, onPressed: busy ? null : () => onButton(b)),
+      ],
+    ]);
   }
-  switch (st.phase) {
-    case PoolPhase.unknown:
-      return StakeWords.couldNotRead;
-    case PoolPhase.waiting:
-      return StakeWords.waitingStep(moves: st.waiting?.moves ?? false, by: by);
-    case PoolPhase.leaving:
-      return StakeWords.leavingNow;
-    case PoolPhase.inPool:
-      final w = st.waiting;
-      final here = '${StakeWords.inPool} ${StakeWords.poolName(st.record!.signer)}.';
-      if (w == null) return here;
-      return w.moves
-          ? '$here ${StakeWords.waitingStep(moves: true, by: by)}'
-          : '$here ${StakeWords.otherJoinWaiting(StakeWords.poolName(w.signer), by: by)}';
-    case PoolPhase.none:
-      return null;
-  }
 }
-
-/// The line under [poolStateLine] for a step this wallet cannot tell the fate of: a join's way out
-/// (sending all of the wallet's tSEQ to itself), or that a move or a leave may be done again.
-String? unsureLine(PoolState? st) {
-  if (st == null || !st.unsure) return null;
-  if (st.unsureJoin) return StakeWords.unsureWayOut;
-  if (st.canMoveOrLeave) return StakeWords.unsureRedo;
-  return null;
-}
-
-/// The pool steps a state offers: Join only in no pool; Move and Leave only in a pool with
-/// nothing of this key waiting, or with a move or a leave this wallet cannot tell the fate of;
-/// none while leaving, waiting, or unread.
-({bool join, bool move, bool leave}) poolStepsOffered(PoolState? st) => (
-      join: st?.canJoin ?? false,
-      move: st?.canMoveOrLeave ?? false,
-      leave: st?.canMoveOrLeave ?? false,
-    );
 
 /// What a pool's line says when it would hold a third or more of all stake with this stake.
 String? poolLargeLine(PoolShare share, {required bool current}) =>
@@ -970,6 +970,10 @@ class _PoolSectionState extends State<_PoolSection> {
   bool _loading = true;
   String? _status;
   bool _noticeShown = false;
+
+  /// The node's answer to the last join sent, said until a reading at a later block ([_afterTip]).
+  String? _after;
+  int? _afterTip;
 
   core.DelegationRecord? get _deleg => _state?.record;
 
@@ -1035,7 +1039,7 @@ class _PoolSectionState extends State<_PoolSection> {
           }
           if (notice != null) {
             _noticeShown = true;
-            _status = notice == PoolNotice.spent ? StakeWords.noticeSpent : StakeWords.noticeDropped;
+            _status = StakeWords.noticeSpent;
           }
         });
       }
@@ -1130,7 +1134,7 @@ class _PoolSectionState extends State<_PoolSection> {
     final boardRead = await _readBoard();
     final st = boardReadState(await readPoolStateLive(m, await _probeSigners()), boardRead: boardRead);
     if (mounted) setState(() => _state = st);
-    final ok = join ? st.canJoin : (st.canMoveOrLeave && st.record?.txid == recordTxid);
+    final ok = join ? (st.canJoin || st.canJoinAgain) : (st.canMoveOrLeave && st.record?.txid == recordTxid);
     if (!ok) await _refuse(st.phase == PoolPhase.unknown ? StakeWords.couldNotRead : StakeWords.stepNotNow);
     return ok;
   }
@@ -1140,8 +1144,9 @@ class _PoolSectionState extends State<_PoolSection> {
   bool _shareHolds(String target, {required bool shownLarge}) =>
       shareStillAsShown(_shareOf(target), shownLarge: shownLarge);
 
-  /// The way out of a join this wallet cannot tell the fate of, or of tSEQ a join cannot spend:
-  /// all of the wallet's tSEQ sent to its own address in the clear, through the Send tab's review.
+  /// The way out of a live join family (the quiet third choice of its rows), or of tSEQ a join
+  /// cannot spend: all of the wallet's tSEQ sent to its own address in the clear, through the Send
+  /// tab's review. Once in a block it spends the family's coins and ends the family.
   Future<void> _wayOut() async {
     final m = await WalletRepository.instance.readMnemonic();
     if (m == null) return;
@@ -1191,10 +1196,12 @@ class _PoolSectionState extends State<_PoolSection> {
       _snack(StakeWords.noStakeYet);
       return false;
     }
-    if (st == null || !(st.canJoin || st.canMoveOrLeave)) {
+    if (st == null || !(st.canJoin || st.canJoinAgain || st.canMoveOrLeave)) {
       await _refuse(st?.phase == PoolPhase.unknown ? StakeWords.couldNotRead : StakeWords.stepNotNow);
       return false;
     }
+    // A live family: the join is made again from its coins (R3).
+    final family = st.canJoinAgain ? st.family : const <core.FamilyJoin>[];
     final m = await WalletRepository.instance.readMnemonic();
     if (m == null || !mounted) return false;
     final fee = await _rates();
@@ -1208,7 +1215,7 @@ class _PoolSectionState extends State<_PoolSection> {
     BigInt? moveOutNeed;
     setState(() => _busy = true);
     try {
-      plan = await core.joinPlan(mnemonic: m, esploraUrl: Backend.esplora, fee: fee);
+      plan = await core.joinPlan(mnemonic: m, esploraUrl: Backend.esplora, fee: fee, family: family);
       moveOutNeed = joinMoveOutNeed(plain: plain, plan: plan, onChain: plan.coin == null ? await _tseqOnChain() : null);
     } catch (e) {
       await _failed(e);
@@ -1287,31 +1294,26 @@ class _PoolSectionState extends State<_PoolSection> {
       final notes = await PrefsNoteStore.open();
       // Authenticated, then both transactions built and signed, nothing sent: an error here leaves
       // nothing to note.
-      final built = await _buildJoin(m, target, plan, now);
+      final built = await _buildJoin(m, target, plan, now, family);
       // The note written whole before anything is sent: the record's id and coin, the payment's id
       // and the coins it spends, the last block. The app dying from here on leaves a note the
       // chain's facts end.
       await noteBuiltJoin(notes, key: key, signer: target, at: _state?.tip, built: built);
-      final core.JoinSent out;
-      try {
-        // Exactly the bytes built and noted.
-        out = await core.sendJoin(mnemonic: m, esploraUrl: Backend.esplora, built: built);
-      } catch (_) {
-        // The core checks the bytes before sending and sent nothing: nothing is guarded.
-        await forgetUnsent(notes, key: key);
-        rethrow;
-      }
+      // Exactly the bytes built and noted, checked against the note and the family first (R1, R3).
+      final out = await core.sendJoin(mnemonic: m, esploraUrl: Backend.esplora, built: built, family: family);
       final sent = out.record;
-      if (!joinNoteKept(out.recordOutcome)) {
-        // The record was refused, or never sent: it is in no node. A payment that went out is a coin
-        // of this wallet at its staking address, which the next join uses.
-        await forgetUnsent(notes, key: key);
-        await _failed(out.refused ?? StakeWords.stepNotNow);
+      // An answer never changes a note's life: a refusal adds one sentence until a later block.
+      final reason = out.reason;
+      if (reason != null) {
+        if (mounted) {
+          setState(() {
+            _after = out.conflict ? StakeWords.earlierWaits : StakeWords.notTaken(StakeWords.reasonWords(reason));
+            _afterTip = _state?.tip;
+          });
+        }
         await _load();
         return false;
       }
-      // The record taken, or its answer lost: its note, written whole before the send, stays and
-      // ends only by the chain's facts.
       if (out.recordOutcome == core.StepOutcome.unknown) {
         _snack(StakeWords.sentNotSure);
         await _load();
@@ -1383,9 +1385,6 @@ class _PoolSectionState extends State<_PoolSection> {
       final key = await core.stakerPublicKey(mnemonic: m);
       final notes = await PrefsNoteStore.open();
       final coin = '${d.txid}:${d.vout}';
-      // A step done again keeps the earlier ones on the same membership: whichever is in a block
-      // ends the note.
-      final before = notesSnapshot(notes);
       // Noted before it is sent: a step that may be out is never taken for one that is not.
       await noteSent(notes,
           key: key,
@@ -1394,16 +1393,9 @@ class _PoolSectionState extends State<_PoolSection> {
           kind: 'move',
           signer: target,
           coin: coin,
-          at: _state?.tip,
-          prior: priorSteps(notes, key: key, coin: coin));
-      final core.StepSent step;
-      try {
-        step = await core.sendStep(esploraUrl: Backend.esplora, txHex: raw);
-      } catch (_) {
-        // Refused: nothing of it is out, and an earlier step's note stays as it was.
-        await restoreNote(notes, before);
-        rethrow;
-      }
+          at: _state?.tip);
+      // A refusal never changes the note's life: the screen shows where things stand.
+      final step = await core.sendStep(esploraUrl: Backend.esplora, txHex: raw);
       final txid = step.txid;
       core.viewSentTx(mnemonic: m, esploraUrl: Backend.esplora, txid: txid);
 
@@ -1421,11 +1413,13 @@ class _PoolSectionState extends State<_PoolSection> {
   /// A first delegation, exactly as [plan] says, authenticated first, then built and signed with
   /// nothing sent: from the coin at the staking address it names, or with its payment and then the
   /// record. The core refuses a plan the chain no longer matches ([_isChanged]).
-  Future<core.JoinBuilt> _buildJoin(String m, String target, core.JoinPlan plan, core.FeeAsset fee) async {
+  Future<core.JoinBuilt> _buildJoin(
+      String m, String target, core.JoinPlan plan, core.FeeAsset fee, List<core.FamilyJoin> family) async {
     final ok = await WalletRepository.instance.requirePaymentAuth();
     if (!ok) throw Exception('Authentication failed or cancelled.');
     if (plan.coin != null) {
-      return core.buildJoinWithCoin(mnemonic: m, esploraUrl: Backend.esplora, signerPubkey: target, fee: fee, plan: plan);
+      return core.buildJoinWithCoin(
+          mnemonic: m, esploraUrl: Backend.esplora, signerPubkey: target, fee: fee, plan: plan, family: family);
     }
     final pset = await core.buildDelegateTx(
         mnemonic: m,
@@ -1434,7 +1428,8 @@ class _PoolSectionState extends State<_PoolSection> {
         // It spends tSEQ coins only, so it pays its fee in tSEQ, at the node's rate.
         feeAsset: fee,
         poolFee: fee,
-        plan: plan);
+        plan: plan,
+        family: family);
     final signed = await core.signPset(mnemonic: m, pset: pset);
     return core.buildJoinWithPayment(
         mnemonic: m, esploraUrl: Backend.esplora, pset: signed, signerPubkey: target, fee: fee, plan: plan);
@@ -1496,7 +1491,6 @@ class _PoolSectionState extends State<_PoolSection> {
       final key = await core.stakerPublicKey(mnemonic: m);
       final notes = await PrefsNoteStore.open();
       final coin = '${d.txid}:${d.vout}';
-      final before = notesSnapshot(notes);
       final leaveId = await core.txIdOf(txHex: raw);
       // The most its review showed the speed-up may add: the speed-up never pays more.
       await SpeedUpService.instance.capFor(leaveId, leaveSpeedUpMost(rate: fee.rate, paid: paid), at: _state?.tip);
@@ -1507,16 +1501,9 @@ class _PoolSectionState extends State<_PoolSection> {
           kind: 'leave',
           signer: d.signer,
           coin: coin,
-          at: _state?.tip,
-          prior: priorSteps(notes, key: key, coin: coin));
-      final core.StepSent step;
-      try {
-        step = await core.sendStep(esploraUrl: Backend.esplora, txHex: raw);
-      } catch (_) {
-        // Refused: nothing of it is out, and an earlier step's note stays as it was.
-        await restoreNote(notes, before);
-        rethrow;
-      }
+          at: _state?.tip);
+      // A refusal never changes the note's life: the screen shows where things stand.
+      final step = await core.sendStep(esploraUrl: Backend.esplora, txHex: raw);
       final txid = step.txid;
       core.viewSentTx(mnemonic: m, esploraUrl: Backend.esplora, txid: txid);
 
@@ -1570,24 +1557,32 @@ class _PoolSectionState extends State<_PoolSection> {
     return out;
   }
 
-  String? get _stateLine => poolStateLine(_state, blockSeconds: _blockSeconds);
+  /// A pool can be chosen in the list for the row's Join, Move, or Choose another pool.
+  bool get _canChoose => _state != null && (_state!.canJoin || _state!.canMoveOrLeave || _state!.canJoinAgain);
 
-  /// Under the state line, for a step this wallet cannot tell the fate of: a join's way out and its
-  /// button, or that a move or a leave may be done again.
-  List<Widget> get _unsureBelow {
-    final line = unsureLine(_state);
-    if (line == null) return const [];
-    return [
-      const SizedBox(height: 8),
-      Text(line, key: const ValueKey('poolUnsure'), style: AmbraText.sub),
-      if (_state!.unsureJoin) ...[
-        const SizedBox(height: 8),
-        GhostButton(key: const ValueKey('wayOut'), label: StakeWords.sendAllToSelf, onPressed: _busy ? null : _wayOut),
-      ],
-    ];
+  /// The sentence the node's answer adds right after a send, until a reading at a later block.
+  String? get _afterLine => _after != null && _afterTip != null && (_state?.tip ?? _afterTip!) <= _afterTip! ? _after : null;
+
+  /// What a row's button does (R4): Reload; Move again (to the same pool) / Leave again; Move (to
+  /// the pool chosen); Leave; Join again (to the family's pool, from the family's coins); Choose
+  /// another pool (a join again to the pool chosen); Join; and the way out (R6).
+  Future<void> _onRow(String label) async {
+    final st = _state;
+    if (label == StakeWords.reload) return _load();
+    if (label == StakeWords.leaveAgain || label == StakeWords.rowLeave) return _leave();
+    if (label == StakeWords.sendAllToSelf) return _wayOut();
+    if ((label == StakeWords.moveAgain || label == StakeWords.joinAgain) && st?.pool != null) {
+      await joinPool(st!.pool!);
+      return;
+    }
+    if (_selected == null || (label == StakeWords.chooseAnotherPool && _selected == st?.pool)) {
+      _snack(StakeWords.chooseFirst);
+      return;
+    }
+    await _delegate();
   }
 
-  bool get _canChoose => _state != null && (_state!.canJoin || _state!.canMoveOrLeave);
+  Widget get _rowView => PoolRowView(state: _state, after: _afterLine, busy: _busy, onButton: (b) => _onRow(b));
 
   /// Default mode's pool list: each pool by whether it is producing, its share of all stake and its
   /// members, and what it pays, in words, in the question's order, a pool that would hold a third
@@ -1595,7 +1590,6 @@ class _PoolSectionState extends State<_PoolSection> {
   Widget _plainBuild() {
     final d = _deleg;
     final cur = _currentPool;
-    final line = _stateLine;
     return Column(key: const ValueKey('poolsPlain'), crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Row(children: [
         const Expanded(child: Text(StakeWords.step2, style: AmbraText.title)),
@@ -1605,12 +1599,8 @@ class _PoolSectionState extends State<_PoolSection> {
           tooltip: 'Reload',
         ),
       ]),
-      if (line != null) ...[
-        AmbraCard(
-          padding: const EdgeInsets.all(14),
-          child: Text(line, key: const ValueKey('poolCurrent'), style: AmbraText.body),
-        ),
-        ..._unsureBelow,
+      if (_state != null) ...[
+        AmbraCard(padding: const EdgeInsets.all(14), child: _rowView),
         if (cur?.pendingBlocks != null) ...[
           const SizedBox(height: 8),
           WarnCallout(StakeWords.changing(cur!.pendingBlocks!)),
@@ -1656,19 +1646,6 @@ class _PoolSectionState extends State<_PoolSection> {
               ),
             ),
           ),
-      const SizedBox(height: 12),
-      if (_canChoose)
-        PrimaryButton(
-          key: const ValueKey('poolJoin'),
-          label: d == null ? StakeWords.join : StakeWords.move,
-          busy: _busy,
-          icon: Icons.groups_outlined,
-          onPressed: _busy || _selected == null || (d != null && d.signer == _selected) ? null : _delegate,
-        ),
-      if (_state?.canMoveOrLeave ?? false) ...[
-        const SizedBox(height: 10),
-        GhostButton(label: StakeWords.leave, onPressed: _busy ? null : _leave),
-      ],
     ]);
   }
 
@@ -1676,7 +1653,6 @@ class _PoolSectionState extends State<_PoolSection> {
   Widget build(BuildContext context) {
     if (widget.plain) return _plainBuild();
     final d = _deleg;
-    final line = _stateLine;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       const Text('Staking pool', style: AmbraText.title),
       const SizedBox(height: 8),
@@ -1702,10 +1678,9 @@ class _PoolSectionState extends State<_PoolSection> {
           if (d != null) _Kv('In the record', '${formatAtoms(d.value.toString(), 8)} tSEQ'),
         ]),
       ),
-      if (line != null) ...[
+      if (_state != null) ...[
         const SizedBox(height: 10),
-        WarnCallout(line),
-        ..._unsureBelow,
+        _rowView,
       ],
       for (final w in _warnings) ...[
         const SizedBox(height: 10),
@@ -1780,18 +1755,6 @@ class _PoolSectionState extends State<_PoolSection> {
               ),
             ),
           ),
-      const SizedBox(height: 12),
-      if (_canChoose)
-        PrimaryButton(
-          label: d == null ? 'Delegate to the selected pool' : 'Move to the selected pool',
-          busy: _busy,
-          icon: Icons.groups_outlined,
-          onPressed: _busy || _selected == null ? null : _delegate,
-        ),
-      if (_state?.canMoveOrLeave ?? false) ...[
-        const SizedBox(height: 10),
-        GhostButton(label: 'Leave this pool', onPressed: _busy ? null : _leave),
-      ],
     ]);
   }
 }

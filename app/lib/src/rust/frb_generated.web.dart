@@ -176,6 +176,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   double dco_decode_f_64(dynamic raw);
 
   @protected
+  FamilyJoin dco_decode_family_join(dynamic raw);
+
+  @protected
   FeeAsset dco_decode_fee_asset(dynamic raw);
 
   @protected
@@ -223,6 +226,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<EnclavePrevout> dco_decode_list_enclave_prevout(dynamic raw);
 
   @protected
+  List<FamilyJoin> dco_decode_list_family_join(dynamic raw);
+
+  @protected
+  List<MempoolStep> dco_decode_list_mempool_step(dynamic raw);
+
+  @protected
   Uint32List dco_decode_list_prim_u_32_strict(dynamic raw);
 
   @protected
@@ -242,6 +251,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   LnNodeKeys dco_decode_ln_node_keys(dynamic raw);
+
+  @protected
+  MempoolStep dco_decode_mempool_step(dynamic raw);
 
   @protected
   String? dco_decode_opt_String(dynamic raw);
@@ -513,6 +525,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   double sse_decode_f_64(SseDeserializer deserializer);
 
   @protected
+  FamilyJoin sse_decode_family_join(SseDeserializer deserializer);
+
+  @protected
   FeeAsset sse_decode_fee_asset(SseDeserializer deserializer);
 
   @protected
@@ -572,6 +587,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<FamilyJoin> sse_decode_list_family_join(SseDeserializer deserializer);
+
+  @protected
+  List<MempoolStep> sse_decode_list_mempool_step(SseDeserializer deserializer);
+
+  @protected
   Uint32List sse_decode_list_prim_u_32_strict(SseDeserializer deserializer);
 
   @protected
@@ -591,6 +612,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   LnNodeKeys sse_decode_ln_node_keys(SseDeserializer deserializer);
+
+  @protected
+  MempoolStep sse_decode_mempool_step(SseDeserializer deserializer);
 
   @protected
   String? sse_decode_opt_String(SseDeserializer deserializer);
@@ -914,6 +938,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_f_64(double self, SseSerializer serializer);
 
   @protected
+  void sse_encode_family_join(FamilyJoin self, SseSerializer serializer);
+
+  @protected
   void sse_encode_fee_asset(FeeAsset self, SseSerializer serializer);
 
   @protected
@@ -983,6 +1010,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_family_join(
+    List<FamilyJoin> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_mempool_step(
+    List<MempoolStep> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_prim_u_32_strict(
     Uint32List self,
     SseSerializer serializer,
@@ -1014,6 +1053,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_ln_node_keys(LnNodeKeys self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_mempool_step(MempoolStep self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);

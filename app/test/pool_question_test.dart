@@ -95,6 +95,7 @@ core.JoinPlan plan({int? coin, List<String>? paymentCoins, int paymentFee = 380,
     paymentCoins: coin == null ? (paymentCoins ?? ['${'bb' * 32}:1']) : const [],
     paymentFee: coin == null && (paymentCoins == null || paymentCoins.isNotEmpty) ? BigInt.from(paymentFee) : BigInt.zero,
     paymentRefused: paymentRefused,
+    familyCoins: const [],
     record: coin == null ? t.joinRecord : BigInt.from(coin) - t.createFee,
     createFee: t.createFee,
     rate: BigInt.from(100000000),
@@ -324,7 +325,7 @@ void main() {
     });
     tearDown(StakeHoldings.instance.clear);
 
-    const none = PoolState(PoolPhase.none);
+    const none = PoolState(PoolRow.notInPool);
     http.Client answering(int boardStatus) => MockClient((r) async {
           if (r.url.toString() == Backend.pools) return http.Response(jsonEncode(kBoard), boardStatus);
           return http.Response('100', 200);
@@ -350,15 +351,17 @@ void main() {
           readIdleLive('m',
               client: answering(200),
               refreshHoldings: () async {},
-              poolState: (_) async => const PoolState(PoolPhase.unknown)),
+              poolState: (_) async => const PoolState(PoolRow.couldNotRead)),
           throwsA(isA<IdleUnread>()));
     });
 
-    test('leaving, or a record waiting, is not "in no pool": no question', () async {
-      for (final phase in [PoolPhase.leaving, PoolPhase.waiting, PoolPhase.inPool]) {
+    test('leaving, a record waiting, or a live join family is not "in no pool": no question', () async {
+      for (final row in PoolRow.values.where((r) => r != PoolRow.notInPool && r != PoolRow.couldNotRead)) {
         final r = await readIdleLive('m',
-            client: answering(200), refreshHoldings: () async {}, poolState: (_) async => PoolState(phase));
-        expect(r.delegated, isTrue, reason: '$phase');
+            client: answering(200),
+            refreshHoldings: () async {},
+            poolState: (_) async => PoolState(row, stepKind: 'leave'));
+        expect(r.delegated, isTrue, reason: '$row');
       }
     });
 
