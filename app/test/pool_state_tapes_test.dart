@@ -128,6 +128,44 @@ void main() {
         expect(drained.canJoin, isTrue, reason: 'the payment can never exist, so neither can the record');
         expect(drained.waiting, isNull);
       });
+
+      test('the app died after the note, before anything was sent: the way out ends it', () async {
+        final t = tape('die_noted_$chain');
+        final notes = await noted(t);
+        expect((await readPhase(phase(t, 'noted'), notes, bindOf(chain))).canJoin, isFalse);
+        final drained = await readPhase(phase(t, 'drained'), notes, bindOf(chain));
+        expect(drained.canJoin, isTrue, reason: 'the payment\'s coins spent in a block: neither can be mined');
+      });
+
+      test('the app died after the payment: waiting; the payment\'s output drained ends it', () async {
+        final t = tape('die_paid_$chain');
+        final notes = await noted(t);
+        expect((await readPhase(phase(t, 'paid'), notes, bindOf(chain))).canJoin, isFalse);
+        expect((await readPhase(phase(t, 'drained'), notes, bindOf(chain))).canJoin, isTrue);
+      });
+
+      test('the app died after the payment, the record sent later and mined: in the pool', () async {
+        final t = tape('die_paid_then_record_$chain');
+        final notes = await noted(t);
+        expect((await readPhase(phase(t, 'paid'), notes, bindOf(chain))).canJoin, isFalse);
+        final s = await readPhase(phase(t, 'record_mined'), notes, bindOf(chain));
+        expect(s.phase, PoolPhase.inPool);
+        expect(s.canMoveOrLeave, isTrue);
+        expect(s.notice, isFalse);
+      });
+
+      for (final kind in ['mined', 'coin_mined']) {
+        test('both sent and mined while the app was gone ($kind): in the pool, Move and Leave, nothing said', () async {
+          final t = tape('die_${kind}_$chain');
+          final notes = await noted(t);
+          final s = await readPhase(phase(t, 'mined'), notes, bindOf(chain));
+          expect(s.phase, PoolPhase.inPool);
+          expect(s.canMoveOrLeave, isTrue);
+          expect(s.waiting, isNull);
+          expect(s.notice, isFalse);
+          expect(await takeNotice(notes, key: kKey), isNull);
+        });
+      }
     });
   }
 }

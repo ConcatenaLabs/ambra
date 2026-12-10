@@ -99,6 +99,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FeeAsset dco_decode_box_autoadd_fee_asset(dynamic raw);
 
   @protected
+  JoinBuilt dco_decode_box_autoadd_join_built(dynamic raw);
+
+  @protected
   JoinPlan dco_decode_box_autoadd_join_plan(dynamic raw);
 
   @protected
@@ -178,6 +181,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PlatformInt64 dco_decode_i_64(dynamic raw);
+
+  @protected
+  JoinBuilt dco_decode_join_built(dynamic raw);
 
   @protected
   JoinPlan dco_decode_join_plan(dynamic raw);
@@ -414,6 +420,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FeeAsset sse_decode_box_autoadd_fee_asset(SseDeserializer deserializer);
 
   @protected
+  JoinBuilt sse_decode_box_autoadd_join_built(SseDeserializer deserializer);
+
+  @protected
   JoinPlan sse_decode_box_autoadd_join_plan(SseDeserializer deserializer);
 
   @protected
@@ -509,6 +518,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PlatformInt64 sse_decode_i_64(SseDeserializer deserializer);
+
+  @protected
+  JoinBuilt sse_decode_join_built(SseDeserializer deserializer);
 
   @protected
   JoinPlan sse_decode_join_plan(SseDeserializer deserializer);
@@ -783,6 +795,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_join_built(
+    JoinBuilt self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_join_plan(
     JoinPlan self,
     SseSerializer serializer,
@@ -901,6 +919,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_join_built(JoinBuilt self, SseSerializer serializer);
 
   @protected
   void sse_encode_join_plan(JoinPlan self, SseSerializer serializer);

@@ -1283,18 +1283,21 @@ class _PoolSectionState extends State<_PoolSection> {
     setState(() => _busy = true);
     await _rememberSigner(target);
     try {
-      // Noted before anything is sent: a step that may be out is never taken for one that is not.
       final key = await core.stakerPublicKey(mnemonic: m);
       final notes = await PrefsNoteStore.open();
-      final coin = plan.coin;
-      await noteSent(notes,
-          key: key, txid: '', kind: 'join', signer: target, coin: coin == null ? null : '${coin.txid}:${coin.vout}', at: _state?.tip);
+      // Authenticated, then both transactions built and signed, nothing sent: an error here leaves
+      // nothing to note.
+      final built = await _buildJoin(m, target, plan, now);
+      // The note written whole before anything is sent: the record's id and coin, the payment's id
+      // and the coins it spends, the last block. The app dying from here on leaves a note the
+      // chain's facts end.
+      await noteBuiltJoin(notes, key: key, signer: target, at: _state?.tip, built: built);
       final core.JoinSent out;
       try {
-        out = await _join(m, target, plan, now);
+        // Exactly the bytes built and noted.
+        out = await core.sendJoin(mnemonic: m, esploraUrl: Backend.esplora, built: built);
       } catch (_) {
-        // An error from the core: nothing was built or handed to the network, so its record is in
-        // no node and nothing is guarded.
+        // The core checks the bytes before sending and sent nothing: nothing is guarded.
         await forgetUnsent(notes, key: key);
         rethrow;
       }
@@ -1307,18 +1310,8 @@ class _PoolSectionState extends State<_PoolSection> {
         await _load();
         return false;
       }
-      // The record taken, or its answer lost: the note names it, its coin, and the payment with the
-      // coins it spends, and ends only by the chain's facts.
-      await noteSent(notes,
-          key: key,
-          txid: sent.txid,
-          expiry: sent.expiry,
-          kind: 'join',
-          signer: target,
-          coin: sent.spends,
-          at: _state?.tip,
-          pay: out.paymentTxid,
-          payIns: out.paymentCoins);
+      // The record taken, or its answer lost: its note, written whole before the send, stays and
+      // ends only by the chain's facts.
       if (out.recordOutcome == core.StepOutcome.unknown) {
         _snack(StakeWords.sentNotSure);
         await _load();
@@ -1425,14 +1418,14 @@ class _PoolSectionState extends State<_PoolSection> {
     }
   }
 
-  /// A first delegation, exactly as [plan] says: from the coin at the staking address it names, or
-  /// with its payment and then the record, both signed before either is sent. The core refuses a
-  /// plan the chain no longer matches ([_isChanged]).
-  Future<core.JoinSent> _join(String m, String target, core.JoinPlan plan, core.FeeAsset fee) async {
+  /// A first delegation, exactly as [plan] says, authenticated first, then built and signed with
+  /// nothing sent: from the coin at the staking address it names, or with its payment and then the
+  /// record. The core refuses a plan the chain no longer matches ([_isChanged]).
+  Future<core.JoinBuilt> _buildJoin(String m, String target, core.JoinPlan plan, core.FeeAsset fee) async {
     final ok = await WalletRepository.instance.requirePaymentAuth();
     if (!ok) throw Exception('Authentication failed or cancelled.');
     if (plan.coin != null) {
-      return core.joinWithCoin(mnemonic: m, esploraUrl: Backend.esplora, signerPubkey: target, fee: fee, plan: plan);
+      return core.buildJoinWithCoin(mnemonic: m, esploraUrl: Backend.esplora, signerPubkey: target, fee: fee, plan: plan);
     }
     final pset = await core.buildDelegateTx(
         mnemonic: m,
@@ -1443,7 +1436,7 @@ class _PoolSectionState extends State<_PoolSection> {
         poolFee: fee,
         plan: plan);
     final signed = await core.signPset(mnemonic: m, pset: pset);
-    return core.broadcastDelegation(
+    return core.buildJoinWithPayment(
         mnemonic: m, esploraUrl: Backend.esplora, pset: signed, signerPubkey: target, fee: fee, plan: plan);
   }
 

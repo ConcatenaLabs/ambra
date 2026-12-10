@@ -954,8 +954,9 @@ module that implements it.
   does not answer makes "in no pool" read as could not read, with no Join. Join is offered
   only in no pool, and Move and Leave only in a pool with nothing of this key waiting;
   taking a stake back and returning it are offered in every state. The phone keeps a note
-  for each step its staking key sends, written before it is sent, with the coin that step
-  spends. A reading that does not show the record mined still counts it as waiting until it
+  for each step its staking key sends, written whole before anything is sent, with the coin
+  that step spends: a join is authenticated, built and signed first, and its note names the
+  record, its coin, and the payment with the coins that payment spends. A reading that does not show the record mined still counts it as waiting until it
   is seen mined, or the coin it spends is spent by another transaction in a block (read on
   every reading; the spender's own transaction is read, must spend that coin and must name a
   block), or, where this network's nodes drop records at their statement's expiry, that
@@ -967,7 +968,9 @@ module that implements it.
   network refused leaves the notes as they were before it. A join
   keeps its note only while its record may be mined: a record the network refused, or one
   never sent, guards nothing, and its note goes at once (a payment that went out is a coin of
-  this wallet at its staking address, which the next join uses, so nothing more is paid). A
+  this wallet at its staking address: once it is in a block, the next join uses it and pays
+  nothing more, as long as tSEQ's rate for fees has not fallen meanwhile; while it waits for its
+  block, Join says so and plans no second payment). A
   record taken, or one whose answer was lost, keeps its note until the chain shows how it
   ended, including when a coin its payment spends is spent by another transaction in a block
   while the payment is in no block. Where several notes

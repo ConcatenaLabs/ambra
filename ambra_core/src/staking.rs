@@ -746,6 +746,40 @@ pub fn floor_at(rate: u64) -> Result<StakeFee> {
 pub const EARLIER_WAITS: &str = "The earlier step with this pool is still waiting for the network, so this one was not \
 taken. Nothing more was sent.";
 
+/// What an explorer's refusal to relay a transaction (an HTTP 4xx) says of it, from the node's RPC
+/// code in its body (the explorer writes "sendrawtransaction RPC error <code>: <message>"; an
+/// explorer may also pass the node's JSON error on):
+/// - [`StepOutcome::Refused`]: the node's own rejection of a transaction it did not take: -26
+///   (rejected by the mempool: a conflict, a fee too low, an invalid transaction), -25 (its inputs
+///   missing or spent, a fee above the node's maximum, a mempool error) or -22 (it could not decode
+///   it);
+/// - [`StepOutcome::Accepted`]: -27 (already in the chain), or a message saying the node already has
+///   it ("txn-already-in-mempool", "txn-already-known", "already in block chain");
+/// - [`StepOutcome::Unknown`]: anything else (the explorer could not read the node's reply, lost its
+///   connection, or answered something it made itself): the node may have taken it.
+pub fn answer_class(body: &str) -> StepOutcome {
+    let lower = body.to_lowercase();
+    if ["txn-already-in-mempool", "txn-already-known", "already in block chain"].iter().any(|t| lower.contains(t)) {
+        return StepOutcome::Accepted;
+    }
+    match rpc_code(body) {
+        Some(-27) => StepOutcome::Accepted,
+        Some(-26) | Some(-25) | Some(-22) => StepOutcome::Refused,
+        _ => StepOutcome::Unknown,
+    }
+}
+
+/// The node's RPC error code in an explorer's answer: "RPC error <code>:" or `"code":<code>`.
+fn rpc_code(body: &str) -> Option<i64> {
+    let after = |marker: &str| -> Option<i64> {
+        let i = body.find(marker)? + marker.len();
+        let rest = body[i..].trim_start();
+        let end = rest.find(|c: char| !(c == '-' || c.is_ascii_digit())).unwrap_or(rest.len());
+        rest[..end].parse().ok()
+    };
+    after("RPC error ").or_else(|| after("\"code\":"))
+}
+
 /// What the wallet says when the network refused a step ([`Sending::Refused`]): that an earlier step
 /// on the same coin still waits ([`EARLIER_WAITS`]), or the network's own reason.
 pub fn step_refused(why: &str) -> anyhow::Error {
@@ -784,6 +818,28 @@ pub fn join_coins(coins: Vec<lwk_wollet::StakingKeyCoin>, asset: AssetId) -> Vec
         .map(|c| KeyCoin { txid: c.outpoint.txid, vout: c.outpoint.vout, value: c.value })
         .collect()
 }
+
+/// The coins at the staking address not in a block yet: explicit Sequence token coins, from the
+/// kit's list of the key's coins. A join's payment that went out waits here until its block.
+pub fn waiting_join_coins(coins: Vec<lwk_wollet::StakingKeyCoin>, asset: AssetId) -> Vec<KeyCoin> {
+    coins
+        .into_iter()
+        .filter(|c| c.asset == asset && !c.confidential && c.height.is_none())
+        .map(|c| KeyCoin { txid: c.outpoint.txid, vout: c.outpoint.vout, value: c.value })
+        .collect()
+}
+
+/// Whether a coin at the staking address that is not in a block yet ([`waiting_join_coins`]) would
+/// serve a join at `fee` (a full join's amount and its fee, at most twice that): then no second
+/// payment is planned; the join waits for that coin's block ([`JOIN_PAYMENT_WAITING`]).
+pub fn payment_waits(waiting: &[KeyCoin], fee: &StakeFee) -> bool {
+    let costs = pool_costs(fee);
+    waiting.iter().any(|c| c.value >= costs.least_join_coin() && c.value <= costs.most_join_coin())
+}
+
+/// A join planned while an earlier join's payment, which would serve it, waits for a block.
+pub const JOIN_PAYMENT_WAITING: &str = "The payment for an earlier join is waiting for a block: Join uses it once it is \
+in one, in about a minute.";
 
 /// The join a review shows, from the confirmed coins at the staking address ([`join_coins`]) at
 /// `fee`, by the rule all three Sequentia wallets share:
@@ -932,18 +988,156 @@ try again.";
 
 /// The network refused a join's record and gave no answer for its payment.
 pub const JOIN_PAYMENT_UNKNOWN: &str = "The network refused the membership, and whether the payment for it went out \
-is not known yet. If it did, it is in this wallet, at its staking address, and the next join uses it, so nothing more \
-is paid. You can try again.";
+is not known yet. If it did, it is in this wallet, at its staking address: once it is in a block, the next join uses \
+it and pays nothing more, as long as tSEQ's rate for fees has not fallen meanwhile; if it has, the next join pays \
+again and this payment is an ordinary coin of your balance. You can try again.";
 
-/// A join funded by its own payment: build the record from the coin the signed `authorization`
-/// pays the staking address, exactly as `shape` says, then send the payment and the record, one
-/// after the other in this one action.
-///
-/// Both are built and signed before either is sent, so a join that cannot be finished sends
-/// nothing, and nothing (no other send, no coin selection) can come between them. An error means
-/// nothing was sent. Otherwise the answer says what became of each ([`JoinTry`]): a payment the
-/// network refused is not followed by its record; a payment that went out and a record that did
-/// not leave the payment's coin at the staking address, in the balance, for the next join.
+/// A join built and signed, nothing of it sent: the record (its transaction, id, the expiry signed
+/// into it, the coin it spends) and, for a join funded by its own payment, that payment (its
+/// transaction, id and the coins it spends, sorted, `txid:vout`). The app writes its note whole
+/// from this, and only then sends exactly these bytes ([`send_join`]).
+#[derive(Debug, Clone)]
+pub struct JoinBuilt {
+    pub record_hex: String,
+    pub record: String,
+    pub expiry: Option<u32>,
+    pub coin: KeyCoin,
+    pub payment_hex: Option<String>,
+    pub payment_txid: Option<String>,
+    pub payment_coins: Vec<String>,
+}
+
+/// A join funded by its own payment, built and signed, nothing sent: the record from the coin the
+/// signed `authorization` pays the staking address, exactly as `shape` says. An error means
+/// nothing was built.
+pub fn build_join_with_signed(
+    chain: &StakeChain,
+    esplora_url: &str,
+    authorization: &Transaction,
+    controller_secret: &SecretKey,
+    signer: &[u8],
+    fee: &StakeFee,
+    shape: &JoinShape,
+) -> Result<JoinBuilt> {
+    let coin = authorization_coin(chain, authorization, &public_bytes(controller_secret))?;
+    if shape.coin.is_some() || coin.value != shape.payment {
+        return Err(refusal(STEP_CHANGED));
+    }
+    let (record_hex, record_id) = build_join_record(
+        chain,
+        &coin,
+        controller_secret,
+        signer,
+        tip_height(esplora_url),
+        fee,
+        shape,
+    )?;
+    let mut payment_coins: Vec<String> =
+        authorization.input.iter().map(|i| format!("{}:{}", i.previous_output.txid, i.previous_output.vout)).collect();
+    payment_coins.sort();
+    Ok(JoinBuilt {
+        expiry: statement_expiry_in(&record_hex),
+        record_hex,
+        record: record_id.to_string(),
+        coin,
+        payment_hex: Some(lwk_wollet::elements::encode::serialize_hex(authorization)),
+        payment_txid: Some(authorization.txid().to_string()),
+        payment_coins,
+    })
+}
+
+/// A join from a coin already at the staking address, built and signed, nothing sent: its record,
+/// exactly as `shape` says. An error means nothing was built.
+pub fn build_join_from_coin(
+    chain: &StakeChain,
+    esplora_url: &str,
+    controller_secret: &SecretKey,
+    signer: &[u8],
+    fee: &StakeFee,
+    shape: &JoinShape,
+) -> Result<JoinBuilt> {
+    let coin = shape.coin.clone().ok_or_else(|| refusal(STEP_CHANGED))?;
+    let (record_hex, record_id) = build_join_record(
+        chain,
+        &coin,
+        controller_secret,
+        signer,
+        tip_height(esplora_url),
+        fee,
+        shape,
+    )?;
+    Ok(JoinBuilt {
+        expiry: statement_expiry_in(&record_hex),
+        record_hex,
+        record: record_id.to_string(),
+        coin,
+        payment_hex: None,
+        payment_txid: None,
+        payment_coins: vec![],
+    })
+}
+
+/// The id of a transaction in hex, read from its bytes.
+fn id_of(hex: &str) -> Result<Txid> {
+    let tx: Transaction =
+        lwk_wollet::elements::encode::deserialize(&Vec::<u8>::from_hex(hex).map_err(|e| anyhow!("{e:?}"))?)
+            .map_err(|e| anyhow!("{e:?}"))?;
+    Ok(tx.txid())
+}
+
+/// Send a join exactly as it was built ([`JoinBuilt`]): its payment first, when it has one, then its
+/// record. Each is checked to be the very transaction built and noted (its bytes give the id the
+/// note keeps) before it is sent; anything else is an error and nothing is sent. A payment the
+/// network refused is not followed by its record. The answer says what became of each.
+pub fn send_join(esplora_url: &str, built: &JoinBuilt) -> Result<JoinTry> {
+    let record_id = id_of(&built.record_hex)?;
+    if record_id.to_string() != built.record {
+        return Err(anyhow!("the record to send is not the one built"));
+    }
+    let pay = match (&built.payment_hex, &built.payment_txid) {
+        (Some(hex), Some(id)) => {
+            let pid = id_of(hex)?;
+            if pid.to_string() != *id {
+                return Err(anyhow!("the payment to send is not the one built"));
+            }
+            Some((hex, pid))
+        }
+        (None, None) => None,
+        _ => return Err(anyhow!("a payment without its id")),
+    };
+    let tried = |payment: StepOutcome, record_outcome: StepOutcome, refused: Option<String>| JoinTry {
+        record: built.record.clone(),
+        expiry: built.expiry,
+        coin: built.coin.clone(),
+        refused,
+        payment,
+        record_outcome,
+        payment_txid: built.payment_txid.clone(),
+        payment_coins: built.payment_coins.clone(),
+    };
+    let payment = match pay {
+        Some((hex, pid)) => StepOutcome::from(&send_step(esplora_url, hex, &pid)),
+        None => StepOutcome::NotAttempted,
+    };
+    if payment == StepOutcome::Refused {
+        return Ok(tried(payment, StepOutcome::NotAttempted, Some(refusal(PAYMENT_NOT_TAKEN).to_string())));
+    }
+    let sent = send_step(esplora_url, &built.record_hex, &record_id);
+    let record_outcome = StepOutcome::from(&sent);
+    let refused = match (&sent, payment) {
+        (Sending::Refused(_), StepOutcome::Accepted) => Some(refusal(JOIN_HALF).to_string()),
+        (Sending::Refused(_), StepOutcome::NotAttempted) => {
+            let Sending::Refused(why) = &sent else { unreachable!() };
+            Some(step_refused(why).to_string())
+        }
+        (Sending::Refused(_), _) => Some(refusal(JOIN_PAYMENT_UNKNOWN).to_string()),
+        _ => None,
+    };
+    Ok(tried(payment, record_outcome, refused))
+}
+
+/// A join funded by its own payment, built ([`build_join_with_signed`]) and sent at once
+/// ([`send_join`]): for callers that keep no note between the two.
 pub fn try_join_with_signed(
     chain: &StakeChain,
     esplora_url: &str,
@@ -953,48 +1147,8 @@ pub fn try_join_with_signed(
     fee: &StakeFee,
     shape: &JoinShape,
 ) -> Result<JoinTry> {
-    let coin = authorization_coin(chain, authorization, &public_bytes(controller_secret))?;
-    if shape.coin.is_some() || coin.value != shape.payment {
-        return Err(refusal(STEP_CHANGED));
-    }
-    let (create_hex, create_id) = build_join_record(
-        chain,
-        &coin,
-        controller_secret,
-        signer,
-        tip_height(esplora_url),
-        fee,
-        shape,
-    )?;
-    let expiry = statement_expiry_in(&create_hex);
-    let pay_id = authorization.txid();
-    let mut payment_coins: Vec<String> =
-        authorization.input.iter().map(|i| format!("{}:{}", i.previous_output.txid, i.previous_output.vout)).collect();
-    payment_coins.sort();
-    let tried = |payment: StepOutcome, record_outcome: StepOutcome, refused: Option<String>| JoinTry {
-        record: create_id.to_string(),
-        expiry,
-        coin: coin.clone(),
-        refused,
-        payment,
-        record_outcome,
-        payment_txid: Some(pay_id.to_string()),
-        payment_coins: payment_coins.clone(),
-    };
-    let auth_hex = lwk_wollet::elements::encode::serialize_hex(authorization);
-    let paid = send_step(esplora_url, &auth_hex, &pay_id);
-    let payment = StepOutcome::from(&paid);
-    if payment == StepOutcome::Refused {
-        return Ok(tried(payment, StepOutcome::NotAttempted, Some(refusal(PAYMENT_NOT_TAKEN).to_string())));
-    }
-    let sent = send_step(esplora_url, &create_hex, &create_id);
-    let record_outcome = StepOutcome::from(&sent);
-    let refused = match (&sent, payment) {
-        (Sending::Refused(_), StepOutcome::Accepted) => Some(refusal(JOIN_HALF).to_string()),
-        (Sending::Refused(_), _) => Some(refusal(JOIN_PAYMENT_UNKNOWN).to_string()),
-        _ => None,
-    };
-    Ok(tried(payment, record_outcome, refused))
+    let built = build_join_with_signed(chain, esplora_url, authorization, controller_secret, signer, fee, shape)?;
+    send_join(esplora_url, &built)
 }
 
 /// [`try_join_with_signed`], a refusal after anything was sent returned as an error.
@@ -1024,12 +1178,12 @@ pub fn statement_expiry_in(raw_hex: &str) -> Option<u32> {
 
 /// What a join says when its payment went out and its record was refused.
 pub const JOIN_HALF: &str = "The payment for this join went out, but the network refused the membership itself, so this \
-join did not happen. The payment is in this wallet, at its staking address, and the next join uses it, so nothing more \
-is paid. You can try again.";
+join did not happen. The payment is in this wallet, at its staking address: once it is in a block, the next join uses \
+it and pays nothing more, as long as tSEQ's rate for fees has not fallen meanwhile; if it has, the next join pays again \
+and this payment is an ordinary coin of your balance. You can try again.";
 
-/// A join from a coin already at the staking address, exactly as `shape` says: the record made
-/// from it and sent. An error means nothing was sent; once the record was handed to the network
-/// the answer is a [`JoinTry`], with what the wallet says if the network refused it.
+/// A join from a coin already at the staking address, built ([`build_join_from_coin`]) and sent at
+/// once ([`send_join`]): for callers that keep no note between the two.
 pub fn try_join_from_coin(
     chain: &StakeChain,
     esplora_url: &str,
@@ -1038,32 +1192,8 @@ pub fn try_join_from_coin(
     fee: &StakeFee,
     shape: &JoinShape,
 ) -> Result<JoinTry> {
-    let coin = shape.coin.clone().ok_or_else(|| refusal(STEP_CHANGED))?;
-    let (hex, id) = build_join_record(
-        chain,
-        &coin,
-        controller_secret,
-        signer,
-        tip_height(esplora_url),
-        fee,
-        shape,
-    )?;
-    let expiry = statement_expiry_in(&hex);
-    let sent = send_step(esplora_url, &hex, &id);
-    let refused = match &sent {
-        Sending::Sent(_) | Sending::NotKnown(_) => None,
-        Sending::Refused(why) => Some(step_refused(why).to_string()),
-    };
-    Ok(JoinTry {
-        record: id.to_string(),
-        expiry,
-        coin,
-        refused,
-        payment: StepOutcome::NotAttempted,
-        record_outcome: StepOutcome::from(&sent),
-        payment_txid: None,
-        payment_coins: vec![],
-    })
+    let built = build_join_from_coin(chain, esplora_url, controller_secret, signer, fee, shape)?;
+    send_join(esplora_url, &built)
 }
 
 /// [`try_join_from_coin`], a refusal returned as an error.
@@ -1945,9 +2075,12 @@ pub fn send_step(esplora_url: &str, tx_hex: &str, txid: &Txid) -> Sending {
         Ok(r) if r.status().is_client_error() => {
             let why = r.text().unwrap_or_default();
             if held() {
-                Sending::Sent(txid.to_string())
-            } else {
-                Sending::Refused(why)
+                return Sending::Sent(txid.to_string());
+            }
+            match answer_class(&why) {
+                StepOutcome::Accepted => Sending::Sent(txid.to_string()),
+                StepOutcome::Refused => Sending::Refused(why),
+                _ => Sending::NotKnown(format!("the explorer answered: {}", why.trim())),
             }
         }
         Ok(r) => {
@@ -2893,6 +3026,54 @@ mod tests {
         assert!(!payment_as_reviewed(&[], 0, &[], 0), "none reviewed");
     }
 
+    /// A join is sent only as it was built: bytes whose id is not the one built and noted are not
+    /// sent, for the record or the payment.
+    #[test]
+    fn a_join_is_sent_only_as_built() {
+        let tx = Transaction { version: 2, lock_time: lwk_wollet::elements::LockTime::ZERO, input: vec![], output: vec![] };
+        let hex = lwk_wollet::elements::encode::serialize_hex(&tx);
+        let coin = KeyCoin { txid: Txid::from_slice(&[1; 32]).unwrap(), vout: 0, value: 5 };
+        let built = |record: String, payment_txid: Option<String>| JoinBuilt {
+            record_hex: hex.clone(),
+            record,
+            expiry: None,
+            coin: coin.clone(),
+            payment_hex: payment_txid.as_ref().map(|_| hex.clone()),
+            payment_txid,
+            payment_coins: vec![],
+        };
+        // No explorer is reached: each is refused before anything is sent.
+        let nowhere = "http://127.0.0.1:9";
+        let other = "aa".repeat(32);
+        assert!(send_join(nowhere, &built(other.clone(), None)).unwrap_err().to_string().contains("not the one built"));
+        assert!(send_join(nowhere, &built(tx.txid().to_string(), Some(other))).unwrap_err().to_string().contains("not the one built"));
+    }
+
+    /// An explorer's 4xx is a refusal only for the node's own reject codes; the node already having
+    /// it is acceptance; anything else is not known.
+    #[test]
+    fn an_explorer_answer_is_classed_by_the_node_code() {
+        use StepOutcome::*;
+        let electrs = |code: i64, msg: &str| format!("sendrawtransaction RPC error {code}: {msg}");
+        assert_eq!(answer_class(&electrs(-26, "txn-mempool-conflict")), Refused);
+        assert_eq!(answer_class(&electrs(-26, "min relay fee not met, 10 < 47")), Refused);
+        assert_eq!(answer_class(&electrs(-25, "bad-txns-inputs-missingorspent")), Refused);
+        assert_eq!(answer_class(&electrs(-25, "Fee exceeds maximum configured by user (e.g. -maxtxfee, maxfeerate)")), Refused);
+        assert_eq!(answer_class(&electrs(-22, "TX decode failed")), Refused);
+        assert_eq!(answer_class(&electrs(-27, "Transaction already in block chain")), Accepted);
+        assert_eq!(answer_class(&electrs(-27, "Transaction outputs already in utxo set")), Accepted, "by its code");
+        assert_eq!(answer_class(&electrs(-26, "txn-already-in-mempool")), Accepted);
+        assert_eq!(answer_class(&electrs(-26, "txn-already-known")), Accepted);
+        assert_eq!(answer_class("{\"code\":-26,\"message\":\"insufficient fee\"}"), Refused);
+        assert_eq!(answer_class("{\"code\":-27,\"message\":\"Transaction already in block chain\"}"), Accepted);
+        // The explorer's own failures.
+        assert_eq!(answer_class("wrong sendrawtransaction response id 7, expected 8"), Unknown);
+        assert_eq!(answer_class("expected value at line 1 column 1"), Unknown);
+        assert_eq!(answer_class("Missing tx"), Unknown);
+        assert_eq!(answer_class(&electrs(-1, "something odd")), Unknown);
+        assert_eq!(answer_class(""), Unknown);
+    }
+
     /// A step the network refused because an earlier one spending the same coin still waits is
     /// told apart from any other refusal.
     #[test]
@@ -2910,7 +3091,7 @@ mod tests {
     /// staking key's coin.
     #[test]
     fn refusals_are_in_plain_words() {
-        for t in [MOVE_UNAFFORDABLE, LEAVE_UNAFFORDABLE, STEP_CHANGED, JOIN_HALF, PAYMENT_NOT_TAKEN, JOIN_PAYMENT_UNKNOWN, POOL_STEP_NOT_REPLACED, COINS_ARRIVING, COINS_CONFIDENTIAL, EARLIER_WAITS] {
+        for t in [MOVE_UNAFFORDABLE, LEAVE_UNAFFORDABLE, STEP_CHANGED, JOIN_HALF, PAYMENT_NOT_TAKEN, JOIN_PAYMENT_UNKNOWN, JOIN_PAYMENT_WAITING, POOL_STEP_NOT_REPLACED, COINS_ARRIVING, COINS_CONFIDENTIAL, EARLIER_WAITS] {
             for w in ["atom", "record", "staking key"] {
                 assert!(!t.to_lowercase().contains(w), "{t:?} says {w}");
             }

@@ -1741,6 +1741,7 @@ pub fn build_drain_tx(mnemonic: String, esplora_url: String, address: String, fe
         let b = crate::send_max::drain(network, &to, &coins)?;
         let pset = apply_fee_and_finish(b, w, None, Some(&fee))?;
         let tx = PartiallySignedTransaction::from_str(&pset).map_err(rerr)?.extract_tx().map_err(rerr)?;
+        crate::send_max::spends_exactly(&tx, &coins)?;
         let (amount, fee) = crate::send_max::drained(&tx, &to)?;
         // The payment and the fee are the figure, to the atom: nothing else leaves the coins.
         if amount + fee != coins.atoms {
@@ -2529,10 +2530,15 @@ fn synced_now<T>(
 pub fn join_plan(mnemonic: String, esplora_url: String, fee: FeeAsset) -> Result<JoinPlan> {
     let stake_fee = sequence_fee(&fee)?;
     let asset = *crate::sequentia_testnet().policy_asset();
-    let (coins, funds) = synced_now(&mnemonic, &esplora_url, |w| {
-        Ok((record_coins(w)?, crate::staking::payment_utxos(w, asset)?))
+    let (coins, waiting, funds) = synced_now(&mnemonic, &esplora_url, |w| {
+        let waiting = crate::staking::waiting_join_coins(w.staking_key_coins().map_err(rerr)?, asset);
+        Ok((record_coins(w)?, waiting, crate::staking::payment_utxos(w, asset)?))
     })?;
     let shape = crate::staking::plan_join(&coins, &stake_fee);
+    // An earlier join's payment, out and not in a block yet, that would serve: no second payment.
+    if shape.coin.is_none() && crate::staking::payment_waits(&waiting, &stake_fee) {
+        return Err(crate::staking::refusal(crate::staking::JOIN_PAYMENT_WAITING));
+    }
     // A payment the wallet's transparent, confirmed tSEQ cannot make although it holds enough:
     // said before the review opens, in words that say why.
     let (mut payment_coins, mut payment_fee, mut payment_refused) = (vec![], 0, None);
@@ -2661,15 +2667,17 @@ pub fn stake_tx_expiry(tx_hex: String) -> Option<u32> {
 }
 
 /// Join a pool from a coin already at the staking address, exactly as `plan` (its review) says:
-/// the same coin, still spendable and holding the same amount, at the same rate. Returns the record
-/// transaction's id. `fee` is the node's rate for the Sequence token now.
-pub fn join_with_coin(
+/// the same coin, still spendable and holding the same amount, the fee shown still above the
+/// network's minimum at `fee` (the node's rate for the Sequence token now). Builds and signs the
+/// record and sends nothing ([`JoinBuilt`]): the app writes its note from it, then hands it to
+/// [`send_join`]. An error means nothing was built.
+pub fn build_join_with_coin(
     mnemonic: String,
     esplora_url: String,
     signer_pubkey: String,
     fee: FeeAsset,
     plan: JoinPlan,
-) -> Result<JoinSent> {
+) -> Result<JoinBuilt> {
     let shape = shape_of(&plan)?;
     if shape.coin.is_none() {
         return Err(crate::staking::refusal(crate::staking::STEP_CHANGED));
@@ -2678,18 +2686,76 @@ pub fn join_with_coin(
     // The record is checked against the network's minimum now, for the size it is built at.
     let stake_fee = crate::staking::floor_at(fee.rate)?;
     let (secret, signer) = controller_and_signer(&mnemonic, &signer_pubkey)?;
-    let tried = crate::staking::try_join_from_coin(
+    let built = crate::staking::build_join_from_coin(
         &crate::staking::StakeChain::testnet(),
         &esplora_url,
         &secret,
         &signer,
         &stake_fee,
         &shape,
-    );
+    )?;
+    Ok(join_built(built))
+}
+
+/// A join built and signed, nothing of it sent ([`crate::staking::JoinBuilt`]): its record (id,
+/// expiry, the coin it spends, and its bytes), and for a join funded by its own payment, that
+/// payment (id, bytes, the coins it spends). The note is written whole from this before
+/// [`send_join`] sends exactly these bytes.
+#[derive(Debug, Clone)]
+pub struct JoinBuilt {
+    pub record: SentRecord,
+    pub record_hex: String,
+    pub coin_value: u64,
+    pub payment_hex: Option<String>,
+    pub payment_txid: Option<String>,
+    pub payment_coins: Vec<String>,
+}
+
+fn join_built(b: crate::staking::JoinBuilt) -> JoinBuilt {
+    JoinBuilt {
+        record: SentRecord { txid: b.record, expiry: b.expiry, spends: format!("{}:{}", b.coin.txid, b.coin.vout) },
+        record_hex: b.record_hex,
+        coin_value: b.coin.value,
+        payment_hex: b.payment_hex,
+        payment_txid: b.payment_txid,
+        payment_coins: b.payment_coins,
+    }
+}
+
+/// Send a join exactly as it was built ([`build_join_with_coin`], [`build_join_with_payment`]):
+/// its payment, when it has one, then its record, each checked to be the transaction built
+/// ([`crate::staking::send_join`]). The answer says what became of each ([`JoinSent`]); an error
+/// means nothing was sent.
+pub fn send_join(mnemonic: String, esplora_url: String, built: JoinBuilt) -> Result<JoinSent> {
+    let (txid, vout) = built.record.spends.split_once(':').ok_or_else(|| err("no coin".to_string()))?;
+    let core_built = crate::staking::JoinBuilt {
+        record_hex: built.record_hex.clone(),
+        record: built.record.txid.clone(),
+        expiry: built.record.expiry,
+        coin: crate::staking::KeyCoin {
+            txid: Txid::from_str(txid).map_err(rerr)?,
+            vout: vout.parse().map_err(rerr)?,
+            value: built.coin_value,
+        },
+        payment_hex: built.payment_hex.clone(),
+        payment_txid: built.payment_txid.clone(),
+        payment_coins: built.payment_coins.clone(),
+    };
+    let tried = crate::staking::send_join(&esplora_url, &core_built);
+    // Whether or not the record went out, the payment may have: the next scan reads the wallet
+    // afresh.
     clear_scan_marks();
     let sent = join_sent(tried?);
-    if sent.record_outcome == StepOutcome::Accepted {
-        view_sent(&mnemonic, &esplora_url, vec![], &[sent.record.txid.clone()]);
+    // Applied to the view only when what was sent was taken; otherwise the next scan reads it.
+    let payment_ok = matches!(sent.payment, StepOutcome::Accepted | StepOutcome::NotAttempted);
+    if payment_ok && sent.record_outcome == StepOutcome::Accepted {
+        let pay: Vec<lwk_wollet::elements::Transaction> = built
+            .payment_hex
+            .iter()
+            .filter_map(|h| Vec::<u8>::from_hex(h).ok())
+            .filter_map(|b| lwk_wollet::elements::encode::deserialize(&b).ok())
+            .collect();
+        view_sent(&mnemonic, &esplora_url, pay, &[sent.record.txid.clone()]);
     }
     Ok(sent)
 }
@@ -2775,19 +2841,19 @@ pub fn build_delegate_tx(
     Ok(pset)
 }
 
-/// Join a pool, step two: finalize the signed PSET from [`build_delegate_tx`], build the record
-/// and the staking key's statement over it from the coin it pays the staking address, exactly as
-/// `plan` says, and send both, the payment first, in this one action. Returns the record
-/// transaction's id. If the payment goes out and the record is refused, the refusal says so
-/// ([`crate::staking::JOIN_HALF`]); the payment's coin is in the balance.
-pub fn broadcast_delegation(
+/// Join a pool, step two: finalize the signed PSET from [`build_delegate_tx`] (the payment) and
+/// build the record from the coin it pays the staking address, exactly as `plan` says, the payment
+/// checked to be the one reviewed (its coins, a fee no higher than shown and still above the
+/// network's minimum now). Builds and signs both and sends nothing ([`JoinBuilt`]): the app writes
+/// its note from it, then hands it to [`send_join`]. An error means nothing was built.
+pub fn build_join_with_payment(
     mnemonic: String,
     esplora_url: String,
     pset: String,
     signer_pubkey: String,
     fee: FeeAsset,
     plan: JoinPlan,
-) -> Result<JoinSent> {
+) -> Result<JoinBuilt> {
     let shape = shape_of(&plan)?;
     crate::staking::fee_holds(plan.create_fee, crate::staking::CREATE_VB, fee.rate)?;
     // The record is checked against the network's minimum now, for the size it is built at.
@@ -2797,18 +2863,14 @@ pub fn broadcast_delegation(
     let wollet = checked_wollet(&mnemonic, &descriptor)?;
     let mut p = PartiallySignedTransaction::from_str(&pset).map_err(rerr)?;
     let authorization = wollet.finalize(&mut p).map_err(rerr)?;
-    // The payment signed is the one reviewed: its coins, and a fee no higher than shown and still
-    // above the network's minimum now. Nothing is sent otherwise.
-    {
-        let coins = coins_of(&authorization);
-        let hex = lwk_wollet::elements::encode::serialize_hex(&authorization);
-        let paid = crate::staking::fee_paid(&hex)?;
-        if !crate::staking::payment_as_reviewed(&plan.payment_coins, plan.payment_fee, &coins, paid) {
-            return Err(crate::staking::refusal(crate::staking::STEP_CHANGED));
-        }
-        crate::staking::fee_holds(paid, crate::staking::vsize_of(&hex)?, fee.rate)?;
+    let coins = coins_of(&authorization);
+    let hex = lwk_wollet::elements::encode::serialize_hex(&authorization);
+    let paid = crate::staking::fee_paid(&hex)?;
+    if !crate::staking::payment_as_reviewed(&plan.payment_coins, plan.payment_fee, &coins, paid) {
+        return Err(crate::staking::refusal(crate::staking::STEP_CHANGED));
     }
-    let tried = crate::staking::try_join_with_signed(
+    crate::staking::fee_holds(paid, crate::staking::vsize_of(&hex)?, fee.rate)?;
+    let built = crate::staking::build_join_with_signed(
         &crate::staking::StakeChain::testnet(),
         &esplora_url,
         &authorization,
@@ -2816,16 +2878,8 @@ pub fn broadcast_delegation(
         &signer,
         &stake_fee,
         &shape,
-    );
-    // Whether or not the record went out, the payment may have: the next scan reads the wallet
-    // afresh.
-    clear_scan_marks();
-    let sent = join_sent(tried?);
-    // Applied to the view only when both were taken; otherwise the next scan reads what was.
-    if sent.payment == StepOutcome::Accepted && sent.record_outcome == StepOutcome::Accepted {
-        view_sent(&mnemonic, &esplora_url, vec![authorization], &[sent.record.txid.clone()]);
-    }
-    Ok(sent)
+    )?;
+    Ok(join_built(built))
 }
 
 /// The fee a staking transaction built here pays (its explicit fee output), in atoms: what a

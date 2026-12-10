@@ -1,0 +1,37 @@
+{
+  "note": {
+    "at": 4,
+    "coin": "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af:0",
+    "expiry": 148,
+    "kind": "join",
+    "pay": null,
+    "payIns": [],
+    "signer": "03c6217ebc84417f7943bed205bc2a3422e93e0d4e8a10de7ef6d66c90dff25f95",
+    "txid": "5861efecadb0d3facf3ff3f8b7425bbe37fda469bce7d6d85595dc8165329dbc"
+  },
+  "phases": [
+    {
+      "inBlock": true,
+      "phase": "mined",
+      "read": {
+        "live": {
+          "confirmed": true,
+          "signer": "03c6217ebc84417f7943bed205bc2a3422e93e0d4e8a10de7ef6d66c90dff25f95",
+          "txid": "5861efecadb0d3facf3ff3f8b7425bbe37fda469bce7d6d85595dc8165329dbc",
+          "value": 100000,
+          "vout": 0
+        },
+        "tip": 5,
+        "waiting": null
+      },
+      "spender": "5861efecadb0d3facf3ff3f8b7425bbe37fda469bce7d6d85595dc8165329dbc",
+      "status": {
+        "5861efecadb0d3facf3ff3f8b7425bbe37fda469bce7d6d85595dc8165329dbc": [
+          true,
+          true
+        ]
+      }
+    }
+  ],
+  "rule": "no rule"
+}

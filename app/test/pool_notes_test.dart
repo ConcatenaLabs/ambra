@@ -176,15 +176,53 @@ void main() {
       final src = File('lib/src/screens/stake_screen.dart').readAsStringSync();
       final a = src.indexOf('Future<bool> _delegate() async {');
       final body = src.substring(a, src.indexOf('\n  }\n', a));
-      final error = body.indexOf('} catch (_) {', body.indexOf('out = await _join('));
+      final error = body.indexOf('} catch (_) {', body.indexOf('out = await core.sendJoin('));
       final errorPath = body.substring(error, body.indexOf('rethrow;', error));
       expect(errorPath.contains('await forgetUnsent(notes, key: key);'), isTrue, reason: 'an error: nothing was built');
       final rule = body.indexOf('if (!joinNoteKept(out.recordOutcome)) {');
       expect(rule, greaterThan(error));
       final notKept = body.substring(rule, body.indexOf('return false;', rule));
       expect(notKept.contains('await forgetUnsent(notes, key: key);'), isTrue, reason: 'a record in no node: forgotten');
-      expect(body.contains('pay: out.paymentTxid'), isTrue);
-      expect(body.contains('payIns: out.paymentCoins'), isTrue);
+    });
+
+    test('authenticated, built and signed, noted whole, and only then sent: exactly what was built', () {
+      final src = File('lib/src/screens/stake_screen.dart').readAsStringSync();
+      final a = src.indexOf('Future<bool> _delegate() async {');
+      final body = src.substring(a, src.indexOf('\n  }\n', a));
+      final build = body.indexOf('final built = await _buildJoin(m, target, plan, now);');
+      final note = body.indexOf('await noteBuiltJoin(notes, key: key, signer: target, at: _state?.tip, built: built);');
+      final send = body.indexOf('out = await core.sendJoin(mnemonic: m, esploraUrl: Backend.esplora, built: built);');
+      expect([build, note, send].every((i) => i >= 0), isTrue);
+      expect(build < note && note < send, isTrue);
+      expect(body.contains("txid: ''"), isFalse, reason: 'no note without its transaction');
+      final b = src.indexOf('Future<core.JoinBuilt> _buildJoin(');
+      final buildBody = src.substring(b, src.indexOf('\n  }\n', b));
+      final auth = buildBody.indexOf('requirePaymentAuth()');
+      expect(auth, greaterThanOrEqualTo(0));
+      expect(auth, lessThan(buildBody.indexOf('core.buildJoinWithCoin(')));
+      expect(auth, lessThan(buildBody.indexOf('core.buildDelegateTx(')));
+    });
+
+    test('the note written before the send names every coin', () async {
+      final notes = MapNoteStore();
+      final built = core.JoinBuilt(
+          record: core.SentRecord(txid: 'r1', expiry: 500, spends: 'p1:0'),
+          recordHex: '00',
+          coinValue: BigInt.from(100740),
+          paymentHex: '00',
+          paymentTxid: 'p1',
+          paymentCoins: ['pa:0', 'pb:1']);
+      await noteBuiltJoin(notes, key: kKey, signer: sig('aa'), at: 356, built: built);
+      final n = stored(notes).single;
+      expect([n['txid'], n['coin'], n['pay'], n['payIns'], n['expiry'], n['at']], ['r1', 'p1:0', 'p1', ['pa:0', 'pb:1'], 500, 356]);
+      final fromCoin = core.JoinBuilt(
+          record: core.SentRecord(txid: 'r2', expiry: 600, spends: 'k1:0'),
+          recordHex: '00',
+          coinValue: BigInt.from(100740),
+          paymentCoins: const []);
+      final other = MapNoteStore();
+      await noteBuiltJoin(other, key: kKey, signer: sig('aa'), at: 400, built: fromCoin);
+      expect([stored(other).single['txid'], stored(other).single['coin']], ['r2', 'k1:0']);
     });
 
     Future<MapNoteStore> paid() async {

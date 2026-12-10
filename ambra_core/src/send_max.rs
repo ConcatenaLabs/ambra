@@ -96,6 +96,18 @@ pub fn is_carrier(o: &TxOut) -> bool {
     o.script_pubkey.as_bytes() == [0x6a] && o.value.is_confidential() && o.nonce.is_null()
 }
 
+/// Whether a built drain spends exactly the coins behind the figure, no more and no fewer.
+pub fn spends_exactly(tx: &Transaction, coins: &SendCoins) -> Result<()> {
+    let mut ins: Vec<OutPoint> = tx.input.iter().map(|i| i.previous_output).collect();
+    let mut listed: Vec<OutPoint> = coins.coins.iter().map(|(o, _)| *o).collect();
+    ins.sort();
+    listed.sort();
+    if ins != listed {
+        return Err(anyhow!("the drain spends {} coin(s), not the {} behind the figure", ins.len(), listed.len()));
+    }
+    Ok(())
+}
+
 /// What a built drain pays `to` and its fee, read from the transaction itself: one payment to `to`,
 /// the fee, and at most one carrier ([`is_carrier`]); anything else is not a drain. The carrier is
 /// never counted as a payment or a recipient.
@@ -143,6 +155,31 @@ mod tests {
         assert_eq!(drained(&tx(vec![out(asset, 9_000, &to), TxOut::new_fee(300, asset)]), &to).unwrap(), (9_000, 300));
         assert!(drained(&tx(vec![out(asset, 9_000, &to), out(asset, 50, &change), TxOut::new_fee(300, asset)]), &to).is_err());
         assert!(drained(&tx(vec![out(asset, 9_000, &change), TxOut::new_fee(300, asset)]), &to).is_err());
+    }
+
+    /// A drain spends exactly the coins behind the figure: one coin more, or one fewer, is refused.
+    #[test]
+    fn a_drain_spends_exactly_the_coins_behind_the_figure() {
+        use lwk_wollet::elements::{Sequence, TxIn, TxInWitness};
+        let op = |n: u8| OutPoint::new(Txid::from_slice(&[n; 32]).unwrap(), 0);
+        let input = |o: OutPoint| TxIn {
+            previous_output: o,
+            is_pegin: false,
+            script_sig: Script::new(),
+            sequence: Sequence::MAX,
+            asset_issuance: Default::default(),
+            witness: TxInWitness::default(),
+        };
+        let tx = |ins: Vec<OutPoint>| Transaction {
+            version: 2,
+            lock_time: LockTime::ZERO,
+            input: ins.into_iter().map(input).collect(),
+            output: vec![],
+        };
+        let coins = SendCoins { coins: vec![(op(1), 5), (op(2), 7)], atoms: 12, arriving: 0 };
+        spends_exactly(&tx(vec![op(2), op(1)]), &coins).unwrap();
+        assert!(spends_exactly(&tx(vec![op(1), op(2), op(3)]), &coins).is_err(), "one more");
+        assert!(spends_exactly(&tx(vec![op(1)]), &coins).is_err(), "one fewer");
     }
 
     /// The kit's carrier: a bare `OP_RETURN` with a confidential value and no nonce, at most one,

@@ -6,8 +6,8 @@
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_fee_and_finish`, `base64_encode`, `btc_params`, `checked_wollet`, `clear_scan_marks`, `coins_of`, `controller_and_signer`, `covenant_display_ids`, `ct_str`, `ct_u64`, `derive_maker_payout`, `derive_maker_secret`, `enclave_prevout_to_txout`, `enclave_prevouts_to_txouts`, `enclave_sighash_inner`, `err`, `esplora_client`, `fetch_utxo`, `find_own_stakes`, `forget_scan`, `fresh_unblinded_spk`, `hexbytes`, `hexstr_bytes`, `join_payment`, `join_sent`, `last_scan`, `maker_identity_priv`, `mark_scanned`, `openamp_keypair`, `order_from_terms`, `own_stake`, `parse_openamp_tx`, `policy_native_rate`, `priv32`, `record_coins`, `recoverable_signature`, `refuse_pool_step`, `refuse_speed_up`, `rerr`, `rev_hex`, `reviewed_fee`, `same_plan`, `scan_into`, `scanned_recently`, `select_taker_inputs`, `seq_addr_params`, `sequence_fee`, `shape_of`, `synced_now`, `thresholds_at`, `tohex`, `view_sent`, `with_synced_wollet`, `wollet_cache`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
+// These functions are ignored because they are not marked as `pub`: `apply_fee_and_finish`, `base64_encode`, `btc_params`, `checked_wollet`, `clear_scan_marks`, `coins_of`, `controller_and_signer`, `covenant_display_ids`, `ct_str`, `ct_u64`, `derive_maker_payout`, `derive_maker_secret`, `enclave_prevout_to_txout`, `enclave_prevouts_to_txouts`, `enclave_sighash_inner`, `err`, `esplora_client`, `fetch_utxo`, `find_own_stakes`, `forget_scan`, `fresh_unblinded_spk`, `hexbytes`, `hexstr_bytes`, `join_built`, `join_payment`, `join_sent`, `last_scan`, `maker_identity_priv`, `mark_scanned`, `openamp_keypair`, `order_from_terms`, `own_stake`, `parse_openamp_tx`, `policy_native_rate`, `priv32`, `record_coins`, `recoverable_signature`, `refuse_pool_step`, `refuse_speed_up`, `rerr`, `rev_hex`, `reviewed_fee`, `same_plan`, `scan_into`, `scanned_recently`, `select_taker_inputs`, `seq_addr_params`, `sequence_fee`, `shape_of`, `synced_now`, `thresholds_at`, `tohex`, `view_sent`, `with_synced_wollet`, `wollet_cache`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `cpfp_child`
 
 /// The active Sequentia network's identifier, e.g. `"sequentia-testnet"`.
@@ -929,20 +929,36 @@ Future<int?> stakeTxExpiry({required String txHex}) =>
     RustLib.instance.api.crateApiStakeTxExpiry(txHex: txHex);
 
 /// Join a pool from a coin already at the staking address, exactly as `plan` (its review) says:
-/// the same coin, still spendable and holding the same amount, at the same rate. Returns the record
-/// transaction's id. `fee` is the node's rate for the Sequence token now.
-Future<JoinSent> joinWithCoin({
+/// the same coin, still spendable and holding the same amount, the fee shown still above the
+/// network's minimum at `fee` (the node's rate for the Sequence token now). Builds and signs the
+/// record and sends nothing ([`JoinBuilt`]): the app writes its note from it, then hands it to
+/// [`send_join`]. An error means nothing was built.
+Future<JoinBuilt> buildJoinWithCoin({
   required String mnemonic,
   required String esploraUrl,
   required String signerPubkey,
   required FeeAsset fee,
   required JoinPlan plan,
-}) => RustLib.instance.api.crateApiJoinWithCoin(
+}) => RustLib.instance.api.crateApiBuildJoinWithCoin(
   mnemonic: mnemonic,
   esploraUrl: esploraUrl,
   signerPubkey: signerPubkey,
   fee: fee,
   plan: plan,
+);
+
+/// Send a join exactly as it was built ([`build_join_with_coin`], [`build_join_with_payment`]):
+/// its payment, when it has one, then its record, each checked to be the transaction built
+/// ([`crate::staking::send_join`]). The answer says what became of each ([`JoinSent`]); an error
+/// means nothing was sent.
+Future<JoinSent> sendJoin({
+  required String mnemonic,
+  required String esploraUrl,
+  required JoinBuilt built,
+}) => RustLib.instance.api.crateApiSendJoin(
+  mnemonic: mnemonic,
+  esploraUrl: esploraUrl,
+  built: built,
 );
 
 /// Join a pool, step one, when its review said a payment funds it: an unsigned PSET in which this
@@ -971,19 +987,19 @@ Future<String> buildDelegateTx({
   plan: plan,
 );
 
-/// Join a pool, step two: finalize the signed PSET from [`build_delegate_tx`], build the record
-/// and the staking key's statement over it from the coin it pays the staking address, exactly as
-/// `plan` says, and send both, the payment first, in this one action. Returns the record
-/// transaction's id. If the payment goes out and the record is refused, the refusal says so
-/// ([`crate::staking::JOIN_HALF`]); the payment's coin is in the balance.
-Future<JoinSent> broadcastDelegation({
+/// Join a pool, step two: finalize the signed PSET from [`build_delegate_tx`] (the payment) and
+/// build the record from the coin it pays the staking address, exactly as `plan` says, the payment
+/// checked to be the one reviewed (its coins, a fee no higher than shown and still above the
+/// network's minimum now). Builds and signs both and sends nothing ([`JoinBuilt`]): the app writes
+/// its note from it, then hands it to [`send_join`]. An error means nothing was built.
+Future<JoinBuilt> buildJoinWithPayment({
   required String mnemonic,
   required String esploraUrl,
   required String pset,
   required String signerPubkey,
   required FeeAsset fee,
   required JoinPlan plan,
-}) => RustLib.instance.api.crateApiBroadcastDelegation(
+}) => RustLib.instance.api.crateApiBuildJoinWithPayment(
   mnemonic: mnemonic,
   esploraUrl: esploraUrl,
   pset: pset,
@@ -2026,6 +2042,49 @@ class FeeAsset {
           runtimeType == other.runtimeType &&
           assetId == other.assetId &&
           rate == other.rate;
+}
+
+/// A join built and signed, nothing of it sent ([`crate::staking::JoinBuilt`]): its record (id,
+/// expiry, the coin it spends, and its bytes), and for a join funded by its own payment, that
+/// payment (id, bytes, the coins it spends). The note is written whole from this before
+/// [`send_join`] sends exactly these bytes.
+class JoinBuilt {
+  final SentRecord record;
+  final String recordHex;
+  final BigInt coinValue;
+  final String? paymentHex;
+  final String? paymentTxid;
+  final List<String> paymentCoins;
+
+  const JoinBuilt({
+    required this.record,
+    required this.recordHex,
+    required this.coinValue,
+    this.paymentHex,
+    this.paymentTxid,
+    required this.paymentCoins,
+  });
+
+  @override
+  int get hashCode =>
+      record.hashCode ^
+      recordHex.hashCode ^
+      coinValue.hashCode ^
+      paymentHex.hashCode ^
+      paymentTxid.hashCode ^
+      paymentCoins.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is JoinBuilt &&
+          runtimeType == other.runtimeType &&
+          record == other.record &&
+          recordHex == other.recordHex &&
+          coinValue == other.coinValue &&
+          paymentHex == other.paymentHex &&
+          paymentTxid == other.paymentTxid &&
+          paymentCoins == other.paymentCoins;
 }
 
 /// A join as its review shows it, carried back unchanged to its Confirm

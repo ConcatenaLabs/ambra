@@ -217,19 +217,25 @@ Generated bindings live in `app/lib/src/rust/`; the Rust source of truth is
   `most_join_coin`), wholly into the record with no change, or else an exact payment, with
   the coins that payment spends and its own fee, built then as it will be signed (or, when
   the chain cannot make it now, why: `payment_refused`); the node's rate it was priced at),
-  `join_with_coin` (a join from that coin) or `build_delegate_tx` (the payment) then
-  `broadcast_delegation` (the record made from it; both signed before either is sent), each
-  refusing with `staking::STEP_CHANGED` and sending nothing when the plan made again at that
+  `build_join_with_coin` (a join from that coin) or `build_delegate_tx` (the payment) then
+  `build_join_with_payment` (the record made from it), which build and sign everything and send
+  nothing (`JoinBuilt`: the record's id, expiry, coin and bytes; the payment's id, bytes and the
+  coins it spends), so the app writes the join's note whole before anything is sent; each
+  refuses with `staking::STEP_CHANGED` and builds nothing when the plan made again at that
   moment, at the rate the review was priced at, is not the one the confirmation showed, when
   the payment spends other coins or a higher fee than shown (`staking::payment_as_reviewed`),
   or when a fee shown no longer clears the network's minimum at the rate now
-  (`staking::fee_holds`; a rate that moved within that changes nothing). An error from
-  `join_with_coin` or `broadcast_delegation` means nothing was handed to the network; once
-  anything was, the answer is a `JoinSent`: the record built (its transaction, the expiry
+  (`staking::fee_holds`; a rate that moved within that changes nothing). `join_plan` refuses
+  (`staking::JOIN_PAYMENT_WAITING`) while an earlier join's payment that would serve is at the
+  staking address and not in a block. `send_join` sends exactly what was built, each
+  transaction checked against the id built and noted, the payment first; an error means nothing
+  was sent; otherwise the answer is a `JoinSent`: the record (its transaction, the expiry
   signed into its statement, the coin it spends), what became of the payment and of the record
-  (`StepOutcome`: not attempted, refused, accepted, or unknown when no answer came), the
-  payment's id and the coins it spends, and, when either was not taken, what the wallet says
-  (`staking::try_join_from_coin`, `try_join_with_signed`; a refused payment is not followed by
+  (`StepOutcome`: not attempted, refused, accepted, or unknown when no answer came; an
+  explorer's refusal counts as refused only for the node's own reject codes -22, -25 and -26,
+  -27 or "already" as accepted, anything else unknown: `staking::answer_class`), the payment's
+  id and the coins it spends, and, when either was not taken, what the wallet says
+  (`staking::send_join`; a refused payment is not followed by
   its record). `spender_in_block` corroborates the explorer's spender of a coin (its
   transaction spends that coin and names a block; one the explorer no longer holds is in no
   block; any other answer is could not read), and `first_input` reads the coin a transaction

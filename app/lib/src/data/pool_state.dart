@@ -46,8 +46,9 @@ class PoolState {
   final int? unsureUntil;
   bool get unsure => unsureUntil != null;
 
-  /// Whether the step noted names the coin it spends, so that spending that coin is seen to end
-  /// it: only then is a way out offered for a join this wallet cannot tell the fate of.
+  /// Whether the step noted names a coin whose spending is seen to end it (the coin its record
+  /// spends, or for a join funded by its own payment, the coins that payment spends): only then is
+  /// a way out offered for a join this wallet cannot tell the fate of.
   final bool wayOut;
 
   /// The membership in force (in a pool, or being left).
@@ -177,6 +178,22 @@ Future<void> noteSent(NoteStore notes,
   await _writeNotes(notes, list);
 }
 
+/// The note of a join built and signed, written whole before anything of it is sent ([built]): the
+/// record's id, its expiry and the coin it spends, and for a join funded by its own payment, the
+/// payment's id and the coins it spends. Whatever happens after, the chain's facts can end it.
+Future<void> noteBuiltJoin(NoteStore notes,
+        {required String key, required String signer, required int? at, required core.JoinBuilt built}) =>
+    noteSent(notes,
+        key: key,
+        txid: built.record.txid,
+        expiry: built.record.expiry,
+        kind: 'join',
+        signer: signer,
+        coin: built.record.spends,
+        at: at,
+        pay: built.paymentTxid,
+        payIns: built.paymentCoins);
+
 /// The earlier steps of the staking key [key] that spend [coin], as the newest active note has
 /// them: the step noted, and those it was itself done again for. Empty when it is another coin's.
 List<String> priorSteps(NoteStore notes, {required String key, required String coin}) {
@@ -236,8 +253,7 @@ bool _noticeWaits(NoteStore notes, String key) =>
     notes.get(kPoolNoticeKey) == key ||
     _notesIn(notes).any((n) => n['key'] == key && n['notice'] == 'spent' && n['told'] != true);
 
-/// A step that was never handed to the network: its note goes, as it never was. Only
-/// [forgetIfNeverSent] calls it, with the evidence.
+/// A step whose record is in no node (never sent, or refused): its note goes, as it never was.
 Future<void> forgetUnsent(NoteStore notes, {required String key}) async {
   final list = _notesIn(notes);
   final i = _newestActive(list, key);

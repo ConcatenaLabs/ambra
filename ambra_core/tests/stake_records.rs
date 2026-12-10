@@ -118,6 +118,11 @@
 //! became of a join's payment and record decides whether anything is guarded, and the way out
 //! ends a join whose payment never went out (recorded as tapes for the app's note reading).
 //!
+//! `a_join_noted_whole_ends_wherever_the_app_died` and `a_waiting_payment_is_used_once_in_a_block`
+//! run on the same three chains: a join's note written whole before anything is sent ends by the
+//! chain's facts wherever the app died (recorded as tapes for the app's note reading), and an
+//! earlier join's payment not yet in a block is used once it is, with no second payment.
+//!
 //! `max_drains_the_coins_behind_the_figure`: Max of the Sequence token drains
 //! exactly the coins behind the Send screen's figure, with no change and nothing
 //! blinded: several coins, one, right after the wallet's own send, a confidential
@@ -829,10 +834,20 @@ fn lost_posts() -> &'static std::sync::Mutex<BTreeSet<u16>> {
     L.get_or_init(Default::default)
 }
 
+/// Explorers that answer every transaction with a 400 of their own, passing nothing on.
+fn garbled_posts() -> &'static std::sync::Mutex<BTreeSet<u16>> {
+    static G: std::sync::OnceLock<std::sync::Mutex<BTreeSet<u16>>> = std::sync::OnceLock::new();
+    G.get_or_init(Default::default)
+}
+
 fn route(port: u16, method: &str, path: &str, body: &str) -> (&'static str, String) {
     let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     if method == "POST" && parts == ["tx"] && lost_posts().lock().unwrap().contains(&port) {
         return ("503 Service Unavailable", String::new());
+    }
+    // An explorer that could not read the node's reply: a 400 of its own, nothing passed on.
+    if method == "POST" && parts == ["tx"] && garbled_posts().lock().unwrap().contains(&port) {
+        return ("400 Bad Request", "wrong sendrawtransaction response id 7, expected 8".to_string());
     }
     if let ("GET", ["scripthash", hash, "utxo"]) = (method, parts.as_slice()) {
         let failing = failing_lookups().lock().unwrap();
@@ -3628,6 +3643,12 @@ fn a_join_whose_answers_are_lost_ends_with_the_way_out() {
         let shape = staking::plan_join(&ambra.key_coins(), &ambra.fee);
         let pay = ambra.pay_as_the_app(shape.payment);
         let at = node.tip();
+        // An explorer's 400 of its own, nothing passed on: not known, never refused.
+        garbled_posts().lock().unwrap().insert(node.port);
+        let g = staking::try_join_with_signed(&ambra.chain, &ambra.esplora, &pay, &ambra.staker_secret, &pool, &ambra.fee, &shape)
+            .expect("an answer");
+        garbled_posts().lock().unwrap().remove(&node.port);
+        assert_eq!((g.payment, g.record_outcome), (staking::StepOutcome::Unknown, staking::StepOutcome::Unknown), "{rule}: a 400 of its own");
         lost_posts().lock().unwrap().insert(node.port);
         let t = staking::try_join_with_signed(&ambra.chain, &ambra.esplora, &pay, &ambra.staker_secret, &pool, &ambra.fee, &shape)
             .expect("an answer");
@@ -3659,6 +3680,179 @@ fn a_join_whose_answers_are_lost_ends_with_the_way_out() {
             &json!({ "rule": rule, "note": { "txid": t.record, "expiry": t.expiry, "kind": "join", "signer": pool.to_hex(), "coin": format!("{}:{}", t.coin.txid, t.coin.vout), "at": at, "pay": pay_id, "payIns": t.payment_coins }, "phases": phases }),
         );
         println!("{rule}: both answers lost, payment {pay_id} never out; the way out {} spent its coin in a block", drain.txid());
+    }
+}
+
+/// A node, a funded and bonded wallet, its explorer, and a pool, for one die-and-read case.
+fn die_case(name: &str, extra: &[String]) -> (Node, Ambra, KitEsplora, String, Vec<u8>) {
+    let (producer_sk, producer_pub) = random_key();
+    let producer = wif(&producer_sk);
+    let mut node = Node::start(name, chain_args(&producer_pub, extra));
+    let mut ambra = Ambra::new(&node, 1, String::new());
+    fund(&mut node, &mut ambra, &producer);
+    bond(&node, &mut ambra, &producer);
+    let esplora = KitEsplora::start(&node);
+    let (_, pool) = random_key();
+    ambra.wollet = esplora.scanned(ambra.chain.network);
+    (node, ambra, esplora, producer, pool)
+}
+
+/// The note the app writes from a join built and signed, before anything is sent.
+fn built_note(b: &staking::JoinBuilt, pool: &[u8], at: u32) -> Json {
+    json!({
+        "txid": b.record, "expiry": b.expiry, "kind": "join", "signer": pool.to_hex(),
+        "coin": format!("{}:{}", b.coin.txid, b.coin.vout), "at": at,
+        "pay": b.payment_txid, "payIns": b.payment_coins,
+    })
+}
+
+/// The app dies at each point of a join, its note already written whole from what was built: the
+/// chain's facts end the note in each case, and the way out works. Each case runs on its own node,
+/// and its phases are recorded for the app's reading of the note:
+/// - "noted": nothing sent; all of the wallet's tSEQ sent to itself spends the payment's coins;
+/// - "paid": the payment sent and mined, the record not; draining the payment's output ends it;
+/// - "paid_then_record": the same, and the record sent later and mined: in the pool;
+/// - "mined": both sent and mined while the app was gone: in the pool, nothing said;
+/// - "coin_mined": a join from a coin at the staking address sent and mined: in the pool.
+/// What is sent is the very transaction noted: its bytes give the id the note keeps.
+#[test]
+fn a_join_noted_whole_ends_wherever_the_app_died() {
+    for (i, (rule, extra)) in rule_configs().into_iter().enumerate() {
+        let read = |a: &mut Ambra, e: &KitEsplora, pool: &[u8], name: &str, b: &staking::JoinBuilt, more: &[String], coin: &str| {
+            let mut ids = vec![b.record.clone()];
+            ids.extend(b.payment_txid.clone());
+            ids.extend(more.iter().cloned());
+            let ids: Vec<&str> = ids.iter().map(|s| s.as_str()).collect();
+            let (t, v) = coin.split_once(':').unwrap();
+            tape_phase(a, e, &[pool], name, &ids, (t, v.parse().unwrap()))
+        };
+        // "noted": nothing sent, then the way out.
+        {
+            let (node, mut ambra, esplora, producer, pool) = die_case(&format!("ambra_die_noted_{i}"), &extra);
+            let shape = staking::plan_join(&ambra.key_coins(), &ambra.fee);
+            let pay = ambra.pay_as_the_app(shape.payment);
+            let at = node.tip();
+            let b = staking::build_join_with_signed(&ambra.chain, &ambra.esplora, &pay, &ambra.staker_secret, &pool, &ambra.fee, &shape)
+                .unwrap();
+            assert!(node.rpc("getrawmempool", json!([])).as_array().unwrap().is_empty(), "{rule}: built, nothing sent");
+            assert_eq!(decode(b.payment_hex.as_ref().unwrap()).txid().to_string(), *b.payment_txid.as_ref().unwrap());
+            assert_eq!(decode(&b.record_hex).txid().to_string(), b.record);
+            let first = b.payment_coins[0].clone();
+            let mut phases = vec![read(&mut ambra, &esplora, &pool, "noted", &b, &[], &first)];
+            let own = ambra.wollet.address(Some(0)).unwrap().address().to_unconfidential();
+            let drain = max_once(&node, &mut ambra, &esplora, &own, &format!("{rule}: the way out"));
+            assert!(node.produce(&producer).contains(&drain.txid()));
+            phases.push(read(&mut ambra, &esplora, &pool, "drained", &b, &[drain.txid().to_string()], &first));
+            write_tape(&format!("die_noted_{i}"), &json!({ "rule": rule, "note": built_note(&b, &pool, at), "phases": phases }));
+        }
+        // "paid": the payment out and mined, the record never sent; then drained, or the record
+        // sent later.
+        for later in [false, true] {
+            let (node, mut ambra, esplora, producer, pool) = die_case(&format!("ambra_die_paid_{i}_{later}"), &extra);
+            let shape = staking::plan_join(&ambra.key_coins(), &ambra.fee);
+            let pay = ambra.pay_as_the_app(shape.payment);
+            let at = node.tip();
+            let b = staking::build_join_with_signed(&ambra.chain, &ambra.esplora, &pay, &ambra.staker_secret, &pool, &ambra.fee, &shape)
+                .unwrap();
+            node.send(b.payment_hex.as_ref().unwrap());
+            node.produce(&producer);
+            let coin = format!("{}:{}", b.coin.txid, b.coin.vout);
+            let mut phases = vec![read(&mut ambra, &esplora, &pool, "paid", &b, &[], &coin)];
+            if later {
+                assert_eq!(node.send(&b.record_hex).to_string(), b.record, "{rule}: the very record noted");
+                assert!(node.produce(&producer).iter().any(|x| x.to_string() == b.record));
+                phases.push(read(&mut ambra, &esplora, &pool, "record_mined", &b, &[], &coin));
+                assert_eq!(node.delegation_of(&ambra.staker), Some(pool.to_hex()));
+            } else {
+                ambra.applied(&pay);
+                let own = ambra.wollet.address(Some(0)).unwrap().address().to_unconfidential();
+                let drain = max_once(&node, &mut ambra, &esplora, &own, &format!("{rule}: the way out after the payment"));
+                assert!(drain.input.iter().any(|x| x.previous_output == OutPoint::new(b.coin.txid, b.coin.vout)));
+                assert!(node.produce(&producer).contains(&drain.txid()));
+                phases.push(read(&mut ambra, &esplora, &pool, "drained", &b, &[drain.txid().to_string()], &coin));
+            }
+            let name = if later { "die_paid_then_record" } else { "die_paid" };
+            write_tape(&format!("{name}_{i}"), &json!({ "rule": rule, "note": built_note(&b, &pool, at), "phases": phases }));
+        }
+        // "mined": both sent and mined while the app was gone.
+        {
+            let (node, mut ambra, esplora, producer, pool) = die_case(&format!("ambra_die_mined_{i}"), &extra);
+            let shape = staking::plan_join(&ambra.key_coins(), &ambra.fee);
+            let pay = ambra.pay_as_the_app(shape.payment);
+            let at = node.tip();
+            let b = staking::build_join_with_signed(&ambra.chain, &ambra.esplora, &pay, &ambra.staker_secret, &pool, &ambra.fee, &shape)
+                .unwrap();
+            let t = staking::send_join(&ambra.esplora, &b).unwrap();
+            assert_eq!(t.record, b.record);
+            assert!(node.produce(&producer).iter().any(|x| x.to_string() == b.record));
+            let coin = format!("{}:{}", b.coin.txid, b.coin.vout);
+            let phases = vec![read(&mut ambra, &esplora, &pool, "mined", &b, &[], &coin)];
+            write_tape(&format!("die_mined_{i}"), &json!({ "rule": rule, "note": built_note(&b, &pool, at), "phases": phases }));
+        }
+        // "coin_mined": a join from a coin at the staking address (an earlier payment), sent and
+        // mined while the app was gone.
+        {
+            let (node, mut ambra, esplora, producer, pool) = die_case(&format!("ambra_die_coin_{i}"), &extra);
+            let atoms = ambra.join_payment(&node);
+            let staker = ambra.staker.clone();
+            let pay = ambra.pset_tx(staking::add_delegation_authorization(TxBuilder::new(ambra.chain.network), &staker, atoms));
+            node.send(&hex_of(&pay));
+            node.produce(&producer);
+            ambra.wollet = esplora.scanned(ambra.chain.network);
+            let shape = staking::plan_join(&ambra.key_coins(), &ambra.fee);
+            assert!(shape.coin.is_some(), "{rule}: from the coin");
+            let at = node.tip();
+            let b = staking::build_join_from_coin(&ambra.chain, &ambra.esplora, &ambra.staker_secret, &pool, &ambra.fee, &shape).unwrap();
+            assert!(b.payment_hex.is_none());
+            staking::send_join(&ambra.esplora, &b).unwrap();
+            assert!(node.produce(&producer).iter().any(|x| x.to_string() == b.record));
+            let coin = format!("{}:{}", b.coin.txid, b.coin.vout);
+            let phases = vec![read(&mut ambra, &esplora, &pool, "mined", &b, &[], &coin)];
+            write_tape(&format!("die_coin_mined_{i}"), &json!({ "rule": rule, "note": built_note(&b, &pool, at), "phases": phases }));
+        }
+        println!("{rule}: the app dying after the note, after the payment, and after both: each case recorded");
+    }
+}
+
+/// An earlier join's payment out and not in a block: no second payment is planned; once in a block,
+/// the next join uses it. Then, from a run, what a moved rate does to that coin: the coin serves while
+/// it holds at least a full join's amount and its fee at the rate then, and at most twice that.
+#[test]
+fn a_waiting_payment_is_used_once_in_a_block() {
+    for (i, (rule, extra)) in rule_configs().into_iter().enumerate() {
+        let (node, mut ambra, esplora, producer, pool) = die_case(&format!("ambra_waiting_payment_{i}"), &extra);
+        let net = ambra.chain.network;
+        let full = staking::plan_join(&ambra.key_coins(), &ambra.fee);
+        let shape = staking::JoinShape { coin: None, payment: full.payment, record: full.payment - 10, fee: 10 };
+        let pay = ambra.pay_as_the_app(shape.payment);
+        let low = StakeFee::new(1, sequence_rate(&node, ambra.asset()).unwrap()).unwrap();
+        let t = staking::try_join_with_signed(&ambra.chain, &ambra.esplora, &pay, &ambra.staker_secret, &pool, &low, &shape).unwrap();
+        assert_eq!((t.payment, t.record_outcome), (staking::StepOutcome::Accepted, staking::StepOutcome::Refused));
+        // Out, not in a block: the next join plans no payment.
+        ambra.wollet = esplora.scanned(net);
+        let waiting = staking::waiting_join_coins(ambra.wollet.staking_key_coins().unwrap(), ambra.asset());
+        let next = staking::plan_join(&ambra.key_coins(), &ambra.fee);
+        assert!(next.coin.is_none() && staking::payment_waits(&waiting, &ambra.fee), "{rule}: it waits for the payment's block");
+        // In a block: the next join uses it.
+        assert!(node.produce(&producer).contains(&pay.txid()));
+        ambra.wollet = esplora.scanned(net);
+        let next = staking::plan_join(&ambra.key_coins(), &ambra.fee);
+        assert_eq!(next.coin.as_ref().map(|c| (c.txid, c.vout)), Some((t.coin.txid, t.coin.vout)), "{rule}: uses it");
+        // The rate moved.
+        let rate = sequence_rate(&node, ambra.asset()).unwrap();
+        for (what, r) in [("tSEQ worth twice as much", rate * 2), ("tSEQ worth half as much", rate / 2), ("worth 1% less", rate / 100 * 99)] {
+            let fee = StakeFee::at_node_rate(r).unwrap();
+            let costs = staking::pool_costs(&fee);
+            let plan = staking::plan_join(&ambra.key_coins(), &fee);
+            println!(
+                "{rule}: {what} (rate {r}): the coin {} holds {}, a join needs {}..={}: {}",
+                t.coin.txid,
+                t.coin.value,
+                costs.least_join_coin(),
+                costs.most_join_coin(),
+                if plan.coin.is_some() { "used".to_string() } else { format!("not used, a payment of {} planned", plan.payment) }
+            );
+        }
     }
 }
 
