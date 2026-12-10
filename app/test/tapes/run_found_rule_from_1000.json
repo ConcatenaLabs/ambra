@@ -1,0 +1,72 @@
+{
+  "phases": [
+    {
+      "add": [],
+      "inBlock": {
+        "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af|2f5e8f2ab09e243adf9c649ee3da055b5d5741c82d06c1b7333e4cccb26155d5:1": false
+      },
+      "phase": "found",
+      "read": {
+        "live": null,
+        "tip": 3,
+        "waiting": null
+      },
+      "spender": {
+        "2f5e8f2ab09e243adf9c649ee3da055b5d5741c82d06c1b7333e4cccb26155d5:1": "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af",
+        "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af:0": null
+      },
+      "status": {
+        "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af": [
+          true,
+          false
+        ]
+      },
+      "steps": [
+        {
+          "coin": "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af:0",
+          "kind": "payment",
+          "payIns": [
+            "2f5e8f2ab09e243adf9c649ee3da055b5d5741c82d06c1b7333e4cccb26155d5:1"
+          ],
+          "signer": null,
+          "txid": "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af"
+        }
+      ]
+    },
+    {
+      "add": [],
+      "inBlock": {
+        "128a64527c808215dfbbfe21d9e75d1a84db67e6774273e0272c52d7a000dffd|b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af:0": true,
+        "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af|2f5e8f2ab09e243adf9c649ee3da055b5d5741c82d06c1b7333e4cccb26155d5:1": true
+      },
+      "phase": "record_mined",
+      "read": {
+        "live": {
+          "confirmed": true,
+          "signer": "03e8f65fd57e1aab11112e8928baf72af67dda739ba4ed8dd8fb8f33bc330bfd24",
+          "txid": "128a64527c808215dfbbfe21d9e75d1a84db67e6774273e0272c52d7a000dffd",
+          "value": 100000,
+          "vout": 0
+        },
+        "tip": 4,
+        "waiting": null
+      },
+      "spender": {
+        "2f5e8f2ab09e243adf9c649ee3da055b5d5741c82d06c1b7333e4cccb26155d5:1": "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af",
+        "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af:0": "128a64527c808215dfbbfe21d9e75d1a84db67e6774273e0272c52d7a000dffd"
+      },
+      "status": {
+        "128a64527c808215dfbbfe21d9e75d1a84db67e6774273e0272c52d7a000dffd": [
+          true,
+          true
+        ],
+        "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af": [
+          true,
+          true
+        ]
+      },
+      "steps": []
+    }
+  ],
+  "rule": "rule from block 1,000"
+}

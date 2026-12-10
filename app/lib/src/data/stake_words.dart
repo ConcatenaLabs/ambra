@@ -132,6 +132,11 @@ class StakeWords {
   static const notInPool = 'You are not in a pool.';
   // The buttons the rows offer.
   static const reload = 'Reload';
+  // The Send tab, when the network refused a send because it holds a step with a pool of this
+  // wallet that uses the same coins.
+  static const sendHeldStep =
+      'Nothing was sent: the network is holding a step with a pool from this wallet that uses these coins. The Stake '
+      'screen shows where that step stands; once it is in a block, this can be sent again.';
   static const rowJoin = 'Join';
   static const rowMove = 'Move';
   static const rowLeave = 'Leave';
@@ -249,7 +254,11 @@ class StakeWords {
       'small network fee.';
 
   // A pool as the list shows it.
-  static String poolName(String key) => 'Pool ${key.substring(0, 8)}';
+  /// A pool by the first eight characters of its key; a key this phone does not have whole (a
+  /// payment another device made toward a pool it never named here) is said in words.
+  static String poolName(String? key) =>
+      key != null && RegExp(r'^[0-9a-fA-F]{8}').hasMatch(key) ? 'Pool ${key.substring(0, 8)}' : unknownPool;
+  static const unknownPool = 'a pool this phone does not know';
   static const producing = 'Producing its share';
   static const missingSome = 'Missing some blocks';
   static const mostlyOffline = 'Mostly offline';
@@ -347,6 +356,7 @@ class StakeWords {
         joinUnseen,
         notInPool,
         notTaken(reasonFee),
+        sendHeldStep,
         reasonSpent,
         reasonMember,
         reasonUnread,
@@ -396,6 +406,7 @@ class StakeWords {
         refusedTitle,
         joinMovesOut,
         poolName('0000aaaa'),
+        unknownPool,
         producing,
         missingSome,
         mostlyOffline,

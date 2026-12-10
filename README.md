@@ -955,25 +955,36 @@ module that implements it.
   a record of an earlier join coming back after a leave.
   - **The note** of each step is written whole before anything is sent: a join is
     authenticated, built and signed first, and its note names the record, the coin it spends,
-    its last block, and for a join with a payment, the payment and every coin it spends. A note
-    that cannot be written stops the step. What is sent is checked against the note first, from
-    the signed bytes.
+    its last block, and the transaction that made that coin with every coin it spends: the join's
+    own payment, or, for a join made again from its family's record coin, the family payment
+    that made that coin. A note that cannot be written stops the step, and notes that are stored
+    but cannot be read are never taken for none: the Stake screen says it could not read where the
+    wallet stands, and no step with a pool is sent (nothing is written over them) until they read;
+    every other part of the wallet, the Send tab included, works as usual. What is sent is checked
+    against the note first, from the signed bytes.
   - **A note is kept until a block ends it:** its record in a block, or the coin its record
     spends spent by another transaction in a block, or, while its payment is in no block, one of
     the payment's coins spent so. Every ending is read again at every reading (a block can be
     replaced, since every block follows a Bitcoin block), and the note is live again when its
-    block is gone. Nothing else ends a note: not the node's answer, not an expiry, not its age.
+    block is gone. A move or a leave stands on the record it spends: when that record was undone
+    (its own note ended by another transaction in a block), the step on it ends too. Nothing else
+    ends a note: not the node's answer, not an expiry, not its age.
     Notes whose transactions conflict (two different transactions, one of each, spend the same
     coin) are one family; an ended family is kept for 10,080 blocks.
-  - **A join made again** while its family is live is built from the family's coins: the new
-    record spends the family's record coin (or a new payment spends it with other coins), or,
-    when the family's payment can be read nowhere, the new payment spends the same coins as the
-    noted one. Before sending, the wallet checks on the signed bytes that the new join conflicts
-    with every earlier join of the family, so at most one of their records can ever be in a
-    block; otherwise nothing is sent. A coin at the staking address that is not in a block and
+  - **A join made again** while a family is live is built from the family's coins, planned from
+    its newest join whose coins are still the wallet's: the new record spends the family's record
+    coin (or a new payment spends it with other coins), or, when the family's payment can be read
+    nowhere, the new payment spends the same coins as the noted one. With two live families (another
+    device's payment found beside this wallet's own), one payment spends a coin of each. Before
+    sending, the wallet checks on the signed bytes that the new join conflicts with every earlier
+    join of every live family, so at most one of their records can ever be in a block; otherwise
+    nothing is sent. At Confirm the wallet reads again: if the row or a family changed since the
+    review, nothing is sent and the review is shown again with the new facts. A coin at the staking address that is not in a block and
     is not the family's own never funds a record.
   - **A step of this key found in the mempool**, spending only this wallet's coins and named by
-    no note (another device, a reinstall), is noted as if this wallet had sent it.
+    no note (another device, a reinstall), is noted as if this wallet had sent it. A payment found so
+    names no pool: its row says "a pool this phone does not know" wherever it would name one, and
+    Join again asks for a pool from the list.
   - **The Stake screen** shows the first of these that fits, with its buttons: the reading
     failed ("Could not read where this wallet stands.", Reload); a move or a leave in the
     mempool ("Moving to POOL: waiting for a block." / "Leaving POOL: …"); a move or a leave
@@ -995,7 +1006,9 @@ module that implements it.
     of the family is held, so that its coins read unspent: in a block, it spends them. A step held
     where the wallet can see it has already spent those coins, so the Send takes the rest and the
     step goes on to its block; a step held where the wallet cannot see it makes the Send conflict,
-    and the network may refuse it, which the Send tab says with the same sentence as above.
+    and the network may refuse it: the Send tab then says that the network is holding a step with a
+    pool from this wallet that uses these coins, which the Stake screen shows, and that it can be
+    sent once that step is in a block. Any other conflict keeps the Send tab's ordinary words.
     Nothing prices a replacement: a held step is outlived, never cancelled. The same button sits
     under the sentence that some of a join's tSEQ is in confidential coins.
   - Removing the wallet removes the notes. While a reading fails, the membership last read

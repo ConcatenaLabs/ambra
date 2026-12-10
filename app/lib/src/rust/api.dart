@@ -6,7 +6,7 @@
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `anchor_of`, `apply_fee_and_finish`, `base64_encode`, `btc_params`, `checked_wollet`, `clear_scan_marks`, `coins_of`, `controller_and_signer`, `covenant_display_ids`, `ct_str`, `ct_u64`, `derive_maker_payout`, `derive_maker_secret`, `enclave_prevout_to_txout`, `enclave_prevouts_to_txouts`, `enclave_sighash_inner`, `err`, `esplora_client`, `family_of`, `fetch_utxo`, `find_own_stakes`, `forget_scan`, `fresh_unblinded_spk`, `hexbytes`, `hexstr_bytes`, `join_built`, `join_payment`, `join_sent`, `last_scan`, `maker_identity_priv`, `mark_scanned`, `openamp_keypair`, `order_from_terms`, `outpoint_of`, `own_stake`, `parse_openamp_tx`, `policy_native_rate`, `priv32`, `record_coins`, `recoverable_signature`, `refuse_pool_step`, `refuse_speed_up`, `rerr`, `rev_hex`, `reviewed_fee`, `same_plan`, `scan_into`, `scanned_recently`, `select_taker_inputs`, `seq_addr_params`, `sequence_fee`, `shape_of`, `synced_now`, `thresholds_at`, `tohex`, `view_sent`, `with_synced_wollet`, `wollet_cache`
+// These functions are ignored because they are not marked as `pub`: `anchor_of`, `apply_fee_and_finish`, `base64_encode`, `btc_params`, `checked_wollet`, `clear_scan_marks`, `coins_of`, `controller_and_signer`, `covenant_display_ids`, `ct_str`, `ct_u64`, `derive_maker_payout`, `derive_maker_secret`, `enclave_prevout_to_txout`, `enclave_prevouts_to_txouts`, `enclave_sighash_inner`, `err`, `esplora_client`, `family_of`, `family_plan`, `fetch_utxo`, `find_own_stakes`, `forget_scan`, `fresh_unblinded_spk`, `hexbytes`, `hexstr_bytes`, `join_built`, `join_payment`, `join_sent`, `last_scan`, `maker_identity_priv`, `mark_scanned`, `openamp_keypair`, `order_from_terms`, `outpoint_of`, `own_stake`, `parse_openamp_tx`, `policy_native_rate`, `priv32`, `record_coins`, `recoverable_signature`, `refuse_pool_step`, `refuse_speed_up`, `rerr`, `rev_hex`, `reviewed_fee`, `same_plan`, `scan_into`, `scanned_recently`, `select_taker_inputs`, `seq_addr_params`, `sequence_fee`, `shape_of`, `synced_now`, `thresholds_at`, `tohex`, `view_sent`, `with_synced_wollet`, `wollet_cache`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `cpfp_child`
 
@@ -687,6 +687,11 @@ Future<void> clearWalletCache() =>
 
 /// Read the network fee out of a built (unsigned) PSET so the review can show an
 /// estimate. For an any-asset-fee tx this is the chosen fee asset, not tSEQ.
+/// The coins a PSET spends, `txid:vout`, sorted: what a send was refused over can be told apart
+/// from what it was not.
+Future<List<String>> psetSpends({required String pset}) =>
+    RustLib.instance.api.crateApiPsetSpends(pset: pset);
+
 Future<PsetFee> psetFee({required String pset}) =>
     RustLib.instance.api.crateApiPsetFee(pset: pset);
 

@@ -844,11 +844,18 @@ PoolState boardReadState(PoolState st, {required bool boardRead}) =>
 /// stops a step whose review did not say so; nothing else changes the step.
 bool shareStillAsShown(PoolShare? now, {required bool shownLarge}) => shownLarge || !(now?.overThird ?? false);
 
+/// Whether a join reviewed from [reviewed] may be sent as reviewed now that the state reads [now]:
+/// the same row and the same family (every join of it, by its record, coins and payment).
+bool joinReviewHolds(PoolState reviewed, PoolState now) {
+  String id(core.FamilyJoin f) => '${f.record}|${f.recordCoin}|${f.pay}|${f.payIns.join(',')}';
+  return reviewed.row == now.row && reviewed.family.map(id).join(';') == now.family.map(id).join(';');
+}
+
 /// The words of the row of R4 a reading shows ([PoolState.row]), word for word: POOL is the pool's
 /// name. Before the first reading: none.
 List<String> rowWords(PoolState? st) {
   if (st == null) return const [];
-  final pool = StakeWords.poolName(st.pool ?? st.record?.signer ?? '00000000');
+  final pool = StakeWords.poolName(st.pool ?? st.record?.signer);
   final leave = st.stepKind == 'leave';
   return switch (st.row) {
     PoolRow.couldNotRead => [StakeWords.couldNotRead],
@@ -1128,15 +1135,22 @@ class _PoolSectionState extends State<_PoolSection> {
   }
 
   /// Whether the step this review was for may still be taken: read again now.
-  Future<bool> _stillAllowed({required bool join, String? recordTxid}) async {
+  /// At Confirm, the state read again. For a join, whether it may go on ([joinReviewHolds] against
+  /// the state its review was made from, [reviewed]): null when nothing may be sent, false when the
+  /// review must be shown again with the new facts, true to send.
+  Future<bool?> _stillAllowed({required bool join, String? recordTxid, PoolState? reviewed}) async {
     final m = await WalletRepository.instance.readMnemonic();
-    if (m == null) return false;
+    if (m == null) return null;
     final boardRead = await _readBoard();
     final st = boardReadState(await readPoolStateLive(m, await _probeSigners()), boardRead: boardRead);
     if (mounted) setState(() => _state = st);
     final ok = join ? (st.canJoin || st.canJoinAgain) : (st.canMoveOrLeave && st.record?.txid == recordTxid);
-    if (!ok) await _refuse(st.phase == PoolPhase.unknown ? StakeWords.couldNotRead : StakeWords.stepNotNow);
-    return ok;
+    if (!ok) {
+      await _refuse(st.phase == PoolPhase.unknown ? StakeWords.couldNotRead : StakeWords.stepNotNow);
+      return null;
+    }
+    if (join && reviewed != null && !joinReviewHolds(reviewed, st)) return false;
+    return true;
   }
 
   /// After [_stillAllowed] read the board again: whether the pool's share still lets the step go on
@@ -1284,7 +1298,11 @@ class _PoolSectionState extends State<_PoolSection> {
       // The payment is now made from the chain: reviewed again with its coins and its own fee.
       return _delegate();
     }
-    if (!await _stillAllowed(join: true)) return false;
+    // Confirm sends only what was reviewed against the state as it is now: a changed row or family
+    // (another device's payment found, a family ended) shows the review again with the new facts.
+    final holds = await _stillAllowed(join: true, reviewed: st);
+    if (holds == null) return false;
+    if (!holds) return _again();
     if (!_shareHolds(target, shownLarge: shownLarge)) return _again();
 
     setState(() => _busy = true);
@@ -1298,7 +1316,7 @@ class _PoolSectionState extends State<_PoolSection> {
       // The note written whole before anything is sent: the record's id and coin, the payment's id
       // and the coins it spends, the last block. The app dying from here on leaves a note the
       // chain's facts end.
-      await noteBuiltJoin(notes, key: key, signer: target, at: _state?.tip, built: built);
+      await noteBuiltJoin(notes, key: key, signer: target, at: _state?.tip, built: built, family: family);
       // Exactly the bytes built and noted, checked against the note and the family first (R1, R3).
       final out = await core.sendJoin(mnemonic: m, esploraUrl: Backend.esplora, built: built, family: family);
       final sent = out.record;
@@ -1377,7 +1395,7 @@ class _PoolSectionState extends State<_PoolSection> {
     );
     if (!ok || !mounted) return false;
     if (!await _feeStillHolds(raw)) return _again();
-    if (!await _stillAllowed(join: false, recordTxid: d.txid)) return false;
+    if (await _stillAllowed(join: false, recordTxid: d.txid) != true) return false;
     if (!_shareHolds(target, shownLarge: share?.overThird ?? false)) return _again();
     setState(() => _busy = true);
     await _rememberSigner(target);
@@ -1485,7 +1503,7 @@ class _PoolSectionState extends State<_PoolSection> {
       await _refuse(StakeWords.stepChanged);
       return _leave();
     }
-    if (!await _stillAllowed(join: false, recordTxid: d.txid)) return;
+    if (await _stillAllowed(join: false, recordTxid: d.txid) != true) return;
     setState(() => _busy = true);
     try {
       final key = await core.stakerPublicKey(mnemonic: m);
@@ -1571,8 +1589,11 @@ class _PoolSectionState extends State<_PoolSection> {
     if (label == StakeWords.reload) return _load();
     if (label == StakeWords.leaveAgain || label == StakeWords.rowLeave) return _leave();
     if (label == StakeWords.sendAllToSelf) return _wayOut();
-    if ((label == StakeWords.moveAgain || label == StakeWords.joinAgain) && st?.pool != null) {
-      await joinPool(st!.pool!);
+    // Again, to the pool of the step this repeats; a family whose pool this phone does not know (a
+    // payment found from another device) is joined again to the pool chosen in the list.
+    final known = st?.pool != null && StakeWords.poolName(st!.pool) != StakeWords.unknownPool;
+    if ((label == StakeWords.moveAgain || label == StakeWords.joinAgain) && known) {
+      await joinPool(st.pool!);
       return;
     }
     if (_selected == null || (label == StakeWords.chooseAnotherPool && _selected == st?.pool)) {

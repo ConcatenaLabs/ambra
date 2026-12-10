@@ -160,14 +160,25 @@ class MapNoteStore implements NoteStore {
   }
 }
 
-/// The notes as stored, a note kept the earlier way included.
+/// Notes that are stored but cannot be read: never taken for none, and never written over.
+class NotesUnreadable implements Exception {
+  const NotesUnreadable();
+  @override
+  String toString() => 'the notes of this wallet\'s pool steps cannot be read, so no step with a pool is sent';
+}
+
+/// The notes as stored, a note kept the earlier way included. Stored notes that do not parse throw
+/// [NotesUnreadable]: the reading is "could not read" and every note write, and so every step, is
+/// refused until they read.
 List<Map<String, dynamic>> _notesIn(NoteStore notes) {
+  final raw = notes.get(kPoolNotesKey);
+  final one = raw == null ? notes.get(kLastRecordKey) : null;
   try {
-    final raw = notes.get(kPoolNotesKey);
     if (raw != null) return [for (final n in jsonDecode(raw) as List) Map<String, dynamic>.from(n as Map)];
-    final one = notes.get(kLastRecordKey);
     if (one != null) return [Map<String, dynamic>.from(jsonDecode(one) as Map)];
-  } catch (_) {}
+  } catch (_) {
+    throw const NotesUnreadable();
+  }
   return [];
 }
 
@@ -247,20 +258,54 @@ Future<void> noteSent(NoteStore notes,
 }
 
 /// The note of a join built and signed, written whole before anything of it is sent ([built]): the
-/// record's id, its last block and the coin it spends, and for a join funded by its own payment,
-/// the payment's id and the coins it spends.
+/// record's id, its last block and the coin it spends, and the transaction that made that coin with
+/// the coins it spends: its own payment, or, for a join made again from its [family]'s record coin,
+/// the family payment that made that coin ([standsOn]).
 Future<void> noteBuiltJoin(NoteStore notes,
-        {required String key, required String signer, required int? at, required core.JoinBuilt built}) =>
-    noteSent(notes,
-        key: key,
-        txid: built.record.txid,
-        expiry: built.record.expiry,
-        kind: 'join',
-        signer: signer,
-        coin: built.record.spends,
-        at: at,
-        pay: built.paymentTxid,
-        payIns: built.paymentCoins);
+    {required String key,
+    required String signer,
+    required int? at,
+    required core.JoinBuilt built,
+    List<core.FamilyJoin> family = const []}) {
+  final made = built.paymentTxid != null ? null : standsOn(built.record.spends, family);
+  return noteSent(notes,
+      key: key,
+      txid: built.record.txid,
+      expiry: built.record.expiry,
+      kind: 'join',
+      signer: signer,
+      coin: built.record.spends,
+      at: at,
+      pay: built.paymentTxid ?? made?.pay,
+      payIns: built.paymentTxid != null ? built.paymentCoins : (made?.payIns ?? const []));
+}
+
+/// The family payment that made [coin] (`txid:vout`), with the coins it spends: what a join made
+/// again from that coin stands on. A coin whose transaction no family join paid: none.
+({String pay, List<String> payIns})? standsOn(String coin, List<core.FamilyJoin> family) {
+  final made = coin.split(':').first;
+  for (final f in family.reversed) {
+    if (f.pay == made && f.payIns.isNotEmpty) return (pay: made, payIns: f.payIns);
+  }
+  return null;
+}
+
+/// Whether a live note of a step with a pool (any key's) stands on one of [coins] (`txid:vout`): a
+/// send that conflicts over such a coin conflicts with a step the network holds.
+bool stepStandsOn(NoteStore notes, List<String> coins) {
+  final List<Map<String, dynamic>> list;
+  try {
+    list = _notesIn(notes);
+  } on NotesUnreadable {
+    return false;
+  }
+  final want = coins.toSet();
+  for (var i = 0; i < list.length; i++) {
+    if (list[i]['ended'] != null) continue;
+    if (_spendsOf(list[i], i).keys.any(want.contains)) return true;
+  }
+  return false;
+}
 
 /// A family's end, said once: its coins went to another transaction of this wallet.
 enum PoolNotice { spent }
@@ -269,7 +314,12 @@ enum PoolNotice { spent }
 /// its coins went to another transaction of this wallet; null when there is none to say. A notice
 /// is withdrawn when its ending is undone (see [readPoolState]).
 Future<PoolNotice?> takeNotice(NoteStore notes, {required String key}) async {
-  final list = _notesIn(notes);
+  final List<Map<String, dynamic>> list;
+  try {
+    list = _notesIn(notes);
+  } on NotesUnreadable {
+    return null;
+  }
   for (final n in list) {
     if (n['key'] == key && n['notice'] == 'spent' && n['told'] != true) {
       n['told'] = true;
@@ -282,11 +332,21 @@ Future<PoolNotice?> takeNotice(NoteStore notes, {required String key}) async {
 
 /// Whether the notice of a family's end still stands for [key], said or not: once its ending is
 /// undone it is withdrawn.
-bool spentNoticeStands(NoteStore notes, {required String key}) =>
-    _notesIn(notes).any((n) => n['key'] == key && n['notice'] == 'spent');
+bool spentNoticeStands(NoteStore notes, {required String key}) {
+  try {
+    return _notesIn(notes).any((n) => n['key'] == key && n['notice'] == 'spent');
+  } on NotesUnreadable {
+    return false;
+  }
+}
 
-bool _noticeWaits(NoteStore notes, String key) =>
-    _notesIn(notes).any((n) => n['key'] == key && n['notice'] == 'spent' && n['told'] != true);
+bool _noticeWaits(NoteStore notes, String key) {
+  try {
+    return _notesIn(notes).any((n) => n['key'] == key && n['notice'] == 'spent' && n['told'] != true);
+  } on NotesUnreadable {
+    return false;
+  }
+}
 
 /// The wallet was removed: nothing of its pool steps stays.
 Future<void> clearNotes(NoteStore notes) async {
@@ -333,7 +393,12 @@ Future<PoolState> readPoolState({
     return const PoolState(PoolRow.couldNotRead);
   }
   final raw = notes.get(kPoolNotesKey) ?? notes.get(kLastRecordKey);
-  final list = _notesIn(notes);
+  final List<Map<String, dynamic>> list;
+  try {
+    list = _notesIn(notes);
+  } on NotesUnreadable {
+    return const PoolState(PoolRow.couldNotRead);
+  }
   var changed = false;
   // R7: steps of this key in the mempool, spending only this wallet's coins, that no note names.
   for (final s in r.steps) {
@@ -354,9 +419,30 @@ Future<PoolState> readPoolState({
     });
     changed = true;
   }
+  // A join made from a family payment's coin, noted without that payment (another device's record
+  // found by R7, or a note written before notes named it): it stands on that payment's coins.
+  for (final n in list) {
+    if (n['key'] != key || n['kind'] != 'join' || n['pay'] is String || n['coin'] is! String) continue;
+    final made = (n['coin'] as String).split(':').first;
+    final payer = list.where((m) => m['key'] == key && m['pay'] == made && (m['payIns'] as List?)?.isNotEmpty == true);
+    if (payer.isEmpty) continue;
+    n
+      ..['pay'] = made
+      ..['payIns'] = List<String>.from(payer.first['payIns'] as List);
+    changed = true;
+  }
+  // This key's own records, as this reading sees them: a note ended by one of them did not "go to
+  // another payment".
+  final ownRecords = {
+    if (r.live != null) r.live!.txid,
+    if (r.waiting != null) r.waiting!.txid,
+    for (final s in r.steps)
+      if (s.kind != 'payment') s.txid,
+  };
   final families = _families(list, key);
   final familyOf = <int, List<int>>{for (final f in families) for (final i in f) i: f};
   final reads = <int, _Read>{};
+  final derived = <int, Map<String, dynamic>>{};
   for (var i = list.length - 1; i >= 0; i--) {
     final note = list[i];
     if (note['key'] != key) continue;
@@ -384,6 +470,10 @@ Future<PoolState> readPoolState({
     final hasCoin = coin != null && coin.length == 2;
     // An ending by a block, read again: still in a block, it stands; otherwise the note is live
     // again exactly as it was, and the notice its ending gave is withdrawn.
+    // A derived ending (below) is decided again at every reading: set aside, then made again.
+    if (note['ended'] is Map && (note['ended'] as Map)['via'] != null) {
+      derived[i] = Map<String, dynamic>.from(note.remove('ended') as Map);
+    }
     final ended = note['ended'];
     if (ended is Map) {
       final by = '${ended['by']}';
@@ -457,7 +547,12 @@ Future<PoolState> readPoolState({
       } else if (otherMined) {
         // Its coins went to a transaction outside its family: once the whole family has ended, a
         // join family says so once (below).
-        note['ended'] = {'by': by, 'coin': ?endedCoin, 'at': r.tip, if (!familyTxids.contains(by) && kind == 'join') 'other': true};
+        note['ended'] = {
+          'by': by,
+          'coin': ?endedCoin,
+          'at': r.tip,
+          if (!familyTxids.contains(by) && !ownRecords.contains(by) && kind == 'join') 'other': true,
+        };
         changed = true;
       } else {
         rd.live = true;
@@ -467,6 +562,28 @@ Future<PoolState> readPoolState({
     }
     reads[i] = rd;
   }
+  // A move or a leave stands on the record whose coin it spends: when a note of this wallet made that
+  // record and that note ended by another transaction in a block, the record can never be, nor the
+  // step on it. Read again at every reading, like the ending it follows.
+  for (var again = true; again;) {
+    again = false;
+    for (var i = 0; i < list.length; i++) {
+      final n = list[i];
+      if (n['key'] != key || !(reads[i]?.live ?? false) || n['kind'] == 'join' || n['coin'] is! String) continue;
+      final made = (n['coin'] as String).split(':').first;
+      final j = list.indexWhere((m) => m['key'] == key && _sent(m) && m['txid'] == made);
+      if (j < 0 || list[j]['ended'] is! Map) continue;
+      final by = (list[j]['ended'] as Map)['by'];
+      if (by == made) continue;
+      final before = derived.remove(i);
+      n['ended'] = {'by': by, 'via': made, 'at': before?['at'] ?? r.tip};
+      reads[i]!.live = false;
+      if (before == null || before['by'] != by) changed = true;
+      again = true;
+    }
+  }
+  // A derived ending that no longer holds: the step is live again.
+  if (derived.isNotEmpty) changed = true;
   // A join family ended, every note of it, at least one by a transaction outside it: said once.
   for (final f in families) {
     if (f.any((i) => reads[i]?.live ?? false)) {
@@ -533,7 +650,14 @@ Future<PoolState> readPoolState({
     final n = list[i];
     final rd = reads[i]!;
     final fam = (familyOf[i] ?? [i]).where((j) => list[j]['kind'] == 'join').toList()..sort();
-    final family = [for (final j in fam) if (j != i) familyJoinOf(list[j]), familyJoinOf(n)];
+    // Every other live join family too: a join again must spend a coin of each (R3).
+    final others = [
+      for (final f in families)
+        if (!f.contains(i) && f.any((j) => list[j]['kind'] == 'join' && (reads[j]?.live ?? false)))
+          for (final j in [...f]..sort())
+            if (list[j]['kind'] == 'join') familyJoinOf(list[j]),
+    ];
+    final family = [...others, for (final j in fam) if (j != i) familyJoinOf(list[j]), familyJoinOf(n)];
     final pool = '${n['signer']}';
     final expiry = (n['expiry'] as num?)?.toInt();
     final binds = bindHeight != null && r.tip + 1 >= bindHeight && expiry != null;

@@ -211,9 +211,12 @@ Generated bindings live in `app/lib/src/rust/`; the Rust source of truth is
   `join_cost` (what a join pays its staking key m/2/0 at the rate in force: a record
   of the dust floor plus eleven move fees, or 0.001 tSEQ if that is more, and the fee
   of creating it), `pool_thresholds` (every threshold at a rate, reading nothing),
-  `join_plan` (what a join would do now, read from a fresh scan of the wallet, given the live
-  family of the join's notes, if any (`FamilyJoin`: each join's record, record coin, payment and
-  payment coins, the newest last): with a family, from its coins (`staking::plan_join_in`: the
+  `join_plan` (what a join would do now, read from a fresh scan of the wallet, given the joins of
+  every live family of the join's notes, if any (`FamilyJoin`: each join's record, record coin,
+  the payment that made that coin and its coins, the newest last; grouped by conflict,
+  `staking::families_of`): with families, from each family's newest join whose coins are still the
+  wallet's, one payment spending a coin of each when there are several
+  (`staking::plan_join_families`); within one family from its coins (`staking::plan_join_in`: the
   family's record coin whole while it funds a record at today's figures, else a payment that
   must spend it, `family_coins`; or, when the family's payment can be read nowhere, a payment
   that must spend that payment's coins); with none, the smallest
@@ -248,7 +251,8 @@ Generated bindings live in `app/lib/src/rust/`; the Rust source of truth is
   spends first. `step_fee_holds` applies the
   same minimum to a built move or leave at Confirm. `send_step` sends a move or a leave; a
   refusal because an earlier step on the same coin still waits is said as
-  `staking::EARLIER_WAITS` (`staking::step_refused`). `staking_state` reads where the key stands
+  `staking::EARLIER_WAITS` (`staking::step_refused`). `pset_spends` lists the coins a PSET spends (`txid:vout`), so a refused send can be told apart by
+  what it spent. `staking_state` reads where the key stands
   with pools (the record in force, a record of the key waiting in the mempool with its
   expiry and whether it moves, the tip, and the steps of this key the wallet holds that are not
   in a block yet and spend only its coins, `staking::mempool_steps`; an error is "could not

@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.12.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -228995696;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -516318959;
 
 // Section: executor
 
@@ -4266,6 +4266,41 @@ fn wire__crate__api__pset_fee_impl(
         },
     )
 }
+fn wire__crate__api__pset_spends_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "pset_spends",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_pset = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || {
+                        let output_ok = crate::api::pset_spends(api_pset)?;
+                        Ok(output_ok)
+                    })(),
+                )
+            }
+        },
+    )
+}
 fn wire__crate__api__receive_address_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -7801,69 +7836,70 @@ fn pde_ffi_dispatcher_primary_impl(
         }
         104 => wire__crate__api__pool_thresholds_impl(port, ptr, rust_vec_len, data_len),
         105 => wire__crate__api__pset_fee_impl(port, ptr, rust_vec_len, data_len),
-        106 => wire__crate__api__receive_address_impl(port, ptr, rust_vec_len, data_len),
-        107 => wire__crate__api__receive_address_at_impl(port, ptr, rust_vec_len, data_len),
-        108 => wire__crate__api__rewards__reward_slice_for_whole_htlc_impl(
+        106 => wire__crate__api__pset_spends_impl(port, ptr, rust_vec_len, data_len),
+        107 => wire__crate__api__receive_address_impl(port, ptr, rust_vec_len, data_len),
+        108 => wire__crate__api__receive_address_at_impl(port, ptr, rust_vec_len, data_len),
+        109 => wire__crate__api__rewards__reward_slice_for_whole_htlc_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        109 => wire__crate__api__send_join_impl(port, ptr, rust_vec_len, data_len),
-        110 => wire__crate__api__send_ready_impl(port, ptr, rust_vec_len, data_len),
-        111 => wire__crate__api__send_step_impl(port, ptr, rust_vec_len, data_len),
-        112 => wire__crate__api__seqdex_build_swap_request_impl(port, ptr, rust_vec_len, data_len),
-        113 => wire__crate__api__seqdex_sign_accept_impl(port, ptr, rust_vec_len, data_len),
-        117 => wire__crate__api__seqob_e2e_open_impl(port, ptr, rust_vec_len, data_len),
-        118 => wire__crate__api__seqob_e2e_seal_impl(port, ptr, rust_vec_len, data_len),
-        119 => wire__crate__api__seqob_ephemeral_key_impl(port, ptr, rust_vec_len, data_len),
-        120 => wire__crate__api__seqob_maker_pubkey_impl(port, ptr, rust_vec_len, data_len),
-        121 => wire__crate__api__seqob_sign_cancel_impl(port, ptr, rust_vec_len, data_len),
-        122 => wire__crate__api__seqob_sign_offer_impl(port, ptr, rust_vec_len, data_len),
-        123 => wire__crate__api__seqob_verify_offer_impl(port, ptr, rust_vec_len, data_len),
-        124 => wire__crate__api__rewards__sequentia_coinbase_maturity_impl(
+        110 => wire__crate__api__send_join_impl(port, ptr, rust_vec_len, data_len),
+        111 => wire__crate__api__send_ready_impl(port, ptr, rust_vec_len, data_len),
+        112 => wire__crate__api__send_step_impl(port, ptr, rust_vec_len, data_len),
+        113 => wire__crate__api__seqdex_build_swap_request_impl(port, ptr, rust_vec_len, data_len),
+        114 => wire__crate__api__seqdex_sign_accept_impl(port, ptr, rust_vec_len, data_len),
+        118 => wire__crate__api__seqob_e2e_open_impl(port, ptr, rust_vec_len, data_len),
+        119 => wire__crate__api__seqob_e2e_seal_impl(port, ptr, rust_vec_len, data_len),
+        120 => wire__crate__api__seqob_ephemeral_key_impl(port, ptr, rust_vec_len, data_len),
+        121 => wire__crate__api__seqob_maker_pubkey_impl(port, ptr, rust_vec_len, data_len),
+        122 => wire__crate__api__seqob_sign_cancel_impl(port, ptr, rust_vec_len, data_len),
+        123 => wire__crate__api__seqob_sign_offer_impl(port, ptr, rust_vec_len, data_len),
+        124 => wire__crate__api__seqob_verify_offer_impl(port, ptr, rust_vec_len, data_len),
+        125 => wire__crate__api__rewards__sequentia_coinbase_maturity_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        128 => wire__crate__api__sign_message_classic_impl(port, ptr, rust_vec_len, data_len),
-        129 => {
+        129 => wire__crate__api__sign_message_classic_impl(port, ptr, rust_vec_len, data_len),
+        130 => {
             wire__crate__api__sign_message_with_staker_key_impl(port, ptr, rust_vec_len, data_len)
         }
-        130 => wire__crate__api__sign_pset_impl(port, ptr, rust_vec_len, data_len),
-        131 => wire__crate__api__spender_in_block_impl(port, ptr, rust_vec_len, data_len),
-        132 => wire__crate__api__stake_tx_expiry_impl(port, ptr, rust_vec_len, data_len),
-        133 => wire__crate__api__stake_tx_fee_impl(port, ptr, rust_vec_len, data_len),
-        134 => wire__crate__api__staker_public_key_impl(port, ptr, rust_vec_len, data_len),
-        135 => wire__crate__api__rewards__staking_key_facts_impl(port, ptr, rust_vec_len, data_len),
-        136 => wire__crate__api__staking_state_impl(port, ptr, rust_vec_len, data_len),
-        137 => wire__crate__api__step_fee_holds_impl(port, ptr, rust_vec_len, data_len),
-        138 => wire__crate__api__sync_wallet_impl(port, ptr, rust_vec_len, data_len),
-        139 => wire__crate__api__rewards__tip_height_impl(port, ptr, rust_vec_len, data_len),
-        140 => wire__crate__api__tx_id_of_impl(port, ptr, rust_vec_len, data_len),
-        141 => wire__crate__api__tx_status_impl(port, ptr, rust_vec_len, data_len),
-        142 => wire__crate__api__validate_address_impl(port, ptr, rust_vec_len, data_len),
-        143 => wire__crate__api__validate_mnemonic_impl(port, ptr, rust_vec_len, data_len),
-        144 => wire__crate__api__view_sent_tx_impl(port, ptr, rust_vec_len, data_len),
-        145 => wire__crate__api__wallet_transactions_impl(port, ptr, rust_vec_len, data_len),
-        146 => wire__crate__api__rewards__wallet_tx_facts_impl(port, ptr, rust_vec_len, data_len),
-        147 => wire__crate__api__xchain_btc_claim_impl(port, ptr, rust_vec_len, data_len),
-        148 => wire__crate__api__xchain_btc_claim_pubkey_impl(port, ptr, rust_vec_len, data_len),
-        149 => wire__crate__api__xchain_btc_htlc_impl(port, ptr, rust_vec_len, data_len),
-        150 => wire__crate__api__xchain_btc_refund_impl(port, ptr, rust_vec_len, data_len),
-        151 => wire__crate__api__xchain_btc_refund_pubkey_impl(port, ptr, rust_vec_len, data_len),
-        152 => wire__crate__api__xchain_find_btc_funding_impl(port, ptr, rust_vec_len, data_len),
-        153 => wire__crate__api__xchain_new_secret_impl(port, ptr, rust_vec_len, data_len),
-        154 => wire__crate__api__xchain_read_seq_preimage_impl(port, ptr, rust_vec_len, data_len),
-        155 => wire__crate__api__xchain_seq_broadcast_impl(port, ptr, rust_vec_len, data_len),
-        156 => wire__crate__api__xchain_seq_claim_impl(port, ptr, rust_vec_len, data_len),
-        157 => wire__crate__api__xchain_seq_claim_pubkey_impl(port, ptr, rust_vec_len, data_len),
-        158 => wire__crate__api__xchain_seq_htlc_forward_impl(port, ptr, rust_vec_len, data_len),
-        159 => wire__crate__api__xchain_seq_htlc_reverse_impl(port, ptr, rust_vec_len, data_len),
-        160 => wire__crate__api__xchain_seq_redeem_script_impl(port, ptr, rust_vec_len, data_len),
-        161 => wire__crate__api__xchain_seq_refund_impl(port, ptr, rust_vec_len, data_len),
-        162 => wire__crate__api__xchain_verify_seq_leg_safe_impl(port, ptr, rust_vec_len, data_len),
+        131 => wire__crate__api__sign_pset_impl(port, ptr, rust_vec_len, data_len),
+        132 => wire__crate__api__spender_in_block_impl(port, ptr, rust_vec_len, data_len),
+        133 => wire__crate__api__stake_tx_expiry_impl(port, ptr, rust_vec_len, data_len),
+        134 => wire__crate__api__stake_tx_fee_impl(port, ptr, rust_vec_len, data_len),
+        135 => wire__crate__api__staker_public_key_impl(port, ptr, rust_vec_len, data_len),
+        136 => wire__crate__api__rewards__staking_key_facts_impl(port, ptr, rust_vec_len, data_len),
+        137 => wire__crate__api__staking_state_impl(port, ptr, rust_vec_len, data_len),
+        138 => wire__crate__api__step_fee_holds_impl(port, ptr, rust_vec_len, data_len),
+        139 => wire__crate__api__sync_wallet_impl(port, ptr, rust_vec_len, data_len),
+        140 => wire__crate__api__rewards__tip_height_impl(port, ptr, rust_vec_len, data_len),
+        141 => wire__crate__api__tx_id_of_impl(port, ptr, rust_vec_len, data_len),
+        142 => wire__crate__api__tx_status_impl(port, ptr, rust_vec_len, data_len),
+        143 => wire__crate__api__validate_address_impl(port, ptr, rust_vec_len, data_len),
+        144 => wire__crate__api__validate_mnemonic_impl(port, ptr, rust_vec_len, data_len),
+        145 => wire__crate__api__view_sent_tx_impl(port, ptr, rust_vec_len, data_len),
+        146 => wire__crate__api__wallet_transactions_impl(port, ptr, rust_vec_len, data_len),
+        147 => wire__crate__api__rewards__wallet_tx_facts_impl(port, ptr, rust_vec_len, data_len),
+        148 => wire__crate__api__xchain_btc_claim_impl(port, ptr, rust_vec_len, data_len),
+        149 => wire__crate__api__xchain_btc_claim_pubkey_impl(port, ptr, rust_vec_len, data_len),
+        150 => wire__crate__api__xchain_btc_htlc_impl(port, ptr, rust_vec_len, data_len),
+        151 => wire__crate__api__xchain_btc_refund_impl(port, ptr, rust_vec_len, data_len),
+        152 => wire__crate__api__xchain_btc_refund_pubkey_impl(port, ptr, rust_vec_len, data_len),
+        153 => wire__crate__api__xchain_find_btc_funding_impl(port, ptr, rust_vec_len, data_len),
+        154 => wire__crate__api__xchain_new_secret_impl(port, ptr, rust_vec_len, data_len),
+        155 => wire__crate__api__xchain_read_seq_preimage_impl(port, ptr, rust_vec_len, data_len),
+        156 => wire__crate__api__xchain_seq_broadcast_impl(port, ptr, rust_vec_len, data_len),
+        157 => wire__crate__api__xchain_seq_claim_impl(port, ptr, rust_vec_len, data_len),
+        158 => wire__crate__api__xchain_seq_claim_pubkey_impl(port, ptr, rust_vec_len, data_len),
+        159 => wire__crate__api__xchain_seq_htlc_forward_impl(port, ptr, rust_vec_len, data_len),
+        160 => wire__crate__api__xchain_seq_htlc_reverse_impl(port, ptr, rust_vec_len, data_len),
+        161 => wire__crate__api__xchain_seq_redeem_script_impl(port, ptr, rust_vec_len, data_len),
+        162 => wire__crate__api__xchain_seq_refund_impl(port, ptr, rust_vec_len, data_len),
+        163 => wire__crate__api__xchain_verify_seq_leg_safe_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -7925,16 +7961,16 @@ fn pde_ffi_dispatcher_sync_impl(
         100 => wire__crate__api__nostr__pairing_new_keys_impl(ptr, rust_vec_len, data_len),
         101 => wire__crate__api__nostr__pairing_open_impl(ptr, rust_vec_len, data_len),
         102 => wire__crate__api__nostr__pairing_seal_impl(ptr, rust_vec_len, data_len),
-        114 => wire__crate__api__signer__seqln_derive_asset_impl(ptr, rust_vec_len, data_len),
-        115 => wire__crate__api__signer__seqln_derive_node_impl(ptr, rust_vec_len, data_len),
-        116 => wire__crate__api__signer__seqln_device_transport_privkey_impl(
+        115 => wire__crate__api__signer__seqln_derive_asset_impl(ptr, rust_vec_len, data_len),
+        116 => wire__crate__api__signer__seqln_derive_node_impl(ptr, rust_vec_len, data_len),
+        117 => wire__crate__api__signer__seqln_device_transport_privkey_impl(
             ptr,
             rust_vec_len,
             data_len,
         ),
-        125 => wire__crate__api__sequentia_genesis_hash_impl(ptr, rust_vec_len, data_len),
-        126 => wire__crate__api__set_auth_header_impl(ptr, rust_vec_len, data_len),
-        127 => wire__crate__api__set_data_dir_impl(ptr, rust_vec_len, data_len),
+        126 => wire__crate__api__sequentia_genesis_hash_impl(ptr, rust_vec_len, data_len),
+        127 => wire__crate__api__set_auth_header_impl(ptr, rust_vec_len, data_len),
+        128 => wire__crate__api__set_data_dir_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }

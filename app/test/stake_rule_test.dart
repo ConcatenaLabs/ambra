@@ -263,7 +263,8 @@ void main() {
       await join(notes, 'j1', coin: 'p1:0', pay: 'p1', payIns: ['a:0'], to: 'aa');
       await join(notes, 'j2', coin: 'p2:0', pay: 'p2', payIns: ['b:0'], to: 'bb');
       final s = await readWith(st(), notes: notes, known: {'p1'});
-      expect((s.row, s.pool, s.family.length), (PoolRow.joinUnseen, sig('bb'), 1));
+      expect((s.row, s.pool), (PoolRow.joinUnseen, sig('bb')));
+      expect(s.family.map((f) => f.record), ['j1', 'j2'], reason: 'every live family, so a join again spends a coin of each');
     });
 
     test('a join again from the family\'s record coin joins the family by that coin', () async {
@@ -303,8 +304,12 @@ void main() {
     // payment, and nothing else.
     await join(notes, 'j1', coin: 'p1:0', pay: 'p1', payIns: ['a:0'], to: 'aa');
     await join(notes, 'j2', coin: 'p1:1', pay: 'p1', payIns: ['a:0'], to: 'bb');
-    final s = await readWith(st(), notes: notes);
-    expect(s.family.map((f) => f.record), ['j2'], reason: 'its own family only');
+    // The second record's coin spent by another transaction in a block ends its family alone, said
+    // once; one family by "any shared coin" would still be live by the first.
+    final s = await readWith(st(), notes: notes, mined: {'p1', 'x1'}, spentByCoin: {'p1:1': 'x1'}, inBlock: {'x1'});
+    expect(s.row, PoolRow.paymentInBlock);
+    expect(s.notice, isTrue, reason: 'its own family ended');
+    expect(s.family.map((f) => f.record), ['j1']);
     // Two different payments of the same coin conflict.
     final other = MapNoteStore();
     await join(other, 'j1', coin: 'p1:0', pay: 'p1', payIns: ['a:0']);
@@ -328,7 +333,9 @@ void main() {
         'sendrawtransaction RPC error: {"code":-26,"message":"insufficient fee, rejecting replacement ab; new feerate 0.00002005 RFU/kvB <= old feerate 0.00002005 RFU/kvB"}',
         'sendrawtransaction RPC error: {"code":-26,"message":"txn-mempool-conflict"}',
       ]) {
-        expect(sendErrorText(Exception(why)), StakeWords.earlierWaits);
+        expect(sendErrorText(Exception(why), heldStep: true), StakeWords.sendHeldStep);
+        expect(sendErrorText(Exception(why)), isNot(anyOf(StakeWords.earlierWaits, StakeWords.sendHeldStep)));
+        expect(sendErrorText(Exception(why)), isNot(startsWith('Not enough funds')));
       }
       expect(sendErrorText(Exception('InsufficientFunds { missing_sats: 5 }')), startsWith('Not enough funds'));
     });
@@ -341,6 +348,7 @@ void main() {
       expect(src.substring(noted, sent).contains('catch'), isFalse, reason: 'a failed write stops the step');
       expect(src.contains('core.sendJoin(mnemonic: m, esploraUrl: Backend.esplora, built: built, family: family)'), isTrue);
       expect(src.contains('out.conflict ? StakeWords.earlierWaits : StakeWords.notTaken(StakeWords.reasonWords(reason))'), isTrue);
+      expect(src.contains('noteBuiltJoin(notes, key: key, signer: target, at: _state?.tip, built: built, family: family)'), isTrue);
     });
   });
 }

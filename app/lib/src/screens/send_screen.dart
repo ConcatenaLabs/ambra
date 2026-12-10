@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../rust/api.dart' as core;
+import '../data/pool_state.dart';
 import '../data/stake_words.dart';
 import '../data/api_client.dart';
 import '../data/ark_btc_service.dart';
@@ -1654,10 +1655,11 @@ class _ReviewSheetState extends State<_ReviewSheet> {
       final txid = await core.finalizeAndBroadcast(mnemonic: m, esploraUrl: Backend.esplora, pset: signed);
       if (mounted) Navigator.pop(context, txid);
     } catch (e) {
+      final words = await _sendError(e, pset);
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = _pretty(e);
+          _error = words;
         });
       }
     }
@@ -2082,16 +2084,33 @@ class _Row extends StatelessWidget {
       );
 }
 
-/// What a send's error says, as the Send tab shows it ([_pretty]).
-String sendErrorText(Object e) => _pretty(e);
+/// What a send's error says, as the Send tab shows it ([_pretty]). [heldStep]: the send spends a
+/// coin a live step with a pool stands on ([stepStandsOn]).
+String sendErrorText(Object e, {bool heldStep = false}) => _pretty(e, heldStep: heldStep);
 
-String _pretty(Object e) {
+/// Whether the network refused a send for a transaction it already holds on the same coins.
+bool _isConflict(String s) =>
+    ['txn-mempool-conflict', 'rejecting replacement', 'not enough additional fees'].any(s.toLowerCase().contains);
+
+/// [_pretty] for a broadcast that failed: a conflict over a coin a held step with a pool stands on
+/// (the way out while that step waits) says so, naming the Stake screen.
+Future<String> _sendError(Object e, String pset) async {
+  var held = false;
+  if (_isConflict(e.toString())) {
+    try {
+      held = stepStandsOn(await PrefsNoteStore.open(), await core.psetSpends(pset: pset));
+    } catch (_) {}
+  }
+  return _pretty(e, heldStep: held);
+}
+
+String _pretty(Object e, {bool heldStep = false}) {
   final s = e.toString().replaceFirst('Exception: ', '');
-  // The network refusing it for a step it already holds on the same coins (a step with a pool, or
-  // the way out of one while that step waits): never "not enough funds".
-  final lower = s.toLowerCase();
-  if (['txn-mempool-conflict', 'rejecting replacement', 'not enough additional fees'].any(lower.contains)) {
-    return StakeWords.earlierWaits;
+  if (_isConflict(s)) {
+    // Never "not enough funds": a step with a pool that the network holds, or the ordinary refusal.
+    if (heldStep) return StakeWords.sendHeldStep;
+    final p = plainErr(s);
+    return p.length > 200 ? '${p.substring(0, 200)}…' : p;
   }
   if (s.toLowerCase().contains('insufficient') || s.contains('InsufficientFunds')) {
     return 'Not enough funds to cover the amount plus the network fee. Try a smaller amount.';

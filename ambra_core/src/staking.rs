@@ -915,7 +915,12 @@ pub fn refused_for_conflict(why: &str) -> bool {
 /// reviewed coin gone (spent by another device) or a coin arriving that spares the payment both
 /// change it; a larger coin beside the reviewed one does not, as the smallest that serves is used.
 pub fn join_as_reviewed(coins: &[KeyCoin], anchor: Option<&FamilyAnchor>, fee: &StakeFee, reviewed: &JoinShape) -> Result<()> {
-    if &plan_join_in(coins, anchor, fee)?.shape != reviewed {
+    planned_as_reviewed(&plan_join_in(coins, anchor, fee)?, reviewed)
+}
+
+/// [`join_as_reviewed`] for a plan made already ([`plan_join_families`]).
+pub fn planned_as_reviewed(planned: &JoinPlanned, reviewed: &JoinShape) -> Result<()> {
+    if &planned.shape != reviewed {
         return Err(refusal(STEP_CHANGED));
     }
     Ok(())
@@ -1044,6 +1049,82 @@ pub fn plan_join_in(coins: &[KeyCoin], anchor: Option<&FamilyAnchor>, fee: &Stak
         return Ok(JoinPlanned { shape: payment, forced: vec![lwk_wollet::elements::OutPoint::new(k.txid, k.vout)] });
     }
     Ok(JoinPlanned { shape: payment, forced: a.pay_ins.clone() })
+}
+
+/// The joins of `all` grouped into families: joins whose transactions conflict ([`joins_conflict`]),
+/// directly or through another join. Each family keeps the order of `all` (the newest last).
+pub fn families_of(all: &[FamilyJoin]) -> Vec<Vec<FamilyJoin>> {
+    let mut parent: Vec<usize> = (0..all.len()).collect();
+    fn find(p: &mut Vec<usize>, i: usize) -> usize {
+        if p[i] != i {
+            let r = find(p, p[i]);
+            p[i] = r;
+        }
+        p[i]
+    }
+    for a in 0..all.len() {
+        for b in a + 1..all.len() {
+            if joins_conflict(&all[a], &all[b], all) {
+                let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
+                parent[ra] = rb;
+            }
+        }
+    }
+    let mut out: Vec<(usize, Vec<FamilyJoin>)> = vec![];
+    for i in 0..all.len() {
+        let r = find(&mut parent, i);
+        match out.iter_mut().find(|(k, _)| *k == r) {
+            Some((_, f)) => f.push(all[i].clone()),
+            None => out.push((r, vec![all[i].clone()])),
+        }
+    }
+    out.into_iter().map(|(_, f)| f).collect()
+}
+
+/// R3 over every live family: in each, the newest join whose coins are still the wallet's
+/// (`anchors`, one family each, the newest first; `spendable` says which coins the wallet can spend
+/// now) gives the coins the join again must spend. One family: its plan ([`plan_join_in`]). Several:
+/// one payment that spends a coin of each (the family's record coin, or the coins its payment spent),
+/// whose output the record then spends. A family none of whose joins has its coins: nothing is
+/// planned ([`EARLIER_WAITS`]); the way out stays offered.
+pub fn plan_join_families(
+    coins: &[KeyCoin],
+    anchors: &[Vec<FamilyAnchor>],
+    fee: &StakeFee,
+    spendable: &dyn Fn(&lwk_wollet::elements::OutPoint) -> bool,
+) -> Result<JoinPlanned> {
+    if anchors.is_empty() {
+        return plan_join_in(coins, None, fee);
+    }
+    let mut plans = vec![];
+    for family in anchors {
+        let p = family
+            .iter()
+            .filter_map(|a| plan_join_in(coins, Some(a), fee).ok())
+            .find(|p| p.forced.iter().all(|o| spendable(o)))
+            .ok_or_else(|| refusal(EARLIER_WAITS))?;
+        plans.push(p);
+    }
+    if plans.len() == 1 {
+        return Ok(plans.remove(0));
+    }
+    let costs = pool_costs(fee);
+    let mut forced: Vec<lwk_wollet::elements::OutPoint> = vec![];
+    for p in plans {
+        let need = match &p.shape.coin {
+            Some(k) => vec![lwk_wollet::elements::OutPoint::new(k.txid, k.vout)],
+            None => p.forced,
+        };
+        for o in need {
+            if !forced.contains(&o) {
+                forced.push(o);
+            }
+        }
+    }
+    Ok(JoinPlanned {
+        shape: JoinShape { coin: None, payment: costs.join_payment(fee), record: costs.join_record(), fee: costs.join_create_fee(fee) },
+        forced,
+    })
 }
 
 /// The join a review shows, from the confirmed coins at the staking address ([`join_coins`]) at
@@ -3366,6 +3447,85 @@ mod tests {
         // any other record from it.
         let found = FamilyJoin { record: None, record_coin: Some("p1:0".into()), pay: Some("p1".into()), pay_ins: vec!["a:0".into()] };
         assert!(conflicts_with_every(&from_coin, &[found]).is_ok());
+    }
+
+    /// R7: a transaction of this key not in a block is a step only when every coin it spends is the
+    /// wallet's: a payment to the staking address that mixes in anyone else's coin is none.
+    #[test]
+    fn a_payment_mixing_a_strangers_coin_is_no_step() {
+        use lwk_wollet::elements::{confidential, AssetId, OutPoint, Script, Transaction, TxIn, TxOut};
+        let controller = public_bytes(&staker_secret("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about").unwrap());
+        let key = p2wpkh_script_pubkey(&controller);
+        let asset = AssetId::from_slice(&[7; 32]).unwrap();
+        let payment = |ins: u8| Transaction {
+            version: 2,
+            lock_time: lwk_wollet::elements::LockTime::ZERO,
+            input: (0..ins)
+                .map(|i| TxIn { previous_output: OutPoint::new(Txid::from_slice(&[i + 1; 32]).unwrap(), 0), ..Default::default() })
+                .collect(),
+            output: vec![
+                TxOut {
+                    asset: confidential::Asset::Explicit(asset),
+                    value: confidential::Value::Explicit(100_000),
+                    nonce: confidential::Nonce::Null,
+                    script_pubkey: key.clone(),
+                    witness: Default::default(),
+                },
+                TxOut::new_fee(500, asset),
+            ],
+        };
+        let _ = Script::new();
+        let tx = payment(2);
+        let id = tx.txid();
+        let own = mempool_steps(&[(id, None, tx.clone(), vec![true, true])], &controller);
+        assert_eq!(own.len(), 1, "every coin the wallet's: a step");
+        assert_eq!((own[0].kind.as_str(), own[0].pay_ins.len()), ("payment", 2));
+        assert!(mempool_steps(&[(id, None, tx.clone(), vec![true, false])], &controller).is_empty(), "one stranger's coin: none");
+        assert!(mempool_steps(&[(id, None, tx.clone(), vec![false, false])], &controller).is_empty());
+        assert!(mempool_steps(&[(id, Some(9), tx, vec![true, true])], &controller).is_empty(), "in a block: none");
+    }
+
+    #[test]
+    fn joins_are_grouped_into_families_by_conflict() {
+        let j1 = fj("r1", "p1:0", Some("p1"), &["a:0"]);
+        let j2 = fj("r2", "p2:0", Some("p2"), &["a:0", "c:0"]);
+        let other = fj("r3", "p3:0", Some("p3"), &["e:0"]);
+        let from_coin = FamilyJoin { record: Some("r4".into()), record_coin: Some("p3:0".into()), pay: None, pay_ins: vec![] };
+        let groups = families_of(&[j1.clone(), other.clone(), j2.clone(), from_coin.clone()]);
+        assert_eq!(groups, vec![vec![j1, j2], vec![other, from_coin]]);
+        // One payment's coin reached by two records from two of its outputs: no conflict.
+        let a = fj("r5", "p5:0", Some("p5"), &["x:0"]);
+        let b = fj("r6", "p5:1", Some("p5"), &["x:0"]);
+        assert_eq!(families_of(&[a, b]).len(), 2);
+    }
+
+    #[test]
+    fn a_join_again_spends_a_coin_of_every_live_family() {
+        let fee = StakeFee::at_node_rate(100_000_000).unwrap();
+        let costs = pool_costs(&fee);
+        let txid = |b: u8| Txid::from_slice(&[b; 32]).unwrap();
+        let op = |b: u8, v: u32| lwk_wollet::elements::OutPoint::new(txid(b), v);
+        let k = KeyCoin { txid: txid(1), vout: 0, value: costs.join_payment(&fee) };
+        // Family one: its payment readable, its record coin held. Family two: its payment read nowhere.
+        let one = vec![FamilyAnchor { record_coin: Some(k.clone()), has_pay: true, pay_readable: true, pay_ins: vec![op(3, 0)] }];
+        let two = vec![FamilyAnchor { record_coin: None, has_pay: true, pay_readable: false, pay_ins: vec![op(4, 1)] }];
+        let all = |_: &lwk_wollet::elements::OutPoint| true;
+        let alone = plan_join_families(&[], &[one.clone()], &fee, &all).unwrap();
+        assert_eq!((alone.shape.coin, alone.forced.len()), (Some(k.clone()), 0), "one family: its record coin whole");
+        let both = plan_join_families(&[], &[one.clone(), two.clone()], &fee, &all).unwrap();
+        assert_eq!(both.shape.coin, None, "two families: one payment");
+        assert_eq!(both.forced, vec![op(1, 0), op(4, 1)], "a coin of each");
+        // A family whose newest join's coins are gone: its next newest, whose coins are the wallet's.
+        let gone = vec![
+            FamilyAnchor { record_coin: None, has_pay: true, pay_readable: false, pay_ins: vec![op(5, 0)] },
+            FamilyAnchor { record_coin: None, has_pay: true, pay_readable: false, pay_ins: vec![op(6, 0)] },
+        ];
+        let not5 = |o: &lwk_wollet::elements::OutPoint| *o != op(5, 0);
+        assert_eq!(plan_join_families(&[], &[gone.clone()], &fee, &not5).unwrap().forced, vec![op(6, 0)]);
+        // None of a family's joins has its coins: nothing is planned.
+        let none = |_: &lwk_wollet::elements::OutPoint| false;
+        assert!(plan_join_families(&[], &[gone], &fee, &none).is_err());
+        assert!(plan_join_families(&[], &[one, two], &fee, &none).is_err());
     }
 
     #[test]

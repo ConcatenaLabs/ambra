@@ -169,7 +169,7 @@ void main() {
       final a = src.indexOf('Future<bool> _delegate() async {');
       final body = src.substring(a, src.indexOf('\n  }\n', a));
       final build = body.indexOf('final built = await _buildJoin(m, target, plan, now, family);');
-      final note = body.indexOf('await noteBuiltJoin(notes, key: key, signer: target, at: _state?.tip, built: built);');
+      final note = body.indexOf('await noteBuiltJoin(notes, key: key, signer: target, at: _state?.tip, built: built, family: family);');
       final send = body.indexOf('final out = await core.sendJoin(mnemonic: m, esploraUrl: Backend.esplora, built: built, family: family);');
       expect([build, note, send].every((i) => i >= 0), isTrue);
       expect(build < note && note < send, isTrue);
