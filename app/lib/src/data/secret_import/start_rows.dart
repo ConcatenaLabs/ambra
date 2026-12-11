@@ -121,7 +121,14 @@ StartRow startRow(StartFacts f) {
     // 4. They are present and none parses, or the import failed as a whole. Restore keeps the files' bytes in
     // a new store first (as Continue without it does), so it loses nothing.
     if (f.plugin != PluginFiles.none) {
-      return StartRow(4, {Act.tryAgain, Act.showPhraseFromOldStorage, Act.restore, if (f.failedTwoBoots) Act.continueWithout});
+      // Show my recovery phrase only when the files parse (the import failed for another reason): a file
+      // that does not parse has nothing to show.
+      return StartRow(4, {
+        Act.tryAgain,
+        if (f.plugin == PluginFiles.parses) Act.showPhraseFromOldStorage,
+        Act.restore,
+        if (f.failedTwoBoots) Act.continueWithout,
+      });
     }
     // 5, 6. Neither plugin file exists: a store is built.
     if (f.marker) return const StartRow(5, {Act.buildStore});

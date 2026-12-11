@@ -196,5 +196,10 @@ void main() {
     expect(startRow(const StartFacts(secure: true, phrase: PhraseState.damaged)).number, 9);
     // Plugin files a store has not absorbed: Show my recovery phrase is offered with Restore.
     expect(startRow(const StartFacts(secure: true, plugin: PluginFiles.parses)).acts, contains(Act.showPhraseFromOldStorage));
+    // A file that does not parse: Restore and Try again, never an offer to show a phrase it cannot read.
+    final r4 = startRow(const StartFacts(plugin: PluginFiles.noneParses));
+    expect(r4.number, 4);
+    expect(r4.acts, containsAll([Act.restore, Act.tryAgain]));
+    expect(r4.acts, isNot(contains(Act.showPhraseFromOldStorage)));
   });
 }
