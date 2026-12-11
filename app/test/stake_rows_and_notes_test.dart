@@ -133,6 +133,14 @@ void main() {
       await noteSent(notes, key: kKey, txid: 'm1', expiry: 600, kind: 'move', signer: sig('bb'), coin: '${'r1' * 32}:0', at: 90);
       expect((await readWith(st(live: record(sig('aa'))), notes: notes)).row, PoolRow.stepUnseen);
     });
+
+    test('a step on another output of the record\'s transaction is not on the record in force: row 4, the step '
+        'kept beneath (catches: the record in force matched by its transaction alone)', () async {
+      final notes = MapNoteStore();
+      await noteSent(notes, key: kKey, txid: 'm1', expiry: 600, kind: 'move', signer: sig('bb'), coin: '${'r1' * 32}:1', at: 90);
+      final s = await readWith(st(live: record(sig('aa'))), notes: notes);
+      expect((s.row, s.keptStep), (PoolRow.inPool, 'move'));
+    });
   });
 
   test('a record of this key from the wallet\'s history never makes "did not go through" (catches: only the live and '

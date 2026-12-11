@@ -241,6 +241,28 @@ void main() {
       expect(p.log, isNot(contains('build')));
     });
 
+    test('a note that cannot be written stops a join and a leave before anything is sent (catches: a failed '
+        'note write passed over)', () async {
+      final j = FakePort(readings: [rowEight]);
+      j.notes_.inner.failWrites = true;
+      expect(await joinFlow(j, st: rowEight, target: sig('bb')), StepEnd.stopped);
+      expect(j.log, isNot(contains('send')));
+      final l = FakePort(readings: [rowFour]);
+      l.notes_.inner.failWrites = true;
+      expect(await leaveFlow(l, st: rowFour, d: record(sig('aa'))), StepEnd.stopped);
+      expect(l.log, isNot(contains('send')));
+    });
+
+    test('the same row with a family changed at the prompt stops it: compared in full after the prompt, '
+        'not by its row (catches: the reading after the prompt held to the row alone)', () async {
+      final other = core.FamilyJoin(pay: 'p7', recordCoin: 'p7:0', payIns: const ['c7:0']);
+      final grown = PoolState(rowEight.row, tip: rowEight.tip, pool: rowEight.pool, family: [...rowEight.family, other]);
+      final p = FakePort(readings: [rowEight, grown]);
+      expect(await joinFlow(p, st: rowEight, target: sig('bb')), StepEnd.again);
+      expect(p.log.where((e) => e == 'read'), hasLength(2), reason: 'read again after the prompt');
+      expect(p.log, isNot(contains('build')));
+    });
+
     test('confirmStep alone: changed after the prompt, again; unchanged, send; not passed, cancelled', () async {
       var n = 0;
       final states = [rowTen, rowEight];
