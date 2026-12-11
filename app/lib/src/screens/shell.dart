@@ -3159,12 +3159,14 @@ class MoreTab extends StatelessWidget {
       }
     }
     if (!context.mounted) return;
+    // Scrollable: 24 words and the kept phrases' entry do not fit half a phone's height.
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: AmbraColors.panel,
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(AmbraRadii.card))),
-      builder: (_) => Padding(
+      builder: (_) => SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           const Text('Recovery phrase', style: AmbraText.h1),

@@ -66,11 +66,17 @@ class _KeptPhrasesScreenState extends State<KeptPhrasesScreen> {
       builder: (c) => AlertDialog(
         backgroundColor: AmbraColors.panel,
         title: const Text('Recovery phrase', style: AmbraText.title),
-        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          AmbraCard(child: MnemonicWordGrid(words: k.phrase.split(' '))),
-          const SizedBox(height: 12),
-          const WarnCallout('Never share these words. Anyone with them controls the funds of this wallet.'),
-        ]),
+        // A fixed width: the word grid cannot report an intrinsic width, which a dialog asks of its content.
+        content: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              AmbraCard(child: MnemonicWordGrid(words: k.phrase.split(' '))),
+              const SizedBox(height: 12),
+              const WarnCallout('Never share these words. Anyone with them controls the funds of this wallet.'),
+            ]),
+          ),
+        ),
         actions: [TextButton(onPressed: () => Navigator.of(c).pop(), child: const Text('Done'))],
       ),
     );

@@ -314,12 +314,30 @@ class UpgradeInspect {
         Log.i("AmbraProof", "PROOF-INSPECT\n$sb")
     }
 
-    /** A drive's event: every live swap of the current store ends (its state settled), as a finished trade. */
+    /**
+     * A drive's event: a cross-chain swap with its bitcoin locked starts after the update (a record the app
+     * drives only from its own screen, so nothing ends it by itself).
+     */
+    @Test fun start_trade() {
+        val s = StoreRoot(File(app().filesDir, "secret_store"), KeystoreKeys, OsSyncer).openCurrent()!!
+        val h = "ab".repeat(32)
+        val rec = """{"step":"btcLocked","seqAsset":"${"aa".repeat(32)}","seqAmount":"1000","btcAmount":"5000","feeBtc":"200",""" +
+            """"secretHex":"${"11".repeat(32)}","hashHex":"$h","seqClaimPub":"02${"12".repeat(32)}","btcRefundPub":"02${"13".repeat(32)}",""" +
+            """"makerBtcClaimPub":"02${"14".repeat(32)}","makerSeqRefundPub":"02${"15".repeat(32)}","btcLocktime":100,"seqLocktime":200,""" +
+            """"quoteId":"drive","btcRedeemScript":"00","btcP2shAddress":"tb1q","btcP2shSpkHex":"00","btcFundingTxid":"","btcVout":-1,""" +
+            """"btcHp":-1,"swapId":"","seqLeg":null,"seqClaimTxid":"","btcRefundTxid":""}"""
+        s.write("ambra.xchain.active", rec.toByteArray())
+        out("started", "a cross-chain swap in flight\n")
+    }
+
+    /** A drive's event: every trade in flight ends (live swaps settled, the cross-chain record done and cleared). */
     @Test fun finish_trades() {
         val s = StoreRoot(File(app().filesDir, "secret_store"), KeystoreKeys, OsSyncer).openCurrent()!!
-        val v = (s.read("ambra.subswaps") as? Read.Value)?.let { String(it.bytes) } ?: return
-        s.write("ambra.subswaps", v.replace(Regex(""""state":"[a-z]+""""), "\"state\":\"settled\"").toByteArray())
-        out("finished", "swaps settled\n")
+        (s.read("ambra.subswaps") as? Read.Value)?.let { String(it.bytes) }?.let { v ->
+            s.write("ambra.subswaps", v.replace(Regex(""""state":"[a-z]+""""), "\"state\":\"settled\"").toByteArray())
+        }
+        s.delete("ambra.xchain.active")
+        out("finished", "trades ended\n")
     }
 
     /** The background job's pass, scheduled through the app's own LeafJobs with no delay. */
