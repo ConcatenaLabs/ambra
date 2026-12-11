@@ -821,14 +821,14 @@ pub fn floor_at(rate: u64) -> Result<StakeFee> {
     StakeFee::new(NETWORK_FLOOR_KVB, rate)
 }
 
-/// What a step says when the network refused it because an earlier step of this wallet with the
-/// pool, spending the same coin, is still waiting for the network.
 /// What a join made again says when the wallet cannot plan it: none of its family's coins is free
 /// to spend, because another payment of this wallet not yet in a block uses them. No node answered;
 /// the row stays, and that payment's block ends the family.
 pub const FAMILY_COINS_IN_USE: &str = "Another payment from this wallet is using the coins of this join. Once that \
 payment is in a block, this join ends, and you can join again.";
 
+/// What a step says when the network refused it because an earlier step of this wallet with the
+/// pool, spending the same coin, is still waiting for the network.
 pub const EARLIER_WAITS: &str = "The network is already holding an earlier step from this wallet that uses these \
 coins. This screen shows where you stand once it reaches a block.";
 
@@ -1074,6 +1074,25 @@ pub fn steps_all_named(steps: &[MempoolStep], family: &[FamilyJoin]) -> Result<(
         }
     }
     Ok(())
+}
+
+/// The plan a join is signed from, made on the scan the build signs from (the last one before
+/// signing): every step of this key not yet in a block named by the family ([`steps_all_named`]),
+/// planned again from every live family ([`plan_join_families`]) and held to its review
+/// ([`planned_as_reviewed`]). After this, only signing and the sends remain, with no person in them.
+pub fn plan_for_signing(
+    coins: &[KeyCoin],
+    anchors: &[Vec<FamilyAnchor>],
+    fee: &StakeFee,
+    spendable: &dyn Fn(&lwk_wollet::elements::OutPoint) -> bool,
+    steps: &[MempoolStep],
+    family: &[FamilyJoin],
+    reviewed: &JoinShape,
+) -> Result<JoinPlanned> {
+    steps_all_named(steps, family)?;
+    let planned = plan_join_families(coins, anchors, fee, spendable)?;
+    planned_as_reviewed(&planned, reviewed)?;
+    Ok(planned)
 }
 
 /// The joins of `all` grouped into families: joins whose transactions conflict ([`joins_conflict`]),
@@ -1667,7 +1686,46 @@ fn records_in_key_history(
     Ok(found)
 }
 
-/// This wallet's live delegation, or `None`.
+/// The records of `controller` in the explorer's answer `tx` for one transaction, with its height
+/// (`None`: not in a block). A blinded record carries no readable value and is left out.
+fn records_in_tx(tx: &serde_json::Value, controller: &[u8]) -> Vec<(Option<u32>, DelegationRecord)> {
+    let Some(txid) = tx.get("txid").and_then(|v| v.as_str()) else {
+        return vec![];
+    };
+    let height = if tx.pointer("/status/confirmed").and_then(|v| v.as_bool()) == Some(true) {
+        tx.pointer("/status/block_height").and_then(|v| v.as_u64()).map(|h| h as u32)
+    } else {
+        None
+    };
+    let mut found = vec![];
+    for (vout, out) in tx.get("vout").and_then(|v| v.as_array()).into_iter().flatten().enumerate() {
+        let Some(bytes) = out.get("scriptpubkey").and_then(|v| v.as_str()).and_then(|h| Vec::<u8>::from_hex(h).ok()) else {
+            continue;
+        };
+        let Some((c, signer)) = parse_delegation_script(&Script::from(bytes)) else {
+            continue;
+        };
+        let Some(value) = out.get("value").and_then(|v| v.as_u64()) else {
+            continue;
+        };
+        if c != controller {
+            continue;
+        }
+        found.push((
+            height,
+            DelegationRecord { txid: txid.to_string(), vout: vout as u32, value, signer: tohex(&signer), confirmed: height.is_some() },
+        ));
+    }
+    found
+}
+
+/// How many spenders [`records_seen`] follows from the records it found, at most, in one reading.
+const FOLLOW_SPENDERS: usize = 64;
+
+/// This wallet's record in force, or `None`: the newest record of this key that is in a block and
+/// whose coin no block has spent (the chain allows one). A record in the mempool is never in force
+/// (it is a step waiting, R4 rows 2 and 5) and never the one a move or a leave spends; a record in
+/// force whose coin a move or a leave of this wallet spends in the mempool is still in force (row 2).
 ///
 /// Three ways of looking, because none alone is enough:
 ///
@@ -1691,6 +1749,17 @@ pub fn find_delegation_from(
     history: Vec<(Option<u32>, DelegationRecord)>,
     probe_signers: Vec<String>,
 ) -> Result<Option<DelegationRecord>> {
+    in_force(esplora_url, records_seen(esplora_url, controller, history, probe_signers)?)
+}
+
+/// Every record of `controller` the wallet's history, the staking key's history and the probes
+/// name, each with its height (`None`: not in a block) and whether a probe found it unspent.
+fn records_seen(
+    esplora_url: &str,
+    controller: &[u8],
+    history: Vec<(Option<u32>, DelegationRecord)>,
+    probe_signers: Vec<String>,
+) -> Result<Vec<(Option<u32>, DelegationRecord, bool)>> {
     // (txid, vout) -> (height, record, already known unspent)
     let mut by_outpoint: std::collections::BTreeMap<
         (String, u32),
@@ -1740,25 +1809,70 @@ pub fn find_delegation_from(
                 confirmed: height.is_some(),
             };
             by_outpoint.insert((txid, vout), (height, rec, true));
-            probed += 1;
+            // Only a record in a block ends the sweep: one waiting in the mempool is never the
+            // record in force, which may still be under a later signer.
+            if height.is_some() {
+                probed += 1;
+            }
         }
     }
 
-    if by_outpoint.is_empty() {
-        return Ok(None);
+    // Each record is followed to what spent it: a move spends a record and makes the next one in
+    // the same transaction, which no history of the wallet or of the key shows, and once a leave
+    // waiting in the mempool spends that record, no probe finds it either (the explorer's unspent
+    // outputs leave out a coin a waiting transaction spends). Followed, the membership is read as
+    // it stands in the chain until the leave is in a block.
+    let mut queue: Vec<(String, u32)> = by_outpoint.keys().cloned().collect();
+    let mut followed = 0usize;
+    while let Some((txid, vout)) = queue.pop() {
+        if followed >= FOLLOW_SPENDERS {
+            break;
+        }
+        followed += 1;
+        let v = get_json(esplora_url, &format!("tx/{txid}/outspend/{vout}"))?;
+        if !v.get("spent").and_then(|s| s.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        let Some(spender) = v.get("txid").and_then(|t| t.as_str()) else {
+            continue;
+        };
+        let tx = get_json(esplora_url, &format!("tx/{spender}"))?;
+        for (h, rec) in records_in_tx(&tx, controller) {
+            let key = (rec.txid.clone(), rec.vout);
+            if !by_outpoint.contains_key(&key) {
+                queue.push(key.clone());
+                by_outpoint.insert(key, (h, rec, false));
+            }
+        }
     }
-    let mut candidates: Vec<(Option<u32>, DelegationRecord, bool)> =
-        by_outpoint.into_values().collect();
-    // Unconfirmed first (it is the most recent thing that happened), then by
-    // height descending: a move spends the old record and creates a new one, so
-    // the most recent unspent record is the one in force.
-    candidates.sort_by_key(|(h, _, _)| std::cmp::Reverse(h.unwrap_or(u32::MAX)));
-    for (_, rec, known_unspent) in candidates {
-        if known_unspent || !outpoint_is_spent(esplora_url, &rec.txid, rec.vout)? {
-            return Ok(Some(rec));
+    Ok(by_outpoint.into_values().collect())
+}
+
+/// The record in force among `seen` ([`find_delegation_from`]).
+fn in_force(esplora_url: &str, seen: Vec<(Option<u32>, DelegationRecord, bool)>) -> Result<Option<DelegationRecord>> {
+    // In a block only, the newest first: a move spends the old record and makes a new one, so the
+    // newest record no block has spent is the one in force. One in the mempool is never in force.
+    let mut candidates: Vec<(u32, DelegationRecord)> =
+        seen.into_iter().filter_map(|(h, rec, _)| h.map(|h| (h, rec))).collect();
+    candidates.sort_by_key(|(h, _)| std::cmp::Reverse(*h));
+    for (_, rec) in candidates {
+        if !spent_in_a_block(esplora_url, &rec.txid, rec.vout)? {
+            return Ok(Some(DelegationRecord { confirmed: true, ..rec }));
         }
     }
     Ok(None)
+}
+
+/// Whether a block spends the coin `txid:vout`: the explorer's spender, read and found in a block
+/// ([`spender_in_block`]). A spender only in the mempool (a move or a leave waiting) leaves the coin
+/// unspent in the chain. An answer that names no spender is could not read.
+fn spent_in_a_block(esplora_url: &str, txid: &str, vout: u32) -> Result<bool> {
+    let v = get_json(esplora_url, &format!("tx/{txid}/outspend/{vout}"))?;
+    if !v.get("spent").and_then(|s| s.as_bool()).unwrap_or(false) {
+        return Ok(false);
+    }
+    let spender = v.get("txid").and_then(|t| t.as_str()).ok_or_else(|| anyhow!("the explorer names no spender of {txid}:{vout}"))?;
+    spender_in_block(esplora_url, spender, txid, vout)
 }
 
 /// A record of this key waiting for the network: its transaction, its pool, the expiry signed
@@ -1800,17 +1914,20 @@ pub fn read_staking(
     if tip == 0 {
         return Err(anyhow!("could not read the chain's tip"));
     }
-    let found = find_delegation_from(esplora_url, controller, history, probe_signers)?;
-    let (live, mut pending) = match found {
-        Some(r) if r.confirmed => (Some(r), None),
-        Some(r) => (None, Some(r)),
-        None => (None, None),
-    };
-    if pending.is_none() {
-        pending = records_in_key_history(esplora_url, controller)?
-            .into_iter()
-            .map(|(_, r)| r)
-            .find(|r| !r.confirmed && live.as_ref().is_none_or(|l| l.txid != r.txid));
+    // R4's order: a record in a block stands before one waiting. The record in force is the record
+    // no block has spent; a record of this key in the mempool is the step waiting beside it, its
+    // newest first (a move of the record in force, or a join).
+    let seen = records_seen(esplora_url, controller, history, probe_signers)?;
+    let live = in_force(esplora_url, seen.clone())?;
+    let mut pending = None;
+    for (h, r, known) in seen {
+        if h.is_some() || live.as_ref().is_some_and(|l| l.txid == r.txid) {
+            continue;
+        }
+        if known || !outpoint_is_spent(esplora_url, &r.txid, r.vout)? {
+            pending = Some(r);
+            break;
+        }
     }
     let waiting = match pending {
         Some(r) => Some(waiting_of(esplora_url, &r)?),
@@ -3521,6 +3638,18 @@ mod tests {
         assert!(steps_all_named(&[step("payment", "p9")], &[]).is_err(), "another device's payment, a first join reviewed");
         assert!(steps_all_named(&[step("payment", "p1"), step("payment", "p9")], &family).is_err(), "one the family does not name");
         assert!(steps_all_named(&[step("join", "r9")], &family).is_err(), "a record that arrived");
+    }
+
+    #[test]
+    fn the_plan_signed_from_refuses_a_step_it_does_not_name_even_when_the_plan_is_unchanged() {
+        let fee = StakeFee::at_node_rate(100_000_000).unwrap();
+        let k = KeyCoin { txid: Txid::from_slice(&[1; 32]).unwrap(), vout: 0, value: pool_costs(&fee).join_payment(&fee) };
+        let reviewed = plan_join_families(&[k.clone()], &[], &fee, &|_| true).unwrap().shape;
+        let step = MempoolStep { kind: "payment".into(), txid: "p9".into(), signer: None, coin: Some("p9:0".into()), pay_ins: vec!["x:0".into()] };
+        // The same coins and the same plan: only the step another device sent differs.
+        assert!(plan_for_signing(&[k.clone()], &[], &fee, &|_| true, &[], &[], &reviewed).is_ok());
+        let e = plan_for_signing(&[k], &[], &fee, &|_| true, &[step], &[], &reviewed).unwrap_err().to_string();
+        assert!(e.contains(STEP_CHANGED), "{e}");
     }
 
     #[test]

@@ -4,6 +4,7 @@
 // test sample), the take-back reminder, a choice made at start-up, the readings that must fail
 // loudly, and what a join says it does with the coins earlier joins left.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -14,9 +15,11 @@ import 'package:ambra/src/data/stake_words.dart';
 import 'package:ambra/src/data/stakes.dart';
 import 'package:ambra/src/data/wallet_repository.dart';
 import 'package:ambra/src/rust/api.dart' as core;
+import 'package:ambra/src/screens/shell.dart';
 import 'package:ambra/src/screens/stake_screen.dart';
 import 'package:ambra/src/theme/theme.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -401,10 +404,55 @@ void main() {
       WalletRepository.instance.unlocked = true;
       expect((await guard(tester, active: false))(), isFalse);
     });
-    test('both places use the one guard', () {
-      for (final f in ['lib/src/screens/stake_screen.dart', 'lib/src/screens/shell.dart']) {
-        expect(File(f).readAsStringSync(), contains('canAsk: idleCanAskIn(this'), reason: f);
-      }
+    // Each place's own flow, as it makes it: locked, covered or (Balance) not shown, it never asks.
+    Future<void> checkGuard(WidgetTester tester, IdleFlow flow, BuildContext context) async {
+      WalletRepository.instance.unlocked = false;
+      expect(flow.canAsk(), isFalse, reason: 'locked');
+      WalletRepository.instance.unlocked = true;
+      expect(flow.canAsk(), isTrue, reason: 'unlocked, in front');
+      Navigator.of(context).push(MaterialPageRoute(builder: (_) => const Text('lock screen')));
+      await tester.pump(const Duration(seconds: 1));
+      expect(flow.canAsk(), isFalse, reason: 'covered');
+      Navigator.of(context).pop();
+      await tester.pump(const Duration(seconds: 1));
+      expect(flow.canAsk(), isTrue);
+    }
+
+    testWidgets('the Stake screen\'s own question asks only through the guard', (tester) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({});
+      final made = <IdleFlow>[];
+      debugIdleFlowMade = made.add;
+      addTearDown(() => debugIdleFlowMade = null);
+      await tester.pumpWidget(const MaterialApp(home: StakeScreen()));
+      await tester.pump(const Duration(seconds: 1));
+      expect(made, isEmpty, reason: 'no wallet: nothing asked');
+      final state = tester.state(find.byType(StakeScreen)) as dynamic;
+      unawaited(state.debugAskIdle('words') as Future<void>);
+      await tester.pump(const Duration(seconds: 1));
+      expect(made, hasLength(1));
+      await checkGuard(tester, made.single, tester.element(find.byType(StakeScreen)));
+      await tester.pump(const Duration(seconds: 30));
+    });
+
+    testWidgets('Balance\'s own question asks only through the guard, and only while it is shown', (tester) async {
+      FlutterSecureStorage.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({});
+      StakeHoldings.instance.debugSet([stake('ee' * 32, 'bonded')]);
+      addTearDown(StakeHoldings.instance.clear);
+      final made = <IdleFlow>[];
+      debugIdleFlowMade = made.add;
+      addTearDown(() => debugIdleFlowMade = null);
+      Widget tab(bool shown) => MaterialApp(home: Scaffold(body: BalanceTab(key: const ValueKey('b'), isActive: shown)));
+      await tester.pumpWidget(tab(true));
+      final state = tester.state(find.byType(BalanceTab)) as dynamic;
+      unawaited(state.debugAskIdleAtStartup('words') as Future<void>);
+      await tester.pump(const Duration(seconds: 1));
+      expect(made, hasLength(1));
+      await checkGuard(tester, made.single, tester.element(find.byType(BalanceTab)));
+      await tester.pumpWidget(tab(false));
+      expect(made.single.canAsk(), isFalse, reason: 'Balance not the tab shown');
+      await tester.pump(const Duration(seconds: 30));
     });
   });
 

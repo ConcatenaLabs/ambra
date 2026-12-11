@@ -77,7 +77,8 @@ class PoolState {
       this.stepKind,
       this.family = const [],
       this.keptStep,
-      this.incomplete = false});
+      this.incomplete = false,
+      this.joinCanGoThrough = false});
 
   /// The row of R4 shown.
   final PoolRow row;
@@ -108,6 +109,11 @@ class PoolState {
   /// Row 1 because a note this phone kept is not whole (it names no coin, and its transaction is
   /// known nowhere): said in its own words, with the way out.
   final bool incomplete;
+
+  /// A join of this key waits in the mempool beside the record in force and could still be mined
+  /// (not where the statements rule binds and its last block has passed): once the record in force
+  /// is left, it can go through. Said in the Leave confirmation only.
+  final bool joinCanGoThrough;
 
   PoolPhase get phase => switch (row) {
         PoolRow.couldNotRead => PoolPhase.unknown,
@@ -672,6 +678,9 @@ Future<PoolState> readPoolState({
   final waiting = waitingOf(r.waiting);
   final live = [for (var i = list.length - 1; i >= 0; i--) if (reads[i]?.live ?? false) i];
   String? kept;
+  final joinBinds = waiting != null && bindHeight != null && r.tip + 1 >= bindHeight && waiting.expiry != null;
+  final joinCanGoThrough =
+      r.live != null && waiting != null && !waiting.moves && !(joinBinds && r.tip >= waiting.expiry!);
   PoolState row(PoolRow row, {String? pool, String? stepKind, List<core.FamilyJoin> family = const []}) => PoolState(row,
       record: r.live,
       waiting: waiting,
@@ -680,7 +689,8 @@ Future<PoolState> readPoolState({
       pool: pool,
       stepKind: stepKind,
       family: family,
-      keptStep: row == PoolRow.stepUnseen ? null : kept);
+      keptStep: row == PoolRow.stepUnseen ? null : kept,
+      joinCanGoThrough: joinCanGoThrough);
   // 2. A move or a leave in the mempool.
   if (waiting != null && waiting.moves) return row(PoolRow.stepWaiting, pool: waiting.signer, stepKind: 'move');
   for (final i in live) {
@@ -700,7 +710,7 @@ Future<PoolState> readPoolState({
       kept ??= k;
     }
   }
-  // 4. A record of this wallet in a block.
+  // 4. A record of this wallet in a block, whatever else of this key waits in a mempool.
   if (r.live != null) return row(PoolRow.inPool, pool: r.live!.signer);
   // 5. A join's record in the mempool.
   if (waiting != null) return row(PoolRow.joining, pool: waiting.signer);

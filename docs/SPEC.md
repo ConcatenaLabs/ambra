@@ -247,10 +247,11 @@ Generated bindings live in `app/lib/src/rust/`; the Rust source of truth is
   holds it; with no code, as this network's public explorer passes on only the last line of the
   node's error, that line is the node's refusal when it is in the node's own words). A conflict is
   read from one list, `staking::CONFLICT_WORDS` (the replacement forms only), which the Send tab
-  reads too (`is_conflict_refusal`). `build_join_with_coin` and `build_delegate_tx` take a scan of
-  their own after the prompt for the PIN or fingerprint and refuse (`staking::STEP_CHANGED`) when
-  it holds a step of this key not in a block that the family passed does not name
-  (`staking::steps_all_named`). A join again with no free family coin is refused with
+  reads too (`is_conflict_refusal`). `build_join_with_coin` and `build_delegate_tx` take one scan
+  after the prompt for the PIN or fingerprint, the one the record or the payment is signed from,
+  and refuse on it (`staking::STEP_CHANGED`, `staking::plan_for_signing`) when it holds a step of
+  this key not in a block that the family passed does not name (`staking::steps_all_named`), or
+  when the join it plans is not the one reviewed. A join again with no free family coin is refused with
   `staking::FAMILY_COINS_IN_USE`, no node having answered. `staking_state` also gives every
   record of this key in the wallet's history (`records`). `spender_in_block` corroborates the explorer's spender of a coin (its
   transaction spends that coin and names a block; one the explorer no longer holds is in no
@@ -260,8 +261,9 @@ Generated bindings live in `app/lib/src/rust/`; the Rust source of truth is
   refusal because an earlier step on the same coin still waits is said as
   `staking::EARLIER_WAITS` (`staking::step_refused`). `pset_spends` lists the coins a PSET spends (`txid:vout`), so a refused send can be told apart by
   what it spent. `staking_state` reads where the key stands
-  with pools (the record in force, a record of the key waiting in the mempool with its
-  expiry and whether it moves, the tip, and the steps of this key the wallet holds that are not
+  with pools (the record in force: the newest record of this key in a block that no block has
+  spent, `staking::find_delegation_from`, the only record a move or a leave spends; a record of
+  the key waiting in the mempool, never in force, with its expiry and whether it moves, the tip, and the steps of this key the wallet holds that are not
   in a block yet and spend only its coins, `staking::mempool_steps`; an error is "could not
   read"), `tx_status` whether
   the explorer knows a transaction and whether it is mined (read from `/tx/:txid`, since

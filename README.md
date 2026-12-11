@@ -982,9 +982,9 @@ module that implements it.
     join of every live family, so at most one of their records can ever be in a block; otherwise
     nothing is sent. At Confirm the wallet reads again, asks for the PIN or fingerprint, and reads
     once more: if the row or a family changed since the review, nothing is sent and the review is
-    shown again with the new facts. The build that follows takes its own scan and refuses a step
-    of this key, not yet in a block, that the family does not name. What is left after that check
-    (signing, the note and the broadcast) has no person in it. When none of a family's coins is
+    shown again with the new facts. The build that follows takes one scan, the one it signs from,
+    and refuses a step of this key, not yet in a block, that the family does not name. What is
+    left after that check (signing, the note and the broadcast) has no person in it. When none of a family's coins is
     free (another payment of this wallet uses them), the join again is not planned and the wallet
     says so; that payment's block ends the family. A coin at the staking address that is not in a
     block and is not the family's own never funds a record.
@@ -998,7 +998,8 @@ module that implements it.
     noted and read nowhere that spends the membership in force ("The network has not shown this
     move." … "You can do it again: only one can go through.", Move again beside Leave, or Leave
     again beside Move); a record in a block ("In
-    POOL.", Move, Leave); a join's record in the mempool ("Joining POOL: waiting for a block.");
+    POOL.", Move, Leave), whatever else of this key waits in a mempool; a join's record in the
+    mempool, with no record of this key in a block ("Joining POOL: waiting for a block.");
     a live family not included in time where records expire, its payment in a block, its
     payment waiting for a block, or nothing of it shown (each says so, and that joining again
     is safe: Join again, Choose another pool, and **Send all my tSEQ to myself**); not in a
@@ -1064,7 +1065,12 @@ module that implements it.
   figure is handed to the speed-up, priced in tSEQ at the node's rate for it, and a child
   whose fee would be more than it is not built (the leave then waits); each child replaces
   the last, so one fee is paid, and the figure holds again if a replaced block puts the leave
-  back in the mempool. Rescue (developer mode) is not held to that figure: it pays the rate
+  back in the mempool. When a join of this key that could still be mined waits in the mempool
+  beside the record in force (another device's, say), the leave's review adds: "A join to POOL
+  from this wallet is still waiting. After you leave, it can go through, and you would then be in
+  POOL." Where records expire and that join's last block has passed, it says nothing. A move
+  needs no such line: the record it makes stands, and the waiting join cannot be mined beside it.
+  Rescue (developer mode) is not held to that figure: it pays the rate
   typed there, for the leave and its child together. A fee shown is
   paid while it still clears the network's minimum at the rate at Confirm; a rate that moved
   within that changes nothing. The pool's share is read again at Confirm: a pool that now

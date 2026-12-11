@@ -38,25 +38,25 @@
       "add": [],
       "inBlock": {
         "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12|2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1": true,
-        "9f922323038bf7d21e02121d2271b962ad995ab79fa2e3362d3f50f57866278b|068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0": true
+        "d2ac303445e38431c86772ee9ba77503402ab01b3f22887cc053dc0d531b48e3|068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0": true
       },
       "phase": "record_mined_then_move",
       "read": {
         "live": {
           "confirmed": true,
-          "signer": "0368211bdd85d2119e063a500157460b7951961ba2c941df9453e4deeccf8f677e",
-          "txid": "5006a5735b11338d33e280f272d3e904de86a89ff0ae4a20fa611af3bf470224",
+          "signer": "02319b438ff7d02e0b740df685354027a4a602d6972fa6ac2b340cfb5e9126ea2b",
+          "txid": "620aa2785d5a30aaedc26e72fa1cb1f84a428c981633eb71229ded587069c892",
           "value": 99174,
           "vout": 0
         },
         "records": [
-          "9f922323038bf7d21e02121d2271b962ad995ab79fa2e3362d3f50f57866278b"
+          "d2ac303445e38431c86772ee9ba77503402ab01b3f22887cc053dc0d531b48e3"
         ],
         "tip": 5,
         "waiting": null
       },
       "spender": {
-        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0": "9f922323038bf7d21e02121d2271b962ad995ab79fa2e3362d3f50f57866278b",
+        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0": "d2ac303445e38431c86772ee9ba77503402ab01b3f22887cc053dc0d531b48e3",
         "2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1": "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12"
       },
       "status": {
@@ -64,7 +64,7 @@
           true,
           true
         ],
-        "9f922323038bf7d21e02121d2271b962ad995ab79fa2e3362d3f50f57866278b": [
+        "d2ac303445e38431c86772ee9ba77503402ab01b3f22887cc053dc0d531b48e3": [
           true,
           true
         ]

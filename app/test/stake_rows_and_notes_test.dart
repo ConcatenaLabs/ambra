@@ -110,6 +110,24 @@ void main() {
       expect(rowWords(gone), isNot(contains(StakeWords.doItAgain)));
     });
 
+    test('a record in a block and another join of this key waiting: row 4, in the pool of the record in a block; '
+        'Leave says the waiting join could go through, unless it is past its last block where the rule binds', () async {
+      for (final (bind, tip, could) in [(null, 100, true), (1, 100, true), (1, 500, false), (1000, 500, true)]) {
+        final s = await readWith(st(live: record(sig('aa')), waiting: waitingRecord(sig('cc')), tip: tip),
+            notes: MapNoteStore(), bindHeight: bind);
+        expect(s.row, PoolRow.inPool, reason: 'bind $bind tip $tip');
+        expect(s.pool, sig('aa'));
+        expect(s.canMoveOrLeave, isTrue);
+        expect(s.joinCanGoThrough, could, reason: 'bind $bind tip $tip');
+      }
+      // A move waiting is row 2, and no join waits.
+      final m = await readWith(st(live: record(sig('aa')), waiting: waitingRecord(sig('cc'), moves: true)), notes: MapNoteStore());
+      expect((m.row, m.joinCanGoThrough), (PoolRow.stepWaiting, false));
+      // No record in a block: the waiting join is the row, and there is nothing to leave.
+      final j = await readWith(st(waiting: waitingRecord(sig('cc'))), notes: MapNoteStore());
+      expect((j.row, j.joinCanGoThrough), (PoolRow.joining, false));
+    });
+
     test('a step on the record in force is still row 3', () async {
       final notes = MapNoteStore();
       await noteSent(notes, key: kKey, txid: 'm1', expiry: 600, kind: 'move', signer: sig('bb'), coin: '${'r1' * 32}:0', at: 90);

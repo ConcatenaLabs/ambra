@@ -98,6 +98,9 @@ class StakeWords {
       '$amount tSEQ to make the membership, and the payment\'s own fee, shown before it is sent';
   // A leave waiting for a block may be sped up by the wallet (child pays for parent).
   static String leaveSpeedUp(String amount) => 'If it waits, the wallet may pay at most $amount tSEQ more to get it into a block.';
+  // The Leave confirmation, when a join of this key that could still be mined waits in the mempool.
+  static String joinStillWaiting(String pool) =>
+      'A join to $pool from this wallet is still waiting. After you leave, it can go through, and you would then be in $pool.';
   static String moveFee(String amount) => '$amount tSEQ, from what is kept with the pool';
   static String keptAfter(String amount) => '$amount tSEQ';
   static String leaveBack(String amount) => '$amount tSEQ kept with the pool comes back to your wallet';
@@ -349,6 +352,7 @@ class StakeWords {
         joinFees('0.0000074', '0.0000038'),
         joinFeesAfterMove('0.0000074'),
         leaveSpeedUp('0.0012'),
+        joinStillWaiting('Pool 02aabbcc'),
         couldNotRead,
         movingTo('Pool 02aabbcc'),
         leavingPool('Pool 02aabbcc'),

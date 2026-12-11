@@ -51,7 +51,34 @@ const expected = <String, List<(String, PoolRow, bool)>>{
     ('found', PoolRow.paymentWaiting, false),
     ('record_mined_then_leave', PoolRow.notInPool, false),
   ],
+  // One phone, every step its own: the order of the table, with nothing else waiting.
+  'run_honest': [
+    ('join_sent', PoolRow.joining, false),
+    ('join_mined', PoolRow.inPool, false),
+    ('move_sent', PoolRow.stepWaiting, false),
+    ('move_mined', PoolRow.inPool, false),
+    ('leave_sent', PoolRow.stepWaiting, false),
+    ('leave_mined', PoolRow.notInPool, false),
+    ('join_again_sent', PoolRow.joining, false),
+  ],
+  // Two records of one key, one mined: the record in a block is in force, whatever else waits.
+  'run_two_records_after_the_check': kTwoRecords,
+  'run_two_records_two_views': kTwoRecords,
 };
+
+const kTwoRecords = [
+  ('both_sent', PoolRow.joining, false),
+  ('one_mined', PoolRow.inPool, false),
+  ('move_sent', PoolRow.stepWaiting, false),
+  ('moved', PoolRow.inPool, false),
+  ('leave_sent', PoolRow.stepWaiting, false),
+  ('left', PoolRow.joining, false),
+  ('waiting_join_mined', PoolRow.inPool, false),
+  ('left_again', PoolRow.notInPool, false),
+];
+
+/// The phases whose Leave confirmation says a join of this key still waits and could go through.
+const kJoinCanGoThrough = {'one_mined', 'moved'};
 
 /// What a reading made of one phase, drawn: the words and buttons on the screen, in order.
 Future<List<String>> drawn(WidgetTester tester, PoolState s) async {
@@ -176,6 +203,10 @@ void main() {
         // Every row offers a way forward but the ones that wait for a block (2 and 5).
         if (row != PoolRow.stepWaiting && row != PoolRow.joining) expect(rowButtons(s), isNotEmpty, reason: phase);
         if (row == PoolRow.inPool) expect(rowButtons(s), [StakeWords.rowMove, StakeWords.rowLeave], reason: phase);
+        // The Leave confirmation's line about a join still waiting: only where one could still be mined.
+        if (row == PoolRow.inPool) {
+          expect(s.joinCanGoThrough, name.startsWith('run_two_records') && kJoinCanGoThrough.contains(phase), reason: '$phase: a join waiting');
+        }
         if (s.canJoinAgain) {
           expect(rowButtons(s), [StakeWords.joinAgain, StakeWords.chooseAnotherPool, StakeWords.sendAllToSelf], reason: phase);
         }

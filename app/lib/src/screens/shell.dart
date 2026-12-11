@@ -283,6 +283,13 @@ class _BalanceTabState extends State<BalanceTab> {
   /// Balance is in front. Joining or taking back opens the Stake screen, which carries the choice
   /// out with its own confirmation and remembers it only once done; "Not now" is remembered here; a
   /// dismissed question is not, and is asked at the next opening.
+  /// [_askIdleAtStartup] as a test starts it, once more this run.
+  @visibleForTesting
+  Future<void> debugAskIdleAtStartup(String m) {
+    _idleAskedThisRun = false;
+    return _askIdleAtStartup(m);
+  }
+
   Future<void> _askIdleAtStartup(String m) async {
     final h = StakeHoldings.instance;
     if (_idleAskedThisRun || h.readAt == null || h.error != null || h.stakes.isEmpty) return;
@@ -299,6 +306,7 @@ class _BalanceTabState extends State<BalanceTab> {
         reminders: reminders,
         remind: (step) => _carryOutReminder(step),
       );
+      debugIdleFlowMade?.call(flow);
       final outcome = await flow.run();
       debugPrint('[balance] the question about a stake in no pool at start-up: ${outcome.name}');
       if (outcome == IdleOutcome.remindLater && mounted) {

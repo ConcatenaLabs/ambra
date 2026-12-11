@@ -118,8 +118,8 @@ void main() {
       .toList()
     ..sort((a, b) => a.path.compareTo(b.path));
   test('the tapes: this repository\'s and the independent runs\'', () {
-    expect(tapes.where((f) => f.path.contains('/run_')), hasLength(18));
-    expect(tapes.where((f) => f.path.contains('/seen_')), hasLength(45));
+    expect(tapes.where((f) => f.path.contains('/run_')), hasLength(27));
+    expect(tapes.where((f) => f.path.contains('/seen_')), hasLength(57));
   });
   for (final f in tapes) {
     final name = f.path.split('/').last;

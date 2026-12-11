@@ -117,11 +117,17 @@ class SpeedUpService {
     return due;
   }
 
-  Future<void> tick() async {
+  /// One pass. What it reads can be given ([mnemonic], [sync], [transactions]: a test's own),
+  /// else the wallet, its scan and its transactions as the core gives them.
+  Future<void> tick({
+    Future<String?> Function()? mnemonic,
+    Future<core.WalletSync> Function(String m)? sync,
+    Future<List<core.TxRow>> Function(String m)? transactions,
+  }) async {
     if (DevMode.instance.on || _running) return;
     _running = true;
     try {
-      final m = await WalletRepository.instance.readMnemonic();
+      final m = await (mnemonic ?? WalletRepository.instance.readMnemonic)();
       if (m == null) return;
       await load();
       final p = await SharedPreferences.getInstance();
@@ -131,8 +137,8 @@ class SpeedUpService {
       } catch (_) {
         book = {};
       }
-      final s = await core.syncWallet(mnemonic: m, esploraUrl: Backend.esplora);
-      final txs = await core.walletTransactions(mnemonic: m, esploraUrl: Backend.esplora);
+      final s = await (sync ?? (m) => core.syncWallet(mnemonic: m, esploraUrl: Backend.esplora))(m);
+      final txs = await (transactions ?? (m) => core.walletTransactions(mnemonic: m, esploraUrl: Backend.esplora))(m);
       final waiting = txs
           .where((t) => t.height == null && !children.containsKey(t.txid) && (t.kind == 'outgoing' || t.kind == 'incoming'))
           .map((t) => t.txid)

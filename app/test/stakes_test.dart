@@ -84,4 +84,53 @@ void main() {
         findsNWidgets(3));
     StakeHoldings.instance.clear();
   });
+
+  testWidgets('a take back whose build fails leaves every stake button working: pressed again, it asks again',
+      (tester) async {
+    StakeHoldings.instance.debugSet([
+      entry(txid: '22' * 32, lock: 'time', state: 'unbondable'),
+      entry(txid: '33' * 32, lock: '', state: 'claimable'),
+    ]);
+    final reviews = <String>[];
+    debugStakeStepPort = (screen) => _FailingBuild(screen, reviews);
+    addTearDown(() => debugStakeStepPort = null);
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: SingleChildScrollView(child: StakesSection(autoLoad: false)))));
+    await tester.tap(find.text('Unbond'));
+    await tester.pumpAndSettle();
+    expect(reviews, ['unbond']);
+    // The build failed: both buttons can be pressed again.
+    await tester.tap(find.text('Unbond'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Return to wallet'));
+    await tester.pumpAndSettle();
+    expect(reviews, ['unbond', 'unbond', 'return']);
+    StakeHoldings.instance.clear();
+  });
+}
+
+/// The screen's port for a stake's step, whose build fails: what it marks busy goes to the screen.
+class _FailingBuild implements StakeStepPort {
+  _FailingBuild(this.screen, this.reviews);
+  final StakeStepPort screen;
+  final List<String> reviews;
+  @override
+  Future<core.FeeAsset?> rates() async => core.FeeAsset(assetId: 'aa' * 32, rate: BigInt.from(1000));
+  @override
+  Future<bool> review({required bool unbond}) async {
+    reviews.add(unbond ? 'unbond' : 'return');
+    return true;
+  }
+
+  @override
+  Future<bool> authenticate() async => true;
+  @override
+  Future<String> build(core.FeeAsset fee, {required bool unbond}) async => throw StateError('the explorer did not answer');
+  @override
+  Future<String> broadcast(String raw) async => throw StateError('never sent');
+  @override
+  Future<void> after(String txid, {required bool unbond}) async {}
+  @override
+  void say(String words) {}
+  @override
+  void busy(bool on) => screen.busy(on);
 }

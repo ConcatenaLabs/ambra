@@ -11,6 +11,7 @@ import 'package:ambra/src/data/stake_words.dart';
 import 'package:ambra/src/rust/api.dart' as core;
 import 'package:ambra/src/screens/stake_screen.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 String sig(String b) => '02${b * 32}';
 final kKey = sig('99');
@@ -346,6 +347,25 @@ void main() {
       expect(p.reviews.single.after, StakeWords.leaveSpeedUp(formatAtoms(most.toString(), 8)));
     });
 
+    test('a join of this key that could still be mined waits: the Leave confirmation says, after its line, that '
+        'leaving lets it through; the Move confirmation says nothing of it', () async {
+      final waiting = WaitingStep(txid: 'j2', signer: sig('cc'), expiry: 300, moves: false);
+      final st = PoolState(PoolRow.inPool, record: record(sig('aa')), pool: sig('aa'), tip: 100, waiting: waiting, joinCanGoThrough: true);
+      final p = FakePort(readings: [st]);
+      expect(await leaveFlow(p, st: st, d: record(sig('aa'))), StepEnd.done);
+      final most = leaveSpeedUpMost(rate: kFee.rate, paid: BigInt.from(470));
+      expect(p.reviews.single.after,
+          '${StakeWords.leaveSpeedUp(formatAtoms(most.toString(), 8))}\n\n${StakeWords.joinStillWaiting(StakeWords.poolName(sig('cc')))}');
+      final m = FakePort(readings: [st]);
+      await moveFlow(m, st: st, d: record(sig('aa')), target: sig('bb'));
+      expect(m.reviews.single.after ?? '', isNot(contains(StakeWords.joinStillWaiting(StakeWords.poolName(sig('cc'))))));
+      // One that could not be mined any more (where the statements rule binds, past its last block): nothing said.
+      final past = PoolState(PoolRow.inPool, record: record(sig('aa')), pool: sig('aa'), tip: 100, waiting: waiting);
+      final q = FakePort(readings: [past]);
+      await leaveFlow(q, st: past, d: record(sig('aa')));
+      expect(q.reviews.single.after, StakeWords.leaveSpeedUp(formatAtoms(most.toString(), 8)));
+    });
+
     test('no review before today\'s rate: a rate that cannot be read stops each step before its review', () async {
       for (final run in [
         (FakePort p) => joinFlow(p, st: rowTen, target: sig('bb')),
@@ -373,8 +393,17 @@ void main() {
         for (final ok in [true, false]) {
           final p = _Step(ratesOk: ok);
           expect(await stakeStepFlow(p, unbond: unbond), ok);
-          expect(p.log, ok ? ['rates', 'review', 'prompt', 'build', 'broadcast', 'after'] : ['rates']);
+          expect(p.log, ok ? ['rates', 'review', 'prompt', 'busy', 'build', 'broadcast', 'after', 'idle'] : ['rates']);
         }
+      }
+    });
+
+    test('a build that fails ends the step: its button and every other is pressed again '
+        '(catches: the busy mark cleared only by a send)', () async {
+      for (final unbond in [true, false]) {
+        final p = _Step(ratesOk: true, failBuild: true);
+        expect(await stakeStepFlow(p, unbond: unbond), isFalse);
+        expect(p.log, ['rates', 'review', 'prompt', 'busy', 'build', 'say', 'idle']);
       }
     });
   });
@@ -386,6 +415,27 @@ void main() {
     expect(caps.containsKey('l1'), isTrue);
     SpeedUpService.capsAfterPass(caps, 101 + 10080, inBlock: {'l1'});
     expect(caps.containsKey('l1'), isFalse);
+  });
+
+  test('the speed-up\'s own pass keeps the cap of a transaction in a block, until the kit\'s ceiling '
+      '(catches: a cap dropped in the pass itself)', () async {
+    SharedPreferences.setMockInitialValues({});
+    await SpeedUpService.instance.capFor('l1', BigInt.from(4881), at: 100);
+    Future<void> pass(int tip) => SpeedUpService.instance.tick(
+          mnemonic: () async => 'words',
+          sync: (_) async => core.WalletSync(
+              tipHeight: tip, tipHash: '00' * 32, balances: const [], largestCoins: const [], nextIndex: 0),
+          transactions: (_) async => [
+            core.TxRow(txid: 'l1', height: 101, kind: 'outgoing', fee: BigInt.from(500), feeAsset: 'aa' * 32, deltas: const []),
+          ],
+        );
+    Future<bool> kept() async => (await SharedPreferences.getInstance()).getString('ambra.sped.caps')!.contains('"l1"');
+    await pass(102);
+    expect(await kept(), isTrue, reason: 'in a block, the cap is kept: a replaced block puts it back in the mempool');
+    await pass(100 + 10080);
+    expect(await kept(), isTrue);
+    await pass(101 + 10080);
+    expect(await kept(), isFalse, reason: 'past the kit\'s ceiling');
   });
 }
 
@@ -422,8 +472,9 @@ class _Bond implements BondPort {
 }
 
 class _Step implements StakeStepPort {
-  _Step({required this.ratesOk});
+  _Step({required this.ratesOk, this.failBuild = false});
   final bool ratesOk;
+  final bool failBuild;
   final log = <String>[];
   @override
   Future<core.FeeAsset?> rates() async {
@@ -446,6 +497,7 @@ class _Step implements StakeStepPort {
   @override
   Future<String> build(core.FeeAsset fee, {required bool unbond}) async {
     log.add('build');
+    if (failBuild) throw StateError('the explorer did not answer');
     return 'raw';
   }
 
@@ -459,4 +511,6 @@ class _Step implements StakeStepPort {
   Future<void> after(String txid, {required bool unbond}) async => log.add('after');
   @override
   void say(String words) => log.add('say');
+  @override
+  void busy(bool on) => log.add(on ? 'busy' : 'idle');
 }

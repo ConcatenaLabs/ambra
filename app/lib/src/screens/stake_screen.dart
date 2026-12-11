@@ -94,13 +94,20 @@ class _StakeScreenState extends State<StakeScreen> {
     super.dispose();
   }
 
+  /// [_maybeAskIdle] as a test starts it, for the wallet [m], once more this opening.
+  @visibleForTesting
+  Future<void> debugAskIdle(String m) {
+    _idleDone = false;
+    return _maybeAskIdle(words: m);
+  }
+
   /// A stake in no pool makes no blocks and earns nothing: ask its owner once what to do with it
   /// ([IdleFlow]), from a fresh reading in which every lookup answered, only while the wallet is
   /// unlocked and this screen is in front, and carry out the answer through the step it names,
   /// which asks for its own one confirmation. Once per opening of this screen.
-  Future<void> _maybeAskIdle() async {
+  Future<void> _maybeAskIdle({String? words}) async {
     if (_idleAsking || _idleDone || !mounted) return;
-    final m = await WalletRepository.instance.readMnemonic();
+    final m = words ?? await WalletRepository.instance.readMnemonic();
     if (m == null || !mounted) return;
     _idleAsking = true;
     try {
@@ -115,6 +122,7 @@ class _StakeScreenState extends State<StakeScreen> {
         reminders: reminders,
         remind: (step) async => await _stakesKey.currentState?.remindStep(step) ?? false,
       );
+      debugIdleFlowMade?.call(flow);
       final outcome = await flow.run(already: widget.then);
       debugPrint('[stake] the question about a stake in no pool: ${outcome.name}');
       if (outcome == IdleOutcome.remindLater && mounted) _snack(StakeWords.idleSet);
@@ -587,8 +595,10 @@ class _StakesSectionState extends State<StakesSection> {
   /// Take back [s] (unbond it), after its one confirmation. Whether it was sent.
   Future<bool> takeBack(core.StakeEntry s) => _step(s, unbond: true);
 
-  Future<bool> _step(core.StakeEntry s, {required bool unbond}) =>
-      stakeStepFlow(_StakeStepScreenPort(this, s), unbond: unbond);
+  Future<bool> _step(core.StakeEntry s, {required bool unbond}) {
+    final port = _StakeStepScreenPort(this, s);
+    return stakeStepFlow(debugStakeStepPort?.call(port) ?? port, unbond: unbond);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -705,7 +715,6 @@ class _StakeStepScreenPort implements StakeStepPort {
   Future<String> build(core.FeeAsset fee, {required bool unbond}) async {
     final m = await WalletRepository.instance.readMnemonic();
     if (m == null) throw StateError('wallet unavailable');
-    s._set(() => s._busy = e.txid);
     return unbond
         ? core.buildUnbond(
             mnemonic: m, esploraUrl: Backend.esplora, anchorUrl: Backend.anchorBase, txid: e.txid, vout: e.vout, fee: fee)
@@ -714,13 +723,10 @@ class _StakeStepScreenPort implements StakeStepPort {
   }
 
   @override
-  Future<String> broadcast(String raw) async {
-    try {
-      return await core.broadcastStakeStep(esploraUrl: Backend.esplora, txHex: raw);
-    } finally {
-      s._set(() => s._busy = null);
-    }
-  }
+  Future<String> broadcast(String raw) => core.broadcastStakeStep(esploraUrl: Backend.esplora, txHex: raw);
+
+  @override
+  void busy(bool on) => s._set(() => s._busy = on ? e.txid : null);
 
   @override
   Future<void> after(String txid, {required bool unbond}) async {
@@ -1201,8 +1207,12 @@ Future<StepEnd> leaveFlow(PoolStepPort p, {required PoolState st, required core.
       (StakeWords.rowFee, '${_atoms(paid)} tSEQ'),
       (StakeWords.rowStake, StakeWords.rowStakeStays),
     ],
-    // One line: the most the wallet's speed-up may add while it waits.
-    after: StakeWords.leaveSpeedUp(_atoms(most)),
+    // One line: the most the wallet's speed-up may add while it waits; and a join of this key that
+    // could still be mined, which the leave lets through.
+    after: [
+      StakeWords.leaveSpeedUp(_atoms(most)),
+      if (st.joinCanGoThrough && st.waiting != null) StakeWords.joinStillWaiting(StakeWords.poolName(st.waiting!.signer)),
+    ].join('\n\n'),
     action: 'Leave',
   ));
   if (!ok) return StepEnd.stopped;
@@ -1391,7 +1401,15 @@ abstract class StakeStepPort {
   Future<String> broadcast(String raw);
   Future<void> after(String txid, {required bool unbond});
   void say(String words);
+
+  /// The step is being built, sent and followed up (its button shows it, every stake button waits);
+  /// [stakeStepFlow] ends it however the step ends.
+  void busy(bool on);
 }
+
+/// A test's own port for a stake's step, given the screen's ([StakeStepPort]).
+@visibleForTesting
+StakeStepPort Function(StakeStepPort screen)? debugStakeStepPort;
 
 /// Taking a stake back ([unbond]) or returning it: no review before today's rate for tSEQ is read,
 /// then the review, the prompt for the PIN or fingerprint, the build at that rate and the send.
@@ -1403,6 +1421,7 @@ Future<bool> stakeStepFlow(StakeStepPort p, {required bool unbond}) async {
     p.say('Authentication failed or cancelled.');
     return false;
   }
+  p.busy(true);
   try {
     final txid = await p.broadcast(await p.build(fee, unbond: unbond));
     await p.after(txid, unbond: unbond);
@@ -1410,6 +1429,8 @@ Future<bool> stakeStepFlow(StakeStepPort p, {required bool unbond}) async {
   } catch (e) {
     p.say('Failed: ${friendlyError(e)}');
     return false;
+  } finally {
+    p.busy(false);
   }
 }
 
@@ -2339,6 +2360,10 @@ String? reminderLine(core.StakeEntry s, Iterable<String> flagged) {
 /// Whether the question may be asked now from [state]'s screen: mounted, its route in front (no
 /// lock screen or other route covering it), [active] (Balance: its tab is the one shown), and the
 /// wallet unlocked. Both places that ask use this, so a question never shows above the lock screen.
+/// A test's look at each question flow a screen makes (the Stake screen's and Balance's), before
+/// it runs. Null outside tests.
+void Function(IdleFlow flow)? debugIdleFlowMade;
+
 bool Function() idleCanAskIn(State state, {bool Function()? active}) => () =>
     state.mounted &&
     WalletRepository.instance.unlocked &&
