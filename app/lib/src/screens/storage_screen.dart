@@ -254,7 +254,7 @@ class _PickScreenState extends State<_PickScreen> {
     } on FundsInFlight catch (f) {
       if (mounted) setState(() => _inFlight = f.records);
     } catch (e) {
-      if (mounted) setState(() => _error = 'That did not work: $e');
+      if (mounted) setState(() => _error = 'That did not finish. Nothing was changed; try again.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }

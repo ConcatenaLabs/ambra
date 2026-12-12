@@ -24,6 +24,10 @@ the phone, so the app can bring it over.
   open under a key whose check value does). Only a file that does not exist is "nothing". A write or a
   delete over a value that read as damaged or unavailable is refused; a damaged value is only renamed
   aside, on the person's act, and the listing shows values set aside.
+- **Several changes as one commit.** `commit` writes a journal of every write and delete (sealed, synced,
+  read back, renamed: the rename is the commit), applies it, then removes it. Every read, write, listing
+  and commit of any opening first applies a journal it finds, under the lock; a kill leaves all of the
+  changes or none, and one that cannot be applied leaves the store *unavailable*, never half-applied.
 - **One lock.** A process-wide lock and, inside it, an exclusive file lock on `secret_store/lock`, so
   neither two engines nor two processes interleave. While `secret_store/importing` exists, every call
   but the import's own is answered *not ready*.
@@ -33,7 +37,9 @@ the phone, so the app can bring it over.
 - **The earlier storage.** `readPluginFiles` parses the earlier plugin's two preference files as text
   (a whole main file, else its backup), decrypts their entries with the keystore keys they were sealed
   with (never making one), and reads the trade lists' plain files. Whatever does not read is returned
-  as unread, never as absent. `importCommit` then writes the import's values into a new store.
+  as unread, never as absent; each readable-name entry says whether the earlier plugin's own next start
+  would move it (its move stops at the first entry it cannot decode). `importCommit` then writes a copy of
+  every one of those files, and the import's values, into a new store.
 
 Host tests run with `./gradlew :ambra_secret_store:testDebugUnitTest` from `app/android` (once
 `flutter build apk --config-only` has made the Gradle wrapper). Debug builds carry a kill hook
