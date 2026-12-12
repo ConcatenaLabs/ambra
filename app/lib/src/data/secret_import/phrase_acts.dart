@@ -76,6 +76,10 @@ abstract final class PhraseActs {
         p = await releasedPhrase();
       } catch (_) {}
       if (p != null && p.trim() == target.trim()) return;
+      // No phrase on this phone can be told to be the one the released start would open (its own files and
+      // the copies of them do not read, no pick waits): the person's own words are the only way to a wallet,
+      // so Restore and Create are not refused then (a stated limit); nothing kept is opened over the trades.
+      if (p == null && act == PhraseAct.newPhrase) return;
     }
     throw FundsInFlight(f);
   }

@@ -229,9 +229,9 @@ class AmbraSecretStorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                     "espOpens" to r.espOpens,
                     "present" to r.present,
                     "source" to r.source?.name,
-                    "values" to r.found.filterIsInstance<Found.Value>().map { mapOf("name" to it.name, "esp" to it.esp, "value" to it.value) },
+                    "values" to r.found.filterIsInstance<Found.Value>().map { mapOf("name" to it.name, "esp" to it.esp, "value" to it.value, "moved" to it.moved) },
                     "unread" to r.found.filterIsInstance<Found.Unread>().map {
-                        mapOf("name" to it.name, "stored" to it.storedName, "esp" to it.esp, "raw" to it.raw, "mayBePhrase" to it.mayBePhrase, "why" to it.why)
+                        mapOf("name" to it.name, "stored" to it.storedName, "esp" to it.esp, "raw" to it.raw, "mayBePhrase" to it.mayBePhrase, "why" to it.why, "moved" to it.moved)
                     },
                     "mirrors" to r.mirrors,
                     "files" to r.files,

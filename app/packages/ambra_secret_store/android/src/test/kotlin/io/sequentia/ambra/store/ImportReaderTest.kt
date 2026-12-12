@@ -18,6 +18,7 @@ import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -199,5 +200,44 @@ class ImportReaderTest {
     @Test fun every_file_read_is_fingerprinted() {
         assertEquals("absent", fingerprint(null))
         assertEquals("3:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", fingerprint("abc".toByteArray()))
+    }
+
+    @Test fun the_released_move_walks_java_hashmap_order_as_the_model_does() {
+        // The order the model of the released app computes (test/secret_import/java_hash_map.dart) for these
+        // names, inserted in this order: the JVM's own HashMap, copied as the platform copies it, must agree.
+        val p = PluginFormat.PREFIX + "_"
+        val keys = listOf(
+            "${p}ambra.mnemonic", "${p}ambra.lock.enabled", "${p}ambra.node.origin", "${p}ambra.node.token",
+            "${p}ambra.subswaps", "${p}ambra.dex.placed", "${p}ambra.ln.channelMoves", "${p}ambra.refccy",
+            PluginFormat.KEY_KEYSET, PluginFormat.VALUE_KEYSET, "AQ8gH3kL", "Ab9z00", "Zx1", "${p}ambra.xchain.active", "${p}ambra.leaves.node_password",
+        )
+        val loaded = java.util.HashMap<String, Any>()
+        for (k in keys) loaded[k] = ""
+        val walk = java.util.HashMap<String, Any>(loaded).keys.toList()
+        val dart = listOf(
+            "${p}ambra.node.token", "${p}ambra.leaves.node_password", "${p}ambra.mnemonic", PluginFormat.KEY_KEYSET,
+            "${p}ambra.ln.channelMoves", "${p}ambra.lock.enabled", "Ab9z00", "AQ8gH3kL", "${p}ambra.node.origin",
+            PluginFormat.VALUE_KEYSET, "${p}ambra.xchain.active", "${p}ambra.subswaps", "Zx1", "${p}ambra.dex.placed", "${p}ambra.refccy",
+        )
+        assertEquals(dart, walk)
+    }
+
+    @Test fun the_released_move_stops_at_the_first_entry_it_cannot_decode() {
+        val f = fixture(emptyMap(), mapOf("ambra.mnemonic" to "m", "ambra.lock.enabled" to "1", "ambra.node.token" to "t", "ambra.refccy" to "EUR"))
+        val legacy = LegacyDecoder(SecretKeySpec(f.legacyKey, "AES"))
+        val order = PluginFiles.Doc(f.entries, emptyMap()).let { d ->
+            java.util.HashMap<String, Any>(java.util.HashMap<String, Any>().also { m -> d.order.forEach { m[it] = "" } }).keys.filter { it.startsWith(prefix) }
+        }
+        // Make the second readable entry in the walk undecodable: the first moves, it and the rest do not.
+        val bad = LinkedHashMap(f.entries).also { it[order[1]] = b64(ByteArray(32) { 7 }) }
+        val doc = PluginFiles.Doc(bad, emptyMap())
+        assertEquals(setOf(order[0]), ReleasedMove.moved(doc, legacy))
+        val got = ImportReader.read(doc, null, legacy)
+        val byStored = got.associateBy { if (it is Found.Unread) it.storedName else prefix + it.name }
+        assertTrue((byStored[order[0]] as Found.Value).moved)
+        assertFalse((byStored[order[1]] as Found.Unread).moved)
+        for (k in order.drop(2)) assertFalse((byStored[k] as Found.Value).moved)
+        // No cipher at all: nothing moves.
+        assertEquals(emptySet<String>(), ReleasedMove.moved(PluginFiles.Doc(f.entries, emptyMap()), null))
     }
 }

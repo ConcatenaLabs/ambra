@@ -25,7 +25,45 @@
 
 import 'dart:convert';
 
+import 'dart:collection';
+
 import 'package:ambra/src/data/secret_import/value_rule.dart' show ImportSources, UnreadEntry;
+
+import 'java_hash_map.dart';
+
+/// The plugin's prefix of a readable name (F:30).
+const _prefix = 'VGhpcyBpcyB0aGUgcHJlZml4IGZvciBhIHNlY3VyZSBzdG9yYWdlCg_';
+
+/// A released read of a readable entry that does not decrypt throws (F:72-79).
+class ReadFails implements Exception {}
+
+/// The readable-name entries: a write or a delete of a name makes it decrypt again (the plugin writes it
+/// anew under its cipher); [bad] are those that no longer decrypt.
+class RMap extends MapBase<String, String> {
+  final Map<String, String> _m = {};
+  final Set<String> bad = {};
+  @override
+  String? operator [](Object? key) => _m[key];
+  @override
+  void operator []=(String key, String value) {
+    bad.remove(key);
+    _m[key] = value;
+  }
+
+  @override
+  void clear() {
+    bad.clear();
+    _m.clear();
+  }
+
+  @override
+  Iterable<String> get keys => _m.keys;
+  @override
+  String? remove(Object? key) {
+    bad.remove(key);
+    return _m.remove(key);
+  }
+}
 
 /// THE NAME TABLE: the keys the released code (tag v0.17.28) writes, spelled out from its files.
 abstract final class Released {
@@ -108,7 +146,7 @@ List<Map> _records(String raw) {
 
 class ReleasedPhone {
   final Map<String, String> e = {};
-  final Map<String, String> r = {};
+  final RMap r = RMap();
   final Map<String, String> m = {};
   int _v = 0;
 
@@ -120,6 +158,41 @@ class ReleasedPhone {
 
   bool _fb(bool fallback) => fallback || broken;
 
+  /// A readable entry stops decrypting (a damaged file, a key that changed under it).
+  void corruptR(String name) {
+    if (r.containsKey(name)) {
+      log.add('the readable entry of $name stops decrypting');
+      r.bad.add(name);
+    }
+  }
+
+  /// A released plain read: the value, or a throw when the entry does not decrypt.
+  String? _rRead(String name) {
+    if (r.bad.contains(name)) throw ReadFails();
+    return r[name];
+  }
+
+  /// The order the released move walks the readable names in: a Java HashMap copy of the loaded file
+  /// (java_hash_map.dart), with the encrypted part's entries and its two keysets beside them.
+  List<String> _moveOrder() {
+    final keys = [
+      for (final n in r.keys) '$_prefix$n',
+      for (final n in e.keys) 'ESP:$n',
+      if (espMade) ...['__androidx_security_crypto_encrypted_prefs_key_keyset__', '__androidx_security_crypto_encrypted_prefs_value_keyset__'],
+    ]..sort();
+    return [for (final k in javaHashMapOrder(keys)) if (k.startsWith(_prefix)) k.substring(_prefix.length)];
+  }
+
+  /// The readable names the move reaches: those before the first that does not decrypt.
+  List<String> _reached() {
+    final out = <String>[];
+    for (final n in _moveOrder()) {
+      if (r.bad.contains(n)) break;
+      out.add(n);
+    }
+    return out;
+  }
+
   // ---- what the app meant -------------------------------------------------------------------------
   final Map<String, Set<String>> deleted = {};
   bool? lockChoice;
@@ -130,11 +203,27 @@ class ReleasedPhone {
   void _written(String store, String id) => deleted[store]?.remove(id);
 
   /// What the import's reader gets: on a broken phone the encrypted entries do not read (each kept, unread).
-  ImportSources sources() => broken
-      ? ImportSources(r: {...r}, m: {...m}, espOpens: false, unread: [
-          for (final x in e.entries) UnreadEntry('enc:${x.key}', x.value, mayBePhrase: true, reason: 'the keysets do not open'),
-        ])
-      : ImportSources(e: {...e}, r: {...r}, m: {...m});
+  ImportSources sources() {
+    final readable = {for (final x in r.entries) if (!r.bad.contains(x.key)) x.key: x.value};
+    final badUnread = [
+      for (final n in r.bad) UnreadEntry('$_prefix$n', 'enc:${r[n]}', mayBePhrase: n == Released.phrase, reason: 'does not decrypt'),
+    ];
+    if (broken) {
+      return ImportSources(r: readable, m: {...m}, espOpens: false, rUnread: {...r.bad}, unread: [
+        for (final x in e.entries) UnreadEntry('enc:${x.key}', x.value, mayBePhrase: true, reason: 'the keysets do not open'),
+        ...badUnread,
+      ]);
+    }
+    final reached = _reached().toSet();
+    return ImportSources(
+      e: {...e},
+      r: readable,
+      m: {...m},
+      unread: badUnread,
+      rUnread: {...r.bad},
+      rNotMoved: {for (final n in r.keys) if (!reached.contains(n)) n},
+    );
+  }
 
   /// The master key lost (or invalidated): with keysets made, every later session is a fallback; before
   /// any, the next session makes a new key and keysets, and nothing changes.
@@ -146,46 +235,35 @@ class ReleasedPhone {
   /// The released app's next start, run on a copy of the files: what it would make live.
   ReleasedStart nextStart() {
     final out = ReleasedStart(fallback: broken);
-    final e2 = {...e}, r2 = {...r}, m2 = {...m};
     // NodeConfig.load (R/src/data/node_config.dart:53-57): readable-name reads, before any ESP call.
     for (final n in Released.node) {
-      if (r2[n] != null) out.node[n] = r2[n]!;
+      if (r[n] != null && !r.bad.contains(n)) out.node[n] = r[n]!;
     }
-    if (broken) return _fallbackStart(out, r2, m2);
-    // WalletRepository.load (R/src/data/wallet_repository.dart:28-30): containsKey, an ESP call: the move.
-    e2.addAll(r2);
-    r2.clear();
-    for (final n in [...Released.espSingles, ...e2.keys.where((k) => k.startsWith(Released.sitesPrefix))]) {
-      if (e2[n] != null) out.espValues[n] = e2[n]!;
+    // WalletRepository.load (R/src/data/wallet_repository.dart:28-30): containsKey, an ESP call: the move,
+    // which stops at the first readable entry that does not decrypt (F:219-236). A fallback session moves
+    // nothing, and its encrypted-mode reads read R.
+    final e2 = {...e};
+    final r2 = <String, String>{...r};
+    final bad = {...r.bad};
+    if (!broken) {
+      for (final n in _reached()) {
+        e2[n] = r2.remove(n)!;
+      }
     }
-    // PriceService.load and every plain store read later: R is empty, so they show nothing.
-    // The shell's resumes: each trade list's readAll. The legacy key is gone (moved), so no adoption; the
-    // readable entry is gone, so the plain file is adopted when it is a list with entries
-    // (R/src/data/trade_slots.dart:226-257).
-    for (final list in Released.lists.keys) {
-      final raw = m2[list];
-      if (raw == null || raw.isEmpty) continue;
-      try {
-        final d = jsonDecode(raw);
-        if (d is! List || d.isEmpty) continue;
-        out.lists[list] = {for (final x in d) if (x is Map) jsonEncode(x)};
-      } catch (_) {}
+    final espView = broken ? r2 : e2;
+    for (final n in [...Released.espSingles, ...espView.keys.where((k) => k.startsWith(Released.sitesPrefix))]) {
+      if (espView[n] != null && !(broken && bad.contains(n))) out.espValues[n] = espView[n]!;
     }
-    return out;
-  }
-
-  /// A fallback start (F:172-176): nothing moves; every store reads R. The trade lists as `readAll` reads
-  /// them (R/trade_slots.dart:259-331): the legacy record in R adopted first, prepended unless its id is in
-  /// the list; then R's list when R holds anything, else the plain file when it holds entries.
-  ReleasedStart _fallbackStart(ReleasedStart out, Map<String, String> r2, Map<String, String> m2) {
-    for (final n in [...Released.espSingles, ...r2.keys.where((k) => k.startsWith(Released.sitesPrefix))]) {
-      if (r2[n] != null) out.espValues[n] = r2[n]!;
-    }
-    out.refCurrency = r2[Released.refCurrency];
+    // Plain reads (PriceService.load, the record stores, the trade lists) see what the move did not reach;
+    // one that does not decrypt is a read that throws.
+    String? plain(String n) => bad.contains(n) ? throw ReadFails() : r2[n];
+    try {
+      out.refCurrency = plain(Released.refCurrency);
+    } on ReadFails {/* the default currency */}
     for (final n in Released.recordStores) {
-      final raw = r2[n];
-      if (raw == null) continue;
       try {
+        final raw = plain(n);
+        if (raw == null) continue;
         final d = jsonDecode(raw);
         out.records[n] = {
           if (d is List) for (final x in d) if (x is Map) jsonEncode(x),
@@ -193,24 +271,36 @@ class ReleasedPhone {
         };
       } catch (_) {}
     }
+    // Each trade list as `readAll` reads it (R/trade_slots.dart:226-331): the legacy record adopted first
+    // (a legacy read that throws is skipped), then R's list when R holds anything, else the plain file when
+    // it holds entries (also when R's read throws: the mirror rescue).
     for (final e in Released.lists.entries) {
       final list = e.key;
       List<dynamic>? arr;
-      final rl = r2[list];
+      String? rl;
+      var rThrew = false;
       try {
-        if (rl != null && rl.isNotEmpty) {
+        rl = plain(list);
+      } on ReadFails {
+        rThrew = true;
+      }
+      try {
+        if (!rThrew && rl != null && rl.isNotEmpty) {
           final d = jsonDecode(rl);
           arr = d is List ? d : null; // a list that is not one: reported damaged, nothing taken
         } else {
-          final mm = m2[list];
+          final mm = m[list];
           final d = mm == null || mm.isEmpty ? null : jsonDecode(mm);
           arr = d is List && d.isNotEmpty ? d : [];
         }
       } catch (_) {
-        arr = rl != null && rl.isNotEmpty ? null : [];
+        arr = !rThrew && rl != null && rl.isNotEmpty ? null : [];
       }
       if (arr == null) continue;
-      final lr = r2[e.value];
+      String? lr;
+      try {
+        lr = plain(e.value);
+      } on ReadFails {/* adoption deferred */}
       if (lr != null && lr.isNotEmpty) {
         try {
           final d = jsonDecode(lr);
@@ -232,9 +322,11 @@ class ReleasedPhone {
       return;
     }
     log.add('encrypted call (moves)');
+    for (final n in _reached()) {
+      e[n] = r[n]!;
+      r.remove(n);
+    }
     espMade = true;
-    e.addAll(r);
-    r.clear();
   }
 
   /// The move killed part-way (F:224-227: per entry, put into E, then remove from R): the first entry is
@@ -242,10 +334,11 @@ class ReleasedPhone {
   void encryptedCallKilled() {
     log.add('encrypted call killed during its move');
     if (broken) return;
+    final reached = _reached();
     espMade = true;
-    if (r.isEmpty) return;
-    final first = (r.keys.toList()..sort()).first;
-    e[first] = r[first]!;
+    if (reached.isEmpty) return;
+    // Per entry, put into E, then remove from R (F:224-227): killed between, the first is in both.
+    e[reached.first] = r[reached.first]!;
   }
 
   // ---- six trade lists: R/trade_slots.dart TradeListStore -----------------------------------------
@@ -253,10 +346,19 @@ class ReleasedPhone {
 
   /// `_readListRawMirrored` (:226-257): R when it holds anything; else the plain file, written back.
   List<dynamic> _readArr(String list) {
-    final s = r[list];
+    String? s;
+    var threw = false;
+    try {
+      s = _rRead(list);
+    } on ReadFails {
+      threw = true;
+    }
     if (s != null && s.isNotEmpty) return jsonDecode(s) as List<dynamic>;
     final mm = m[list];
-    if (mm == null || mm.isEmpty) return [];
+    if (mm == null || mm.isEmpty) {
+      if (threw) throw ReadFails(); // no rescue: the read's error stands
+      return [];
+    }
     final arr = jsonDecode(mm) as List<dynamic>;
     if (arr.isEmpty) return [];
     r[list] = mm; // the write-back: the released app takes the plain file's records as live again,
@@ -321,7 +423,10 @@ class ReleasedPhone {
   void readAll(String list, {String? killAfter}) {
     log.add('readAll $list${killAfter == null ? '' : ' (kill: $killAfter)'}');
     final legacy = Released.lists[list]!;
-    final raw = r[legacy];
+    String? raw;
+    try {
+      raw = _rRead(legacy);
+    } on ReadFails {/* adoption deferred to a later read */}
     if (raw != null && raw.isNotEmpty) {
       final rec = jsonDecode(raw) as Map<String, dynamic>;
       final arr = _readArr(list);
@@ -348,7 +453,7 @@ class ReleasedPhone {
   String _move(String id) => jsonEncode({'id': id, 'v': ++_v});
 
   List<dynamic> _readPlain(String name) {
-    final s = r[name];
+    final s = _rRead(name);
     if (s == null || s.isEmpty) return [];
     return jsonDecode(s) as List<dynamic>;
   }
@@ -428,7 +533,7 @@ class ReleasedPhone {
   /// `sweepLegacyReverseRecord`: write the orphan key first, then delete the active one.
   void reverseSweep({bool killed = false}) {
     log.add('reverse sweep${killed ? ' (killed after the orphan write)' : ''}');
-    final raw = r[Released.reverseActive];
+    final raw = _rRead(Released.reverseActive);
     if (raw == null || raw.isEmpty) return;
     r[Released.reverseOrphaned] = raw;
     if (killed) {

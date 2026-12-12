@@ -267,6 +267,92 @@ class StoreCoreTest {
         }
     }
 
+    @Test fun a_commit_over_a_name_that_read_as_damaged_is_refused() {
+        val dir = newDir()
+        val keys = MemKeys()
+        EnvelopeStore(dir, "a1", keys).apply { create(); write("p", "x".toByteArray()) }
+        // The file is replaced by bytes that do not open: the read says damaged, and a commit over it is refused.
+        File(dir, EnvelopeStore.fileName("p")).writeBytes(ByteArray(40) { 2 })
+        val s = EnvelopeStore(dir, "a1", keys).apply { open() }
+        assertTrue(s.read("p") is Read.Damaged)
+        try {
+            s.commit(mapOf("p" to "y".toByteArray()), emptyList()); fail("committed over a damaged value")
+        } catch (_: Refused) {}
+        try {
+            s.commit(emptyMap(), listOf("p")); fail("deleted a damaged value")
+        } catch (_: Refused) {}
+        assertTrue(File(dir, EnvelopeStore.fileName("p")).readBytes().contentEquals(ByteArray(40) { 2 }))
+    }
+
+    @Test fun a_write_whose_read_back_differs_fails_and_keeps_the_old_value() {
+        val dir = newDir()
+        val keys = MemKeys()
+        EnvelopeStore(dir, "a1", keys).apply { create(); write("v", "old".toByteArray()) }
+        // Between the sync and the read-back, the temporary file's bytes change (a disk that lies).
+        val s = EnvelopeStore(dir, "a1", keys, step = { at ->
+            if (at == "synced") dir.listFiles()!!.filter { it.name.contains(".tmp.") }.forEach { it.writeBytes(ByteArray(3) { 9 }) }
+        }).apply { open() }
+        try {
+            s.write("v", "new".toByteArray()); fail("a write whose read-back differs returned")
+        } catch (_: java.io.IOException) {}
+        assertEquals("old", EnvelopeStore(dir, "a1", keys).apply { open() }.read("v").text())
+    }
+
+    @Test fun a_second_opening_never_reads_or_writes_over_half_a_commit() {
+        val dir = newDir()
+        val keys = MemKeys()
+        EnvelopeStore(dir, "a1", keys).apply { create(); write("a", "1".toByteArray()); write("b", "1".toByteArray()) }
+        val second = EnvelopeStore(dir, "a1", keys).apply { open() }
+        // The first opening dies right after its journal is written, before applying it.
+        val first = EnvelopeStore(dir, "a1", keys, step = { if (it == "journal written") throw RuntimeException("killed") }).apply { open() }
+        try {
+            first.commit(mapOf("a" to "2".toByteArray(), "b" to "2".toByteArray()), emptyList()); fail("no kill")
+        } catch (_: RuntimeException) {}
+        // The second, opened before, reads the whole change, never half of it.
+        assertEquals("2", second.read("a").text())
+        assertEquals("2", second.read("b").text())
+        // And its own commit does not rename over a pending journal: it applies it first.
+        val third = EnvelopeStore(dir, "a1", keys).apply { open() }
+        val fourth = EnvelopeStore(dir, "a1", keys, step = { if (it == "journal written") throw RuntimeException("killed") }).apply { open() }
+        try {
+            fourth.commit(mapOf("a" to "3".toByteArray(), "b" to "3".toByteArray()), emptyList()); fail("no kill")
+        } catch (_: RuntimeException) {}
+        third.commit(mapOf("c" to "1".toByteArray()), emptyList())
+        val after = EnvelopeStore(dir, "a1", keys).apply { open() }
+        assertEquals(listOf("3", "3", "1"), listOf("a", "b", "c").map { after.read(it).text() })
+        assertFalse(File(dir, EnvelopeStore.JOURNAL_FILE).exists())
+    }
+
+    @Test fun a_store_whose_journal_cannot_be_applied_does_not_open_and_never_throws_from_the_list() {
+        val root = newRoot()
+        val keys = MemKeys()
+        val rs = StoreRoot(root, keys)
+        rs.build()
+        // A commit cut after its journal, in the store that is then set aside.
+        val dying = EnvelopeStore(File(root, "secure.1"), StoreRoot.alias(1), keys, step = { if (it == "journal written") throw RuntimeException("killed") }).apply { open() }
+        try {
+            dying.commit(mapOf("x" to "1".toByteArray()), emptyList()); fail("no kill")
+        } catch (_: RuntimeException) {}
+        rs.setCurrentAside()
+        rs.build()
+        // The aside directory cannot be written: its journal cannot be applied.
+        File(root, "aside.1").setWritable(false)
+        try {
+            val others = rs.others()
+            assertEquals(listOf("aside.1" to null), others.map { it.first to it.second })
+            // Opening it directly says unavailable, and leaves it closed.
+            val s = EnvelopeStore(File(root, "aside.1"), StoreRoot.alias(1), keys)
+            try {
+                s.open(); fail("opened with a journal it could not apply")
+            } catch (_: StoreUnavailable) {}
+            assertFalse(s.isOpen)
+        } finally {
+            File(root, "aside.1").setWritable(true)
+        }
+        // Once it can be written, it opens and the commit is whole.
+        assertEquals("1", rs.others().single().second!!.read("x").text())
+    }
+
     @Test fun two_writers_of_one_name_never_leave_a_torn_value() {
         val dir = newDir()
         val keys = MemKeys()

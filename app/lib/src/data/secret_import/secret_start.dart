@@ -34,6 +34,11 @@ abstract final class ImportNames {
       n.startsWith('import.') || n.startsWith(keptPrefix) || n.startsWith(foundPrefix) || n.startsWith(choicePrefix) || n.startsWith(absorbedPrefix);
 }
 
+/// Where the start's own notes live (the app's preferences); a test sets its own.
+abstract final class StartPrefs {
+  static Future<SharedPreferences> Function() get = SharedPreferences.getInstance;
+}
+
 /// The wallet marker (W): set when a phrase's write has returned; cleared only by Removing the wallet. It
 /// lives in the app's preferences, outside the store, so a store that does not open cannot hide it.
 abstract final class WalletMarker {
@@ -41,13 +46,13 @@ abstract final class WalletMarker {
   /// A marker that cannot be read counts as set: "a wallet may have been here" is never taken for "none".
   static Future<bool> isSet() async {
     try {
-      return (await SharedPreferences.getInstance()).getBool(_key) ?? false;
+      return (await StartPrefs.get()).getBool(_key) ?? false;
     } catch (_) {
       return true;
     }
   }
-  static Future<void> set() async => (await SharedPreferences.getInstance()).setBool(_key, true);
-  static Future<void> clear() async => (await SharedPreferences.getInstance()).remove(_key);
+  static Future<void> set() async => (await StartPrefs.get()).setBool(_key, true);
+  static Future<void> clear() async => (await StartPrefs.get()).remove(_key);
 }
 
 /// Failures that persist across starts, by name. A way out that cannot be undone (Continue without it, Set
@@ -76,7 +81,7 @@ abstract final class FailureLedger {
     try {
       final now = await _mark();
       if (now == null) return true;
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await StartPrefs.get();
       final marks = [...prefs.getStringList(_key(name)) ?? const <String>[], now];
       await prefs.setStringList(_key(name), marks.length > 10 ? marks.sublist(marks.length - 10) : marks);
       return _twoBoots(marks, now);
@@ -89,7 +94,7 @@ abstract final class FailureLedger {
     try {
       final now = await _mark();
       if (now == null) return true;
-      return _twoBoots((await SharedPreferences.getInstance()).getStringList(_key(name)) ?? const [], now);
+      return _twoBoots((await StartPrefs.get()).getStringList(_key(name)) ?? const [], now);
     } catch (_) {
       return true;
     }
@@ -108,7 +113,7 @@ abstract final class FailureLedger {
   /// Clears [name]'s failures; a ledger that cannot be written is left as it is.
   static Future<void> cleared(String name) async {
     try {
-      await (await SharedPreferences.getInstance()).remove(_key(name));
+      await (await StartPrefs.get()).remove(_key(name));
     } catch (_) {}
   }
 }
@@ -151,11 +156,21 @@ Map<String, String> importValues(ImportResult r) {
 /// The rule's sources from what the plugin's reader returned.
 ImportSources sourcesFrom(Map<String, Object?> read) {
   final e = <String, String>{}, r = <String, String>{};
+  final notMoved = <String>{}, rUnread = <String>{};
   for (final v in (read['values'] as List? ?? const [])) {
     final m = (v as Map).cast<String, Object?>();
     ((m['esp'] == true) ? e : r)['${m['name']}'] = '${m['value']}';
+    if (m['esp'] != true && m['moved'] == false) notMoved.add('${m['name']}');
+  }
+  for (final u in (read['unread'] as List? ?? const [])) {
+    final m = (u as Map).cast<String, Object?>();
+    if (m['esp'] == true) continue;
+    rUnread.add('${m['name']}');
+    if (m['moved'] == false) notMoved.add('${m['name']}');
   }
   return ImportSources(
+    rNotMoved: notMoved,
+    rUnread: rUnread,
     espOpens: read['espOpens'] != false,
     e: e,
     r: r,
@@ -293,6 +308,13 @@ abstract final class SecretStart {
       debugPrint('[store] bringing in what the phone holds did not finish: $e');
       return false;
     }
+  }
+
+  /// A name may be written only when its read says absent or fine: never over a value that is there and does
+  /// not read (the store's name list leaves damaged files out, so absence from it proves nothing).
+  static Future<bool> _writable(String name) async {
+    final r = await StoreRead.of(name);
+    return r.state == ReadState.absent || r.fine;
   }
 
   static Future<void> _marker() async {
@@ -439,11 +461,12 @@ abstract final class SecretStart {
           for (final u in result.unread) {'stored': u.storedName, 'raw': u.raw, 'mayBePhrase': u.mayBePhrase, 'why': u.reason},
         ]);
         final cur = await StoreRead.of(ImportNames.unread);
-        if (!(cur.fine && cur.value == v)) writes[ImportNames.unread] = v;
+        if (cur.state == ReadState.absent || (cur.fine && cur.value != v)) writes[ImportNames.unread] = v;
       }
     }
-    if (!names.contains(ImportNames.done)) writes[ImportNames.done] = jsonEncode({'files': plugin['files'], 'late': true});
-    if (changed) writes[ImportNames.seen] = jsonEncode(plugin['files']);
+    // The done mark is written only where there is none: never over one that is there and does not read.
+    if ((await StoreRead.of(ImportNames.done)).state == ReadState.absent) writes[ImportNames.done] = jsonEncode({'files': plugin['files'], 'late': true});
+    if (changed && await _writable(ImportNames.seen)) writes[ImportNames.seen] = jsonEncode(plugin['files']);
     if (writes.isEmpty && deletes.isEmpty) return false;
     await SecretStore.commit(writes: writes, deletes: deletes);
     debugPrint('[store] read later: ${writes.length} value(s) brought in');
@@ -503,7 +526,7 @@ abstract final class SecretStart {
           }
           continue;
         }
-        if ((n == ImportNames.unread || n.startsWith(ImportNames.filePrefix)) && !names.contains(n)) {
+        if ((n == ImportNames.unread || n.startsWith(ImportNames.filePrefix)) && (await StoreRead.of(n)).state == ReadState.absent) {
           writes[n] = v; // the part that did not read, and the earlier files' copies: still tried again here
           continue;
         }
@@ -537,7 +560,7 @@ abstract final class SecretStart {
       }
       final complete = got.unread.isEmpty;
       final markValue = jsonEncode({'complete': complete, 'unread': got.unread});
-      if (!(markRead.fine && markRead.value == markValue)) writes[mark] = markValue;
+      if (markRead.state == ReadState.absent || (markRead.fine && markRead.value != markValue)) writes[mark] = markValue;
     }
     if (writes.isEmpty) return false;
     await SecretStore.commit(writes: writes);

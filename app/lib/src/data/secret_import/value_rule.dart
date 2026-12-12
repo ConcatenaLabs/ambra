@@ -46,6 +46,10 @@ abstract final class StoreNames {
   static const nodeToken = 'ambra.node.token';
   static const nodeUser = 'ambra.node.user';
   static const nodePass = 'ambra.node.pass';
+
+  /// Written by the import where a node setting is there and could not be read: the app connects to no node
+  /// until the person chooses one.
+  static const nodeUnread = 'ambra.node.unread';
   static const refCurrency = 'ambra.refccy';
   static const placedOrders = 'ambra.dex.placed';
   static const receipts = 'ambra.dex.receipts';
@@ -84,11 +88,20 @@ class UnreadEntry {
 
 /// What the import read: E and R decrypted (name to value), M by list name, and what did not read.
 class ImportSources {
-  ImportSources({Map<String, String>? e, Map<String, String>? r, Map<String, String>? m, List<UnreadEntry>? unread, this.espOpens = true})
-      : e = e ?? {},
+  ImportSources({
+    Map<String, String>? e,
+    Map<String, String>? r,
+    Map<String, String>? m,
+    List<UnreadEntry>? unread,
+    this.espOpens = true,
+    Set<String>? rNotMoved,
+    Set<String>? rUnread,
+  })  : e = e ?? {},
         r = r ?? {},
         m = m ?? {},
-        unread = unread ?? [];
+        unread = unread ?? [],
+        rNotMoved = rNotMoved ?? {},
+        rUnread = rUnread ?? {};
   final Map<String, String> e;
   final Map<String, String> r;
   final Map<String, String> m;
@@ -97,6 +110,14 @@ class ImportSources {
   /// Whether the encrypted part opens: false when it has entries and does not (the released app's starts
   /// are then fallback sessions).
   final bool espOpens;
+
+  /// Readable-name entries the released start's move would NOT reach: it stops at the first entry whose
+  /// decode throws (F:219-236), and every entry after that stays under its readable name. Plain names.
+  final Set<String> rNotMoved;
+
+  /// Readable-name entries that are there and could not be read, by plain name. Nothing older and no default
+  /// is ever made live over one of these.
+  final Set<String> rUnread;
 }
 
 /// One record or value kept but not live, under a name of its own.
@@ -216,34 +237,52 @@ String recordId(String store, Map<String, dynamic> r) {
 
 String _canon(Map<String, dynamic> r) => jsonEncode(r);
 
+/// The phrase kept beside under a name the kept phrases are listed by (`kept.phrase.<n>`).
+const _keptPhrase = 'kept.phrase.';
+
 /// Apply the rule to everything the import read.
+///
+/// The released start's reads, as one view: the node settings read R before the move; the stores read in
+/// encrypted mode see E with the moved entries over it (a fallback session: R); the stores read in plain
+/// mode see the entries the move did not reach (a fallback session: every readable entry). Three stated
+/// departures where an entry is there and could not be read: the phrase does not open (every copy is kept),
+/// the app lock stays on, and the node settings make no node live (the app connects to none until the
+/// person chooses). Nothing older and no default is made live over an entry that could not be read.
 ImportResult applyValueRule(ImportSources s) {
   final out = ImportResult();
   final known = <String>{};
+  final fallback = !s.espOpens;
+  final visibleR = fallback ? {...s.r} : {for (final x in s.r.entries) if (s.rNotMoved.contains(x.key)) x.key: x.value};
+  final espView = fallback ? {...s.r} : {...s.e, for (final x in s.r.entries) if (!s.rNotMoved.contains(x.key)) x.key: x.value};
+  bool unreadR(String n) => s.rUnread.contains(n);
 
-  // Before the move: the node settings, as R holds them.
+  // Before the move: the node settings, as R holds them. One of them there and unreadable: none live.
+  final nodeUnread = StoreNames.nodeGroup.any(unreadR);
   for (final n in StoreNames.nodeGroup) {
-    if (s.r[n] != null) out.current[n] = s.r[n]!;
-    if (s.e[n] != null && s.e[n] != s.r[n]) _beside(out, 'node', n, s.e[n]!, Source.encrypted);
+    if (s.r[n] != null) {
+      if (nodeUnread) {
+        _beside(out, 'node', n, s.r[n]!, Source.readable);
+      } else {
+        out.current[n] = s.r[n]!;
+      }
+    }
+    if (s.e[n] != null && (nodeUnread || s.e[n] != s.r[n])) _beside(out, 'node', n, s.e[n]!, Source.encrypted);
   }
-  if (StoreNames.nodeGroup.any((n) => s.e[n] != null && s.e[n] != s.r[n])) out.notices.add(Notice.nodeSettingsKept);
+  if (nodeUnread) out.current[StoreNames.nodeUnread] = '1';
+  if (nodeUnread || StoreNames.nodeGroup.any((n) => s.e[n] != null && s.e[n] != s.r[n])) out.notices.add(Notice.nodeSettingsKept);
   known.addAll(StoreNames.nodeGroup);
 
-  // The move: R's value over E's, for the stores read after it through ESP.
-  _phrase(s, out);
-  for (final n in StoreNames.afterMoveValues) {
-    _afterMove(s, out, n);
-  }
-  for (final n in {...s.e.keys, ...s.r.keys}.where((n) => n.startsWith(StoreNames.sitesPrefix))) {
-    _afterMove(s, out, n);
+  // The encrypted-mode stores after the move.
+  _phrase(s, out, espView);
+  for (final n in [...StoreNames.afterMoveValues, ...{...s.e.keys, ...s.r.keys, ...s.rUnread}.where((n) => n.startsWith(StoreNames.sitesPrefix))]) {
+    _single(s, out, n, espView);
     known.add(n);
   }
   known.addAll([StoreNames.phrase, ...StoreNames.afterMoveValues]);
 
-  // The reference currency. A healthy start reads it after the move: nothing (the default currency), both
-  // copies kept. A fallback start reads R's.
-  final fallback = !s.espOpens;
-  if (fallback && s.r[StoreNames.refCurrency] != null) out.current[StoreNames.refCurrency] = s.r[StoreNames.refCurrency]!;
+  // The reference currency: a plain read of what the move did not reach.
+  final rc = visibleR[StoreNames.refCurrency];
+  if (rc != null) out.current[StoreNames.refCurrency] = rc;
   for (final (src, map) in [(Source.readable, s.r), (Source.encrypted, s.e)]) {
     final v = map[StoreNames.refCurrency];
     if (v != null && out.current[StoreNames.refCurrency] != v) _beside(out, StoreNames.refCurrency, StoreNames.refCurrency, v, src);
@@ -252,23 +291,23 @@ ImportResult applyValueRule(ImportSources s) {
 
   // The six trade lists: what the start's read of each takes is live; every other copy kept.
   for (final e in StoreNames.tradeLists.entries) {
-    fallback ? _tradeListFallback(s, out, e.key, e.value) : _tradeList(s, out, e.key, e.value);
+    _tradeList(s, out, e.key, e.value, visibleR);
     known.addAll([e.key, e.value]);
   }
 
-  // The other record stores. A healthy start reads them after the move: nothing live, every record found
-  // again. A fallback start reads each as R holds it: live when it decodes.
+  // The other record stores: plain reads of what the move did not reach, live when they decode; every other
+  // record found again or kept beside.
   for (final name in StoreNames.unseenRecordStores) {
-    final r = s.r[name];
+    final r = visibleR[name];
     final live = <String, Map<String, dynamic>>{};
-    if (fallback && r != null && _decodes(r)) {
+    if (r != null && _decodes(r)) {
       out.current[name] = r;
       for (final x in decodeRecords(r)) {
         live[recordId(name, x)] = x;
       }
     }
     _sortOthers(out, name, live, [
-      if (r != null && !(fallback && _decodes(r))) (r, Source.readable),
+      if (s.r[name] != null && !(r != null && _decodes(r) && r == s.r[name])) (s.r[name]!, Source.readable),
       if (s.e[name] != null) (s.e[name]!, Source.encrypted),
     ]);
     known.add(name);
@@ -290,10 +329,13 @@ ImportResult applyValueRule(ImportSources s) {
   return out;
 }
 
-/// Each value kept beside gets a name of its own: `kept.<n>.<name>`, numbered across the whole result.
+/// Each value kept beside gets a name of its own: `kept.<n>.<name>` (a phrase: `kept.phrase.<n>`, where the
+/// kept phrases are listed), numbered across the whole result.
 void _beside(ImportResult out, String store, String name, String value, Source from, {String? id}) {
   final dup = out.keptBeside.any((k) => k.store == store && k.value == value && k.id == id);
-  if (!dup) out.keptBeside.add(Kept(store: store, name: 'kept.${out._next++}.$name', value: value, from: from, id: id));
+  if (dup) return;
+  final n = out._next++;
+  out.keptBeside.add(Kept(store: store, name: store == StoreNames.phrase ? '$_keptPhrase$n' : 'kept.$n.$name', value: value, from: from, id: id));
 }
 
 /// Each record found again gets a name of its own: `found.<n>.<store>`.
@@ -304,8 +346,10 @@ void _found(ImportResult out, String store, Map<String, dynamic> rec, Source fro
 }
 
 /// The phrase. A value is a phrase only when it is a valid one; anything else under that name is unread.
-/// R's moves over E's at the released start; two different valid phrases wait for the person's pick.
-void _phrase(ImportSources s, ImportResult out) {
+/// What the released start opens is [espView]'s; a different valid copy beside it waits for the person's
+/// pick, the one the released start opens marked used last. A copy that is there and could not be read:
+/// nothing opens, and every valid copy is kept (Use a phrase kept on this phone).
+void _phrase(ImportSources s, ImportResult out, Map<String, String> espView) {
   final valid = <(String, Source)>[];
   for (final (src, map) in [(Source.readable, s.r), (Source.encrypted, s.e)]) {
     final v = map[StoreNames.phrase];
@@ -316,24 +360,46 @@ void _phrase(ImportSources s, ImportResult out) {
       out.unread.add(UnreadEntry(StoreNames.phrase, v, mayBePhrase: true, reason: 'not a valid recovery phrase'));
     }
   }
+  if (s.rUnread.contains(StoreNames.phrase)) {
+    for (final (p, src) in valid) {
+      _beside(out, StoreNames.phrase, StoreNames.phrase, p, src);
+    }
+    return;
+  }
+  final opened = espView[StoreNames.phrase]?.trim();
   final distinct = {for (final (p, _) in valid) p};
   if (distinct.length == 1) {
-    out.current[StoreNames.phrase] = distinct.single;
+    final p = distinct.single;
+    if (p == opened) {
+      out.current[StoreNames.phrase] = p;
+    } else {
+      // The released start would open nothing (its copy stays where its reads do not look): kept.
+      _beside(out, StoreNames.phrase, StoreNames.phrase, p, valid.first.$2);
+    }
   } else if (distinct.length > 1) {
     for (final (p, src) in valid) {
-      out.phraseChoices.add(PhraseChoice(p, src, usedLast: src == Source.readable));
+      out.phraseChoices.add(PhraseChoice(p, src, usedLast: p == opened));
     }
     out.notices.add(Notice.pickAPhrase);
   }
 }
 
-/// A value of an ESP-mode store read after the move: R's where R has one, else E's; the other kept beside.
-void _afterMove(ImportSources s, ImportResult out, String name) {
+/// A value of an encrypted-mode store: [espView]'s; every other copy that differs kept beside. One that is
+/// there and could not be read: the app lock stays on, any other value is not made live.
+void _single(ImportSources s, ImportResult out, String name, Map<String, String> espView) {
   final e = s.e[name], r = s.r[name];
-  final live = r ?? e;
-  if (live == null) return;
-  out.current[name] = live;
-  if (r != null && e != null && e != r) _beside(out, name, name, e, Source.encrypted);
+  if (s.rUnread.contains(name)) {
+    if (name == StoreNames.lock) out.current[name] = '1';
+    for (final (v, src) in [(r, Source.readable), (e, Source.encrypted)]) {
+      if (v != null) _beside(out, name, name, v, src);
+    }
+    return;
+  }
+  final live = espView[name];
+  if (live != null) out.current[name] = live;
+  for (final (v, src) in [(r, Source.readable), (e, Source.encrypted)]) {
+    if (v != null && v != live) _beside(out, name, name, v, src);
+  }
 }
 
 /// The records of [raws] not live: found again when no live record has their id, kept beside when one does
@@ -356,39 +422,40 @@ void _sortOthers(ImportResult out, String store, Map<String, Map<String, dynamic
   }
 }
 
-/// A trade list at a fallback start (R/trade_slots.dart:259-331): the legacy single record in R is adopted
-/// first, prepended when its id is not in the list; the list is R's when R holds anything, else the plain
-/// file when that is a list with entries. A list in R that does not decode is not adopted by the released
-/// code either (it reports it as damaged): nothing live, everything kept.
-void _tradeListFallback(ImportSources s, ImportResult out, String list, String legacy) {
-  final r = s.r[list], m = s.m[list];
+/// A trade list as the released `readAll` reads it (R/trade_slots.dart:226-331), over [visibleR] (the
+/// readable entries its plain reads see): the legacy single record adopted first, prepended unless its id is
+/// listed; then the list in R when R holds anything, else the plain file when it holds entries (a list in R
+/// that is there and could not be read is a read that throws: the released code then adopts the plain file
+/// too). A list in R that does not decode is not adopted (reported damaged there): nothing live. Every other
+/// copy is kept beside a live record of its id, or found again.
+void _tradeList(ImportSources s, ImportResult out, String list, String legacy, Map<String, String> visibleR) {
+  final r = visibleR[list], m = s.m[list];
   final rHolds = r != null && r.isNotEmpty;
   final base = rHolds ? r : (_adoptable(m) ? m : null);
   final baseOk = base == null || _isList(base);
   Map<String, dynamic>? leg;
-  final lr = s.r[legacy];
+  final lr = visibleR[legacy];
   if (lr != null && lr.isNotEmpty) {
     try {
       final d = jsonDecode(lr);
       if (d is Map) leg = d.cast<String, dynamic>();
     } catch (_) {}
   }
-  final liveRaw = <String>[];
+  String? liveRaw;
   if (baseOk) {
     final arr = base == null ? <dynamic>[] : jsonDecode(base) as List<dynamic>;
     if (leg != null && !arr.any((x) => x is Map && '${x['id'] ?? ''}' == '${leg!['id'] ?? ''}')) arr.insert(0, leg);
     if (arr.isNotEmpty) {
-      final v = (leg != null && arr.first == leg) ? jsonEncode(arr) : base!;
-      out.current[list] = v;
-      liveRaw.add(v);
+      liveRaw = (leg != null && arr.first == leg) ? jsonEncode(arr) : base!;
+      out.current[list] = liveRaw;
     }
   }
-  final live = {for (final x in liveRaw.isEmpty ? const <Map<String, dynamic>>[] : decodeRecords(liveRaw.single)) recordId(list, x): x};
+  final live = {for (final x in liveRaw == null ? const <Map<String, dynamic>>[] : decodeRecords(liveRaw)) recordId(list, x): x};
   _sortOthers(out, list, live, [
     if (m != null && m.isNotEmpty && !(baseOk && base == m)) (m, Source.plainFile),
-    if (r != null && r.isNotEmpty && !(baseOk && base == r)) (r, Source.readable),
+    if (s.r[list] != null && s.r[list]!.isNotEmpty && !(baseOk && base == s.r[list])) (s.r[list]!, Source.readable),
     if (s.e[list] != null) (s.e[list]!, Source.encrypted),
-    if (lr != null && lr.isNotEmpty) (lr, Source.readable),
+    if (s.r[legacy] != null && s.r[legacy]!.isNotEmpty) (s.r[legacy]!, Source.readable),
     if (s.e[legacy] != null) (s.e[legacy]!, Source.encrypted),
   ]);
 }
@@ -399,21 +466,4 @@ bool _isList(String raw) {
   } catch (_) {
     return false;
   }
-}
-
-/// A trade list: the released start adopts its plain file when that is a list with entries; those records
-/// are live and resume. Every other copy (R, E, a legacy single record, a plain file that does not decode)
-/// is kept beside a live record of its id, or found again.
-void _tradeList(ImportSources s, ImportResult out, String list, String legacy) {
-  final m = s.m[list];
-  final adopted = _adoptable(m);
-  if (adopted) out.current[list] = m!;
-  final live = {for (final x in adopted ? decodeRecords(m!) : const <Map<String, dynamic>>[]) recordId(list, x): x};
-  _sortOthers(out, list, live, [
-    if (m != null && !adopted && m.isNotEmpty) (m, Source.plainFile),
-    if (s.r[list] != null) (s.r[list]!, Source.readable),
-    if (s.e[list] != null) (s.e[list]!, Source.encrypted),
-    if (s.r[legacy] != null) (s.r[legacy]!, Source.readable),
-    if (s.e[legacy] != null) (s.e[legacy]!, Source.encrypted),
-  ]);
 }

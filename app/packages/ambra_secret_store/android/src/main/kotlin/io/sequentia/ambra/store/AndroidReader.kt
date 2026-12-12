@@ -82,7 +82,8 @@ object AndroidReader {
                 String(b, Charsets.ISO_8859_1) // kept as it is; it will not decode as a list
             }
         }
-        val present = PREF_FILES.any { bytes[it] != null }
+        // The plain trade files alone are storage too: the released app adopts them.
+        val present = PREF_FILES.any { bytes[it] != null } || mirrors.isNotEmpty()
         if (!present) return PluginRead(false, null, emptyList(), mirrors, files, espOpens = true)
         val chosen = PluginFiles.choose(bytes[PREF_FILES[0]], bytes[PREF_FILES[1]]) ?: run {
             // Only the key file, or nothing that parses: nothing to read from the data file.
@@ -99,7 +100,10 @@ object AndroidReader {
             null
         }
         var legacyWhy = "the wrapped AES key is missing"
-        val wrapped = PluginFiles.choose(bytes[PREF_FILES[2]], bytes[PREF_FILES[3]])?.doc?.strings?.get(PluginFormat.WRAPPED_AES_NAME)
+        val keyFile = PluginFiles.choose(bytes[PREF_FILES[2]], bytes[PREF_FILES[3]])
+        // A key file that is there and does not parse is "could not read", never "no key": say so.
+        if (keyFile == null && (bytes[PREF_FILES[2]] != null || bytes[PREF_FILES[3]] != null)) legacyWhy = "the key file does not parse"
+        val wrapped = keyFile?.doc?.strings?.get(PluginFormat.WRAPPED_AES_NAME)
         val legacy = wrapped?.let {
             try {
                 LegacyDecoder(legacyKey(packageName, it))

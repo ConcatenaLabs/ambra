@@ -60,6 +60,8 @@ class NodeConfig extends ChangeNotifier {
   /// Apply any saved custom node and credentials at startup (call before PriceService.load()).
   Future<void> load() async {
     try {
+      // The import found a node setting it could not read: as one that does not read now.
+      if (await AppStore.instance.read('ambra.node.unread') != null) throw const StoreUnreadable('ambra.node.unread', 'the import could not read it');
       final saved = await AppStore.instance.read(_key);
       final token = (await AppStore.instance.read(_kToken)) ?? '';
       final user = (await AppStore.instance.read(_kUser)) ?? '';
@@ -93,6 +95,9 @@ class NodeConfig extends ChangeNotifier {
     for (final n in [_key, _kToken, _kUser, _kPass]) {
       await AppStore.instance.setAside(n);
     }
+    try {
+      await AppStore.instance.delete('ambra.node.unread');
+    } catch (_) {}
     unreadable = false;
     defaultForNow = false;
   }

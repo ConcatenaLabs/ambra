@@ -78,8 +78,11 @@ object PluginFormat {
  * backup over the main file and keep the file open for the plugin.
  */
 object PluginFiles {
-    /** One preferences document: each `<string>` by name, and every other element kept as it is. */
-    class Doc(val strings: Map<String, String>, val others: Map<String, String>)
+    /**
+     * One preferences document: each `<string>` by name, every other element kept as it is, and every
+     * element's name in the document's own order.
+     */
+    class Doc(val strings: Map<String, String>, val others: Map<String, String>, val order: List<String> = strings.keys + others.keys)
 
     /** The entries of one preferences document. Null when not a whole document. */
     fun parse(bytes: ByteArray): Doc? = try {
@@ -90,9 +93,11 @@ object PluginFiles {
         } else {
             val strings = LinkedHashMap<String, String>()
             val others = LinkedHashMap<String, String>()
+            val order = ArrayList<String>()
             val children = root.childNodes
             for (i in 0 until children.length) {
                 val e = children.item(i) as? Element ?: continue
+                order += e.getAttribute("name")
                 if (e.tagName == "string") {
                     strings[e.getAttribute("name")] = e.textContent ?: ""
                 } else {
@@ -100,7 +105,7 @@ object PluginFiles {
                     others[e.getAttribute("name")] = "${e.tagName}:${e.getAttribute("value")}${e.textContent ?: ""}"
                 }
             }
-            Doc(strings, others)
+            Doc(strings, others, order)
         }
     } catch (_: Exception) {
         null
@@ -131,7 +136,8 @@ object PluginFiles {
 sealed class Found {
     abstract val name: String
     abstract val esp: Boolean
-    data class Value(override val name: String, override val esp: Boolean, val value: String) : Found()
+    /** [moved]: a readable-name entry the released app's next healthy start would move into ESP. */
+    data class Value(override val name: String, override val esp: Boolean, val value: String, val moved: Boolean = true) : Found()
 
     /**
      * An entry that could not be read: kept, encrypted as it was, under the name it is stored under. It
@@ -144,6 +150,7 @@ sealed class Found {
         val raw: String,
         val mayBePhrase: Boolean,
         val why: String,
+        val moved: Boolean = true,
     ) : Found()
 }
 
@@ -212,11 +219,42 @@ class EspDecoder(entries: Map<String, String>, masterKey: Aead) {
  * the import calls a value a phrase only when it is a valid phrase.
  */
 class LegacyDecoder(private val key: SecretKey) {
-    fun value(stored: String): String {
+    fun value(stored: String): String = PluginFormat.utf8(bytes(stored))
+
+    /** The decrypted bytes, as the plugin's own decode gets them (it throws only where this throws). */
+    fun bytes(stored: String): ByteArray {
         val all = PluginFormat.b64(stored)
         val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
         cipher.init(Cipher.DECRYPT_MODE, key, IvParameterSpec(all.copyOfRange(0, 16)))
-        return PluginFormat.utf8(cipher.doFinal(all, 16, all.size - 16))
+        return cipher.doFinal(all, 16, all.size - 16)
+    }
+}
+
+/**
+ * The released app's move (flutter_secure_storage 9.2.4, `checkAndMigrateToEncrypted`, F:219-236): at an
+ * encrypted-mode call it walks `getAll()` of the loaded preferences, a `HashMap` copy of the map the XML
+ * loaded into, and moves each readable-name entry into ESP; the first entry whose decode throws ends the
+ * walk (the exception is caught outside the loop), and every readable-name entry not reached stays.
+ * Returns the stored names that walk would move. The order is Java's own: a `java.util.HashMap` filled in
+ * the document's order, then copied, as the platform does.
+ */
+object ReleasedMove {
+    fun moved(doc: PluginFiles.Doc, legacy: LegacyDecoder?): Set<String> {
+        val loaded = java.util.HashMap<String, Any>()
+        for (n in doc.order) loaded[n] = doc.strings[n] ?: doc.others[n] ?: ""
+        val walk = java.util.HashMap<String, Any>(loaded)
+        val out = HashSet<String>()
+        for ((key, v) in walk) {
+            if (v !is String || !doc.strings.containsKey(key) || !key.contains(PluginFormat.PREFIX)) continue
+            if (legacy == null) break // no cipher: the decode throws at the first entry
+            try {
+                legacy.bytes(v)
+            } catch (_: Exception) {
+                break
+            }
+            out += key
+        }
+        return out
     }
 }
 
@@ -240,17 +278,19 @@ object ImportReader {
     ): List<Found> {
         val out = ArrayList<Found>()
         val prefix = PluginFormat.PREFIX + "_"
+        val moved = ReleasedMove.moved(doc, legacy)
         for ((stored, value) in doc.strings) {
             if (stored == PluginFormat.KEY_KEYSET || stored == PluginFormat.VALUE_KEYSET) continue
             if (stored in PluginFormat.ALGORITHM_NAMES) continue
             if (stored.startsWith(prefix)) {
                 val name = stored.removePrefix(prefix)
+                val m = stored in moved
                 out += if (legacy == null) {
-                    Found.Unread(name, stored, esp = false, raw = value, mayBePhrase = name == PHRASE, why = legacyWhy)
+                    Found.Unread(name, stored, esp = false, raw = value, mayBePhrase = name == PHRASE, why = legacyWhy, moved = m)
                 } else try {
-                    Found.Value(name, esp = false, value = legacy.value(value))
+                    Found.Value(name, esp = false, value = legacy.value(value), moved = m)
                 } catch (e: Exception) {
-                    Found.Unread(name, stored, esp = false, raw = value, mayBePhrase = name == PHRASE, why = e.javaClass.simpleName)
+                    Found.Unread(name, stored, esp = false, raw = value, mayBePhrase = name == PHRASE, why = e.javaClass.simpleName, moved = m)
                 }
                 continue
             }

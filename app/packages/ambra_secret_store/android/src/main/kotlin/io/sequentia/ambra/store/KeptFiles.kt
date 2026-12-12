@@ -15,12 +15,15 @@ object KeptFiles {
     fun values(bytes: Map<String, ByteArray>): Map<String, ByteArray> =
         bytes.entries.associate { (n, b) -> "$PREFIX$n" to PluginFormat.b64encode(b).toByteArray(Charsets.UTF_8) }
 
-    /** The files' bytes as the store keeps them. */
+    /** The files' bytes as the store keeps them. A copy that does not read is "could not read", never absent. */
     fun read(store: EnvelopeStore): Map<String, ByteArray> {
         val out = LinkedHashMap<String, ByteArray>()
+        if (store.entries().any { it.name == null && it.asideAt == null }) throw StoreUnavailable("a value of the store does not open")
         for (n in store.names().filter { it.startsWith(PREFIX) }) {
-            val r = store.read(n)
-            if (r is Read.Value) out[n.removePrefix(PREFIX)] = PluginFormat.b64(String(r.bytes, Charsets.UTF_8))
+            when (val r = store.read(n)) {
+                is Read.Value -> out[n.removePrefix(PREFIX)] = PluginFormat.b64(String(r.bytes, Charsets.UTF_8))
+                else -> throw StoreUnavailable("the kept copy of ${n.removePrefix(PREFIX)} does not read")
+            }
         }
         return out
     }
@@ -30,7 +33,12 @@ object KeptFiles {
      * included); a file the store does not hold stays. Returns the names removed.
      */
     fun removeKept(store: EnvelopeStore, files: Map<String, File>): List<String> {
-        val kept = read(store)
+        // Copies that cannot all be read: no file is removed (they stay where they are, which loses nothing).
+        val kept = try {
+            read(store)
+        } catch (_: StoreUnavailable) {
+            return emptyList()
+        }
         val removed = ArrayList<String>()
         for ((n, f) in files) {
             val on = readOrNull(f) ?: continue

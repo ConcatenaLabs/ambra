@@ -47,6 +47,7 @@ _Store _list(String l) => _Store('a trade list ($l)', {
       'read all, killed after adopting into the list': (p) => p.readAll(l, killAfter: 'list'),
       'read all, killed inside the adoption\'s list write': (p) => p.readAll(l, killAfter: 'between'),
       'legacy record c': (p) => p.legacyWrite(l, 'c'),
+      'the readable list stops decrypting': (p) => p.corruptR(l),
       ..._moves(),
     });
 
@@ -56,24 +57,28 @@ final _stores = <_Store>[
     'put a': (p) => p.put(StoreNames.placedOrders, 'a'),
     'put b': (p) => p.put(StoreNames.placedOrders, 'b'),
     'remove a': (p) => p.removePlain(StoreNames.placedOrders, 'a'),
+    'the readable list stops decrypting': (p) => p.corruptR(StoreNames.placedOrders),
     ..._moves(),
   }),
   _Store('channel moves', {
     'put a': (p) => p.put(StoreNames.channelMoves, 'a'),
     'put b': (p) => p.put(StoreNames.channelMoves, 'b'),
     'remove a': (p) => p.removePlain(StoreNames.channelMoves, 'a'),
+    'the readable list stops decrypting': (p) => p.corruptR(StoreNames.channelMoves),
     ..._moves(),
   }),
   _Store('trade receipts', {
     'log a': (p) => p.logReceipt('a'),
     'log b': (p) => p.logReceipt('b'),
     'clear': (p) => p.clearReceipts(),
+    'the readable list stops decrypting': (p) => p.corruptR(StoreNames.receipts),
     ..._moves(),
   }),
   _Store('the cross-chain record', {
     'save a': (p) => p.saveCrossChain('a'),
     'save b': (p) => p.saveCrossChain('b'),
     'clear': (p) => p.clearCrossChain(),
+    'the readable record stops decrypting': (p) => p.corruptR(StoreNames.crossChain),
     ..._moves(),
   }),
   _Store('the older reverse records', {
@@ -81,6 +86,7 @@ final _stores = <_Store>[
     'sweep': (p) => p.reverseSweep(),
     'sweep, killed after the orphan write': (p) => p.reverseSweep(killed: true),
     'discard': (p) => p.reverseDiscard(),
+    'the readable record stops decrypting': (p) => p.corruptR(StoreNames.reverseActive),
     ..._moves(),
   }),
   _Store('node settings', {
@@ -90,11 +96,13 @@ final _stores = <_Store>[
     'set node 2 with credentials, killed after the token': (p) => p.setOrigin('https://two.example', credentials: true, killAfter: 2),
     'reset': (p) => p.resetNode(),
     'reset, killed after the origin': (p) => p.resetNode(killAfter: 1),
+    'the readable token stops decrypting': (p) => p.corruptR(StoreNames.nodeToken),
     ..._moves(),
   }),
   _Store('reference currency', {
     'set USD': (p) => p.setRefCurrency('USD'),
     'set EUR': (p) => p.setRefCurrency('EUR'),
+    'the readable currency stops decrypting': (p) => p.corruptR(StoreNames.refCurrency),
     ..._moves(),
   }),
   _Store('the wallet (phrase and app lock)', {
@@ -107,6 +115,8 @@ final _stores = <_Store>[
     'remove': (p) => p.deleteWallet(),
     'remove, killed after the phrase': (p) => p.deleteWallet(killed: true),
     'remove in a fallback session': (p) => p.deleteWallet(fallback: true),
+    'the readable phrase stops decrypting': (p) => p.corruptR(StoreNames.phrase),
+    'the readable lock stops decrypting': (p) => p.corruptR(StoreNames.lock),
     ..._moves(),
   }),
   _Store('the leaf wallet', {
@@ -114,11 +124,13 @@ final _stores = <_Store>[
     'set up two': (p) => p.leafSetup('two'),
     'set up again, killed after the operator': (p) => p.leafSetup('two', killed: true),
     'set up in a fallback session': (p) => p.leafSetup('three', fallback: true),
+    'the readable password stops decrypting': (p) => p.corruptR(StoreNames.leafPassword),
     ..._moves(),
   }),
   _Store('the sites', {
     'save': (p) => p.siteSave('w1', '[1]'),
     'save in a fallback session': (p) => p.siteSave('w1', '[2]', fallback: true),
+    'the readable site key stops decrypting': (p) => p.corruptR('${StoreNames.sitesPrefix}w1'),
     ..._moves(),
   }),
 ];
@@ -208,11 +220,65 @@ void main() {
       expect(out.phraseChoices.singleWhere((c) => c.usedLast).phrase, kPhraseB);
     });
 
-    test('a value under the phrase\'s name that is not a valid phrase is unread, never a phrase', () {
+    test('a value under the phrase\'s name that is not a valid phrase is unread, never a phrase; the older one is kept, not opened', () {
+      // The released start would move the readable value over the encrypted one and open it: nothing older is
+      // opened over a newer value that is not a phrase. Phrase A is kept (Use a phrase kept on this phone).
       final s = ImportSources(r: {StoreNames.phrase: 'qé\u0001 not words'}, e: {StoreNames.phrase: kPhraseA});
       final out = applyValueRule(s);
-      expect(out.current[StoreNames.phrase], kPhraseA);
+      expect(out.current[StoreNames.phrase], isNull);
+      expect(out.phrases, [kPhraseA]);
+      expect(out.keptBeside.single.name, startsWith('kept.phrase.'));
       expect(out.unread.single.mayBePhrase, isTrue);
+    });
+
+    // ---- an entry of the newest place that is there and does not decrypt --------------------------
+    test('the readable phrase does not decrypt: no phrase opens, the older one is kept', () {
+      final p = ReleasedPhone()
+        ..createWallet(kPhraseA)
+        ..createWallet(kPhraseB, fallback: true)
+        ..corruptR('ambra.mnemonic');
+      final out = _import(p);
+      _holds(p, out);
+      expect(out.current['ambra.mnemonic'], isNull);
+      expect(out.phraseChoices, isEmpty);
+      expect(out.phrases, [kPhraseA]);
+    });
+
+    test('the readable lock does not decrypt: the lock stays on', () {
+      final p = ReleasedPhone()
+        ..createWallet(kPhraseA)
+        ..setLock(true)
+        ..setLock(false, fallback: true)
+        ..corruptR('ambra.lock.enabled');
+      final out = _import(p);
+      _holds(p, out);
+      expect(out.current['ambra.lock.enabled'], '1');
+    });
+
+    test('the readable node token does not decrypt: no node is live, the marker says so', () {
+      final p = ReleasedPhone()
+        ..setOrigin('https://one.example', credentials: true)
+        ..corruptR('ambra.node.token');
+      final out = _import(p);
+      _holds(p, out);
+      expect(out.current.keys.where((k) => k.startsWith('ambra.node.') && k != 'ambra.node.unread'), isEmpty);
+      expect(out.current['ambra.node.unread'], '1');
+    });
+
+    test('the move stops at an entry that does not decrypt: what it did not reach is read where it stays', () {
+      // Every order of three readable entries, one of them not decrypting: the entries the released move
+      // does not reach stay readable, and the released start's plain reads make them live.
+      final p = ReleasedPhone()
+        ..createWallet(kPhraseA)
+        ..setRefCurrency('EUR')
+        ..put('ambra.ln.channelMoves', 'm1')
+        ..saveCrossChain('h1')
+        ..corruptR('ambra.xchain.active');
+      final out = _import(p);
+      _holds(p, out);
+      final start = p.nextStart();
+      expect(out.current['ambra.refccy'], start.refCurrency);
+      expect(out.liveIds('ambra.ln.channelMoves').isNotEmpty, start.records['ambra.ln.channelMoves']?.isNotEmpty ?? false);
     });
 
     test('placed orders, channel moves, the cross-chain record: the released start shows none; all found again', () {
@@ -379,16 +445,20 @@ void main() {
         for (final seq in _sequences(store.ops.keys.toList(), 5)) {
           final p = ReleasedPhone();
           for (final op in seq) {
-            store.ops[op]!(p);
+            try {
+              store.ops[op]!(p);
+            } on ReadFails {
+              p.log.add('$op: the released read throws; nothing written');
+            }
           }
           final out = _import(p);
           final f = propertyFailures(p, out);
           expect(f, isEmpty, reason: '${seq.join(' > ')}\n${f.join('\n')}');
           count++;
           total++;
-          final kind = p.broken
+          final kind = (p.r.bad.isNotEmpty ? 'an entry not decrypting, ' : '') + (p.broken
               ? 'fallback at every start (master key lost)'
-              : (seq.any((o) => o.contains('fallback')) ? 'healthy, after a fallback session' : 'healthy');
+              : (seq.any((o) => o.contains('fallback')) ? 'healthy, after a fallback session' : 'healthy'));
           kinds[kind] = (kinds[kind] ?? 0) + 1;
         }
         // ignore: avoid_print

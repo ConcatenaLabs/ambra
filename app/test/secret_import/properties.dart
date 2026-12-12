@@ -43,15 +43,26 @@ List<String> propertyFailures(ReleasedPhone phone, ImportResult out) {
   final start = phone.nextStart();
 
   // ---- the oracle ---------------------------------------------------------------------------------
+  // THE STATED DEPARTURES from the released start, where a readable entry is there and does not decrypt:
+  // the phrase does not open, the app lock stays on, the node settings make no node live (a marker says
+  // so), a leaf value or a site key is not made live. Nothing older and no default over it.
+  final bad = phone.r.bad;
+  final nodeBad = Released.node.any(bad.contains);
+  final wantNode = nodeBad ? <String, String>{} : start.node;
   final node = {for (final n in Released.node) if (out.current[n] != null) n: out.current[n]!};
-  if (jsonEncode(node) != jsonEncode(start.node)) fails.add('O node settings ${jsonEncode(node)} != the released start\'s ${jsonEncode(start.node)}');
+  if (jsonEncode(node) != jsonEncode(wantNode)) fails.add('O node settings ${jsonEncode(node)} != ${jsonEncode(wantNode)}');
+  if (nodeBad != (out.current['ambra.node.unread'] == '1')) fails.add('O the node marker ${out.current['ambra.node.unread']} where a node entry is${nodeBad ? '' : ' not'} unreadable');
 
-  final e = phone.broken ? null : phone.e[Released.phrase], r = phone.r[Released.phrase];
+  final e = phone.broken ? null : phone.e[Released.phrase];
+  final r = bad.contains(Released.phrase) ? null : phone.r[Released.phrase];
   final validE = e != null && isValidPhrase(e) ? e.trim() : null, validR = r != null && isValidPhrase(r) ? r.trim() : null;
-  if (validE != null && validR != null && validE != validR) {
+  if (bad.contains(Released.phrase)) {
+    if (out.current[Released.phrase] != null || out.phraseChoices.isNotEmpty) fails.add('O a phrase opens while the readable one does not decrypt');
+  } else if (validE != null && validR != null && validE != validR) {
     if (out.current[Released.phrase] != null) fails.add('O a phrase opened while two wait for the pick');
+    final opened = start.espValues[Released.phrase]?.trim();
     final last = out.phraseChoices.where((c) => c.usedLast).map((c) => c.phrase).toList();
-    if (out.phraseChoices.length != 2 || last.length != 1 || last.single != validR) fails.add('O the pick does not offer both, the readable one as used last');
+    if (out.phraseChoices.length != 2 || last.length != 1 || last.single != opened) fails.add('O the pick does not offer both, the one the released start opens as used last');
   } else {
     final want = start.espValues[Released.phrase];
     final wantValid = want != null && isValidPhrase(want) ? want.trim() : null;
@@ -62,8 +73,10 @@ List<String> propertyFailures(ReleasedPhone phone, ImportResult out) {
     ...Released.espSingles.where((n) => n != Released.phrase),
     ...{...phone.e.keys, ...phone.r.keys}.where((k) => k.startsWith(Released.sitesPrefix)),
   };
-  for (final n in espNames) {
-    if (out.current[n] != start.espValues[n]) fails.add('O $n ${out.current[n]} != the released start\'s ${start.espValues[n]}');
+  for (final n in {...espNames, ...bad.where((k) => k.startsWith(Released.sitesPrefix) || Released.espSingles.contains(k))}) {
+    if (n == Released.phrase) continue;
+    final want = bad.contains(n) ? (n == Released.lock ? '1' : null) : start.espValues[n];
+    if (out.current[n] != want) fails.add('O $n ${out.current[n]} != $want');
   }
   if (out.current[Released.refCurrency] != start.refCurrency) {
     fails.add('O reference currency ${out.current[Released.refCurrency]} != the released start\'s ${start.refCurrency}');
@@ -92,6 +105,10 @@ List<String> propertyFailures(ReleasedPhone phone, ImportResult out) {
     for (final u in out.unread) u.raw,
   };
   for (final (name, value, src) in held) {
+    if (src == Source.readable && bad.contains(name)) {
+      if (!out.unread.any((u) => u.raw == 'enc:$value')) fails.add('1 lost: $name, which does not decrypt');
+      continue;
+    }
     if (phone.broken && src == Source.encrypted) {
       if (!out.unread.any((u) => u.raw == value)) fails.add('1 lost: $name from the encrypted part, which does not open');
       continue;
@@ -120,9 +137,9 @@ List<String> propertyFailures(ReleasedPhone phone, ImportResult out) {
   }
 
   // ---- 3. the phrase is never dropped -------------------------------------------------------------
-  for (final p in [if (phone.broken) phone.e[Released.phrase] else e, r]) {
+  for (final p in [if (phone.broken) phone.e[Released.phrase] else e, phone.r[Released.phrase]]) {
     if (p == null || p.isEmpty) continue;
-    if (!out.phrases.contains(p.trim()) && !out.unread.any((u) => u.raw == p)) fails.add('3 a phrase was dropped');
+    if (!out.phrases.contains(p.trim()) && !out.unread.any((u) => u.raw == p || u.raw == 'enc:$p')) fails.add('3 a phrase was dropped');
   }
 
   // Every kept value has a name of its own.
