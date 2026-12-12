@@ -300,6 +300,18 @@ impl Chain {
                 v.as_object_mut().unwrap().remove("status");
                 (200, v.to_string())
             }
+            // Only a step of a membership (a transaction that spends a record) answered without its
+            // status: a leave in a block must not read as one still waiting.
+            (Some("a step without status"), ["tx", id]) if code == 200 => {
+                let step = self.find(id).is_some_and(|(t, _)| {
+                    t.ins.iter().any(|(i, v)| self.prevout(i, *v).is_some_and(|o| parse_delegation_script(&o.spk).is_some()))
+                });
+                let mut v: Value = serde_json::from_str(&body).unwrap();
+                if step {
+                    v.as_object_mut().unwrap().remove("status");
+                }
+                (200, v.to_string())
+            }
             _ => (code, body),
         }
     }
@@ -717,13 +729,18 @@ fn a_remembered_record_whose_block_was_taken_back() {
 fn an_answer_that_cannot_be_read_is_never_none() {
     let k = key(1);
     let pools: Vec<Vec<u8>> = (10..18).map(key).collect();
-    for bad in ["no spent", "not a list", "no status"] {
+    for bad in ["no spent", "not a list", "no status", "a step without status"] {
         let chain = Arc::new(Mutex::new(Chain::new()));
         let url = serve(chain.clone());
         let r = chain.lock().unwrap().join(&k, &pools[0]);
         chain.lock().unwrap().mine();
-        chain.lock().unwrap().move_(&r, &k, &pools[1]);
+        let m = chain.lock().unwrap().move_(&r, &k, &pools[1]);
         chain.lock().unwrap().mine();
+        if bad == "a step without status" {
+            // Left, in a block: the membership ended; its steps' statuses cannot be read.
+            chain.lock().unwrap().leave(&m);
+            chain.lock().unwrap().mine();
+        }
         let known = chain.lock().unwrap().in_force(&k);
         chain.lock().unwrap().bad = Some(bad);
         for (name, known) in [("remembers", known), ("restored", None)] {
