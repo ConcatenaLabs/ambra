@@ -4,6 +4,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:ambra/src/data/pool_refusal.dart';
 import 'package:ambra/src/data/pool_state.dart';
 import 'package:ambra/src/data/stake_words.dart';
 import 'package:ambra/src/rust/api.dart' as core;
@@ -26,7 +27,7 @@ core.StakingStateRead st(
         int tip = 100,
         List<core.MempoolStep> steps = const [],
         List<String> records = const []}) =>
-    core.StakingStateRead(live: live, waiting: waiting, tip: tip, steps: steps, records: records);
+    core.StakingStateRead(live: live, waiting: waiting, tip: tip, steps: steps, records: records, joins: [if (waiting != null && !waiting.moves) waiting], leaving: null, statementsFrom: 0);
 
 core.DelegationRecord record(String signer, {String txid = 'r1'}) => core.DelegationRecord(
     txid: txid * 32, vout: 0, value: BigInt.from(100000), signer: signer, confirmed: true);
@@ -154,6 +155,84 @@ void main() {
     expect(s.row, PoolRow.inPool);
     expect(s.notice, isFalse);
     expect(await takeNotice(notes, key: kKey), isNull);
+  });
+
+  group('the reading of this round', () {
+    core.StakingStateRead read({core.DelegationRecord? live, List<core.WaitingRecordInfo> joins = const [], String? leaving, int tip = 100}) =>
+        core.StakingStateRead(
+            live: live,
+            waiting: joins.isEmpty ? null : joins.first,
+            tip: tip,
+            steps: const [],
+            records: const [],
+            joins: joins,
+            leaving: leaving,
+            statementsFrom: 0);
+
+    test('a reading that stopped at its cap: row 1 in its own words, Reload, never row 10', () async {
+      final s = await readPoolState(
+        key: kKey,
+        read: () async => throw Exception('$kRefusalMark${StakeWords.historyTooLongCore}'),
+        status: (t) async => (false, false),
+        spender: (t, v) async => null,
+        spentInBlock: (b, t, v) async => false,
+        notes: MapNoteStore(),
+        bindHeight: null,
+      );
+      expect((s.row, s.tooLong), (PoolRow.couldNotRead, true));
+      expect(rowWords(s), [StakeWords.historyTooLong]);
+      expect(rowButtons(s), [StakeWords.reload]);
+    });
+
+    test('another device\'s leave of the record in force waiting, with no note here: row 2, leaving', () async {
+      final s = await readWith(read(live: record(sig('aa')), leaving: 'l1' * 32), notes: MapNoteStore());
+      expect((s.row, s.stepKind, s.pool), (PoolRow.stepWaiting, 'leave', sig('aa')));
+    });
+
+    test('every waiting join that could still be mined is said, a join without a statement where the rule binds '
+        'is not', () async {
+      core.WaitingRecordInfo join(String b, int? expiry) =>
+          core.WaitingRecordInfo(txid: b * 32, signer: sig(b), expiry: expiry, moves: false, vout: 0, value: BigInt.from(100000));
+      final two = await readWith(read(live: record(sig('aa')), joins: [join('cc', 300), join('dd', null)]), notes: MapNoteStore(), bindHeight: null);
+      expect(two.joinsCanGoThrough.map((j) => j.signer), [sig('cc'), sig('dd')]);
+      final bound = await readWith(read(live: record(sig('aa')), joins: [join('cc', 300), join('dd', null)]), notes: MapNoteStore(), bindHeight: 1);
+      expect(bound.joinsCanGoThrough.map((j) => j.signer), [sig('cc')]);
+      final past = await readWith(read(live: record(sig('aa')), joins: [join('cc', 300)], tip: 300), notes: MapNoteStore(), bindHeight: 1);
+      expect(past.joinsCanGoThrough, isEmpty);
+    });
+
+    test('rows 6 to 9 over every live family: an older family not included in time is row 6 though a newer one '
+        'waits (catches: the newest family alone)', () async {
+      final notes = MapNoteStore();
+      await noteSent(notes, key: kKey, txid: 'j1', expiry: 120, kind: 'join', signer: sig('aa'), coin: 'p1:0', at: 90, pay: 'p1', payIns: const ['a:0']);
+      await noteSent(notes, key: kKey, txid: 'j2', expiry: 400, kind: 'join', signer: sig('bb'), coin: 'p2:0', at: 95, pay: 'p2', payIns: const ['b:0']);
+      final s = await readWith(read(tip: 200), notes: notes, known: {'p2'}, bindHeight: 1);
+      expect((s.row, s.pool), (PoolRow.notInTime, sig('aa')));
+    });
+
+    test('a join note without a statement where the rule binds is not included in time (row 6)', () async {
+      final notes = MapNoteStore();
+      await noteSent(notes, key: kKey, txid: 'j1', expiry: null, kind: 'join', signer: sig('aa'), coin: 'p1:0', at: 90, pay: 'p1', payIns: const ['a:0']);
+      expect((await readWith(read(tip: 200), notes: notes, bindHeight: 1)).row, PoolRow.notInTime);
+      expect((await readWith(read(tip: 200), notes: notes, bindHeight: null)).row, PoolRow.joinUnseen);
+    });
+
+    test('the record read in force is remembered for the next reading; one that cannot be kept costs nothing', () async {
+      final notes = MapNoteStore();
+      await readWith(read(live: record(sig('aa'))), notes: notes);
+      expect(knownRecordOf(notes, kKey), '${'r1' * 32}:0');
+      final full = MapNoteStore()..failWrites = true;
+      expect((await readWith(read(live: record(sig('aa'))), notes: full)).row, PoolRow.inPool);
+    });
+
+    test('a reading whose notes cannot be written: row 1, never loading for ever', () async {
+      final notes = MapNoteStore()..failWrites = true;
+      final step = core.MempoolStep(kind: 'payment', txid: 'p9', coin: 'p9:0', payIns: const ['a:0']);
+      final s = await readWith(
+          core.StakingStateRead(live: null, waiting: null, tip: 100, steps: [step], records: const [], joins: const [], leaving: null, statementsFrom: 0),
+          notes: notes);
+      expect(s.row, PoolRow.couldNotRead);
+    });
   });
 
   group('notes whose fields are of another type are unreadable, never half read', () {

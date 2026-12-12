@@ -15,7 +15,7 @@ String sig(String b) => '02${b * 32}';
 final kKey = sig('99');
 
 core.StakingStateRead st({core.DelegationRecord? live, int tip = 100}) =>
-    core.StakingStateRead(live: live, waiting: null, tip: tip, steps: const [], records: const []);
+    core.StakingStateRead(live: live, waiting: null, tip: tip, steps: const [], records: const [], joins: const [], leaving: null, statementsFrom: 0);
 
 core.DelegationRecord record(String signer, {String txid = 'r1'}) => core.DelegationRecord(
     txid: txid * 32, vout: 0, value: BigInt.from(100000), signer: signer, confirmed: true);

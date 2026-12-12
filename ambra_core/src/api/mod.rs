@@ -1869,6 +1869,16 @@ pub fn wallet_transactions(mnemonic: String, esplora_url: String) -> Result<Vec<
 /// refresh, tab switch, history view, and build. `Wollet` is not `Clone`, so
 /// operations run against the cached wallet under the lock via
 /// [`with_synced_wollet`].
+/// Every wallet the app had open, and when each was scanned, forgotten (a test build changing its
+/// chain).
+#[cfg(feature = "test-chain")]
+pub(crate) fn forget_wallets() {
+    wollet_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    if let Ok(mut m) = last_scan().lock() {
+        m.clear();
+    }
+}
+
 fn wollet_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, lwk_wollet::Wollet>> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, lwk_wollet::Wollet>>> =
         std::sync::OnceLock::new();
@@ -2599,6 +2609,12 @@ fn checked_on(w: &lwk_wollet::Wollet, esplora_url: &str, mnemonic: &str, plan: &
         &family_of(family),
         &shape_of(plan)?,
     )?;
+    // A record of this key in a block, mined since the reading (another device's join): this join
+    // can no longer go through, so nothing is signed or paid for it.
+    let history = crate::staking::records_in_wallet_history(w, &controller)?;
+    if crate::staking::record_in_force(esplora_url, &controller, None, history, vec![])?.is_some() {
+        return Err(crate::staking::refusal(crate::staking::STEP_CHANGED));
+    }
     Ok(())
 }
 
@@ -2812,14 +2828,6 @@ pub fn send_step(esplora_url: String, tx_hex: String) -> Result<StepSent> {
         crate::staking::Sending::NotKnown(_) => Ok(StepSent { txid: id.to_string(), surely: false }),
         crate::staking::Sending::Refused(why) => Err(crate::staking::step_refused(&why)),
     }
-}
-
-/// Whether a built move or leave (`tx_hex`), its fee shown at its review, still clears the
-/// network's minimum at the node's rate for the Sequence token now (`rate`): refused
-/// ([`crate::staking::STEP_CHANGED`]) when it does not, and the step is reviewed again. A rate that
-/// moved within that changes nothing.
-pub fn step_fee_holds(tx_hex: String, rate: u64) -> Result<()> {
-    crate::staking::fee_holds(crate::staking::fee_paid(&tx_hex)?, crate::staking::vsize_of(&tx_hex)?, rate)
 }
 
 /// Put a staking transaction this wallet just sent (a move or a leave) into its view at once.
@@ -3093,6 +3101,13 @@ pub struct StakingStateRead {
     /// ([`crate::staking::records_in_wallet_history`]): a transaction among them is this key's own
     /// record, never "another payment".
     pub records: Vec<String>,
+    /// Every join of this key waiting in the mempool (`waiting` names one of them, or a move).
+    pub joins: Vec<WaitingRecordInfo>,
+    /// A leave of the record in force waiting in the mempool: its transaction.
+    pub leaving: Option<String>,
+    /// The first block from which a record needs its statement and an expired one is refused; 0:
+    /// not on this chain ([`crate::staking::StakeChain::statements_from`]).
+    pub statements_from: u32,
 }
 
 /// A step of this wallet's staking key not in a block yet ([`crate::staking::MempoolStep`]).
@@ -3105,24 +3120,33 @@ pub struct MempoolStep {
     pub pay_ins: Vec<String>,
 }
 
-pub fn staking_state(mnemonic: String, esplora_url: String, probe_signers: Vec<String>) -> Result<StakingStateRead> {
+pub fn staking_state(
+    mnemonic: String,
+    esplora_url: String,
+    probe_signers: Vec<String>,
+    known_record: Option<String>,
+) -> Result<StakingStateRead> {
     let controller = crate::staking::public_bytes(&crate::staking::staker_secret(&mnemonic)?);
     let (history, steps) = with_synced_wollet(&mnemonic, &esplora_url, |wollet| {
         Ok((crate::staking::records_in_wallet_history(wollet, &controller)?, steps_now(wollet, &controller)?))
     })?;
     let records: Vec<String> = history.iter().map(|(_, r)| r.txid.clone()).collect();
-    let r = crate::staking::read_staking(&esplora_url, &controller, history, probe_signers)?;
+    let r = crate::staking::read_staking(&esplora_url, &controller, known_of(known_record.as_deref())?, history, probe_signers)?;
+    let info = |w: crate::staking::WaitingRecord| WaitingRecordInfo {
+        txid: w.txid,
+        signer: w.signer,
+        expiry: w.expiry,
+        moves: w.moves,
+        vout: w.vout,
+        value: w.value,
+    };
     Ok(StakingStateRead {
         records,
         live: r.live,
-        waiting: r.waiting.map(|w| WaitingRecordInfo {
-            txid: w.txid,
-            signer: w.signer,
-            expiry: w.expiry,
-            moves: w.moves,
-            vout: w.vout,
-            value: w.value,
-        }),
+        waiting: r.waiting.map(info),
+        joins: r.joins.into_iter().map(info).collect(),
+        leaving: r.leaving,
+        statements_from: crate::staking::StakeChain::testnet().statements_from,
         tip: r.tip,
         steps: steps
             .into_iter()
@@ -3149,6 +3173,7 @@ pub fn find_delegation(
     mnemonic: String,
     esplora_url: String,
     probe_signers: Vec<String>,
+    known_record: Option<String>,
 ) -> Result<Option<DelegationRecord>> {
     let controller = crate::staking::public_bytes(&crate::staking::staker_secret(&mnemonic)?);
     let history = with_synced_wollet(&mnemonic, &esplora_url, |wollet| {
@@ -3156,24 +3181,90 @@ pub fn find_delegation(
     })?;
     // The balance counts the record in force, or else a join's record waiting (its coin is spent
     // in the mempool, so the record holds that value until the network takes it).
-    let r = crate::staking::read_staking(&esplora_url, &controller, history, probe_signers)?;
-    Ok(r.live.or(r.waiting.map(|w| DelegationRecord { txid: w.txid, vout: w.vout, value: w.value, signer: w.signer, confirmed: false })))
+    let r = crate::staking::read_staking(&esplora_url, &controller, known_of(known_record.as_deref())?, history, probe_signers)?;
+    let joined = r.waiting.filter(|w| !w.moves);
+    Ok(r.live.or(joined.map(|w| DelegationRecord { txid: w.txid, vout: w.vout, value: w.value, signer: w.signer, confirmed: false })))
+}
+
+/// A record named `txid:vout` (the record a device last read in force, or the one a review showed).
+fn known_of(record: Option<&str>) -> Result<Option<(String, u32)>> {
+    let Some(r) = record.map(str::trim).filter(|r| !r.is_empty()) else {
+        return Ok(None);
+    };
+    let (txid, vout) = r.split_once(':').ok_or_else(|| anyhow::anyhow!("not a record: {r}"))?;
+    Txid::from_str(txid).map_err(|e| anyhow::anyhow!("not a record: {e}"))?;
+    Ok(Some((txid.to_string(), vout.parse().map_err(|e| anyhow::anyhow!("not a record: {e}"))?)))
 }
 
 /// The record in force, the only one a move or a leave spends: in a block, no block having spent
-/// it ([`crate::staking::find_delegation_from`]). One waiting in the mempool is never spent.
-fn record_in_force(mnemonic: &str, esplora_url: &str, probe_signers: Vec<String>) -> Result<Option<DelegationRecord>> {
+/// it ([`crate::staking::record_in_force`]), read from `known` first. One waiting in the mempool is
+/// never spent.
+fn record_in_force(mnemonic: &str, esplora_url: &str, known: Option<(String, u32)>, probe_signers: Vec<String>) -> Result<Option<DelegationRecord>> {
     let controller = crate::staking::public_bytes(&crate::staking::staker_secret(mnemonic)?);
     let history = with_synced_wollet(mnemonic, esplora_url, |wollet| crate::staking::records_in_wallet_history(wollet, &controller))?;
-    crate::staking::find_delegation_from(esplora_url, &controller, history, probe_signers)
+    crate::staking::record_in_force(esplora_url, &controller, known, history, probe_signers)
 }
 
-/// Spend this wallet's delegation record: move to another pool (`rotate_to`
-/// set), or leave (`rotate_to` empty). Returns the raw signed transaction hex to
-/// broadcast with [`xchain_seq_broadcast`] at once: a move carries the staking
-/// key's statement over its new record, valid for 144 blocks from the tip it
-/// was built at. The fee, the wallet's rate in the Sequence token at `fee`'s
-/// rate, comes out of the record.
+/// The record a review showed (`record`, `txid:vout`), still the one in force now, else
+/// [`crate::staking::STEP_CHANGED`]: a move or a leave is signed against it alone.
+fn reviewed_record(mnemonic: &str, esplora_url: &str, record: &str, probe_signers: Vec<String>) -> Result<DelegationRecord> {
+    let known = known_of(Some(record))?.ok_or_else(|| anyhow::anyhow!("no record named"))?;
+    match record_in_force(mnemonic, esplora_url, Some(known.clone()), probe_signers)? {
+        Some(r) if (r.txid.as_str(), r.vout) == (known.0.as_str(), known.1) => Ok(r),
+        _ => Err(crate::staking::refusal(crate::staking::STEP_CHANGED)),
+    }
+}
+
+/// What a move to `rotate_to` (or a leave, `rotate_to` empty) of the reviewed record `record`
+/// pays, for its review ([`crate::staking::quote_delegation_spend`]): nothing is signed by the
+/// staking key.
+pub fn quote_delegation_spend(
+    mnemonic: String,
+    esplora_url: String,
+    record: String,
+    rotate_to: Option<String>,
+    probe_signers: Vec<String>,
+    fee: FeeAsset,
+) -> Result<u64> {
+    let fee = sequence_fee(&fee)?;
+    let rec = reviewed_record(&mnemonic, &esplora_url, &record, probe_signers)?;
+    let (rotate_bytes, reclaim_spk) = spend_ends(&mnemonic, &esplora_url, rotate_to)?;
+    crate::staking::quote_delegation_spend(
+        &crate::staking::StakeChain::testnet(),
+        &rec,
+        rotate_bytes,
+        reclaim_spk,
+        crate::staking::tip_height(&esplora_url),
+        &fee,
+    )
+}
+
+/// Where a spend goes: the new pool's signer (a move), or the wallet's own fresh address (a leave).
+fn spend_ends(mnemonic: &str, esplora_url: &str, rotate_to: Option<String>) -> Result<(Option<Vec<u8>>, lwk_wollet::elements::Script)> {
+    let rotate_bytes = match rotate_to.as_deref().map(str::trim) {
+        Some(s) if !s.is_empty() => Some(
+            lwk_wollet::sequentia_delegation::delegation_pubkey_from_hex(s, "new pool signer")
+                .map_err(rerr)?,
+        ),
+        _ => None,
+    };
+    // Leaving needs somewhere to put the record's coins; moving puts them
+    // straight back into the new record.
+    let reclaim_spk = if rotate_bytes.is_some() {
+        lwk_wollet::elements::Script::new()
+    } else {
+        fresh_unblinded_spk(mnemonic, esplora_url)?
+    };
+    Ok((rotate_bytes, reclaim_spk))
+}
+
+/// Spend this wallet's delegation record `record` (`txid:vout`, the one its review showed): move to
+/// another pool (`rotate_to` set), or leave (`rotate_to` empty). Called after Confirm: refused
+/// ([`crate::staking::STEP_CHANGED`]) unless `record` is still the record in force, and paying
+/// exactly `fee_atoms`, the fee the review showed ([`quote_delegation_spend`]), refused the same way
+/// when that no longer clears `fee`, the rate now. Returns the raw signed transaction hex to
+/// broadcast at once: a move carries the staking key's statement over its new record, valid for
+/// 144 blocks from the tip it was built at. The fee comes out of the record.
 ///
 /// Moving spends the old record and creates the new one in ONE transaction.
 /// Consensus permits at most one live record per staking key, so leaving and
@@ -3189,35 +3280,26 @@ fn record_in_force(mnemonic: &str, esplora_url: &str, probe_signers: Vec<String>
 pub fn build_delegation_spend(
     mnemonic: String,
     esplora_url: String,
+    record: String,
     rotate_to: Option<String>,
     probe_signers: Vec<String>,
     fee: FeeAsset,
+    fee_atoms: u64,
 ) -> Result<String> {
     let fee = sequence_fee(&fee)?;
-    let rec = record_in_force(&mnemonic, &esplora_url, probe_signers)?
-        .ok_or_else(|| err("this wallet is not delegating".to_string()))?;
-    let rotate_bytes = match rotate_to.as_deref().map(str::trim) {
-        Some(s) if !s.is_empty() => Some(
-            lwk_wollet::sequentia_delegation::delegation_pubkey_from_hex(s, "new pool signer")
-                .map_err(rerr)?,
-        ),
-        _ => None,
-    };
-    // Leaving needs somewhere to put the record's coins; moving puts them
-    // straight back into the new record.
-    let reclaim_spk = if rotate_bytes.is_some() {
-        lwk_wollet::elements::Script::new()
-    } else {
-        fresh_unblinded_spk(&mnemonic, &esplora_url)?
-    };
-    let (raw_hex, _txid) = crate::staking::spend_delegation(
+    // Signed after Confirm, against the record the review showed and nothing else, paying the fee
+    // it showed.
+    let rec = reviewed_record(&mnemonic, &esplora_url, &record, probe_signers)?;
+    let (rotate_bytes, reclaim_spk) = spend_ends(&mnemonic, &esplora_url, rotate_to)?;
+    let (raw_hex, _txid) = crate::staking::build_delegation_spend_paying(
         &crate::staking::StakeChain::testnet(),
-        &esplora_url,
         &rec,
         &crate::staking::staker_secret(&mnemonic)?,
         rotate_bytes,
         reclaim_spk,
+        crate::staking::tip_height(&esplora_url),
         &fee,
+        fee_atoms,
     )?;
     Ok(raw_hex)
 }

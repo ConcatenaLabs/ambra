@@ -14,7 +14,7 @@ String sig(String b) => '02${b * 32}';
 final kKey = sig('99');
 
 core.StakingStateRead st({core.DelegationRecord? live, core.WaitingRecordInfo? waiting, int tip = 100}) =>
-    core.StakingStateRead(live: live, waiting: waiting, tip: tip, steps: const [], records: const []);
+    core.StakingStateRead(live: live, waiting: waiting, tip: tip, steps: const [], records: const [], joins: [if (waiting != null && !waiting.moves) waiting], leaving: null, statementsFrom: 0);
 
 /// What ended a note, without the height of the reading that saw it.
 Map<String, dynamic>? endedOf(MapNoteStore notes) {

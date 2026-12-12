@@ -6,7 +6,7 @@
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `anchor_of`, `anchors_and_spendable`, `apply_fee_and_finish`, `base64_encode`, `btc_params`, `checked_on`, `checked_wollet`, `clear_scan_marks`, `coin_join_on`, `coins_of`, `controller_and_signer`, `covenant_display_ids`, `ct_str`, `ct_u64`, `derive_maker_payout`, `derive_maker_secret`, `enclave_prevout_to_txout`, `enclave_prevouts_to_txouts`, `enclave_sighash_inner`, `err`, `esplora_client`, `family_of`, `family_plan`, `fetch_utxo`, `find_own_stakes`, `forget_scan`, `fresh_unblinded_spk`, `hexbytes`, `hexstr_bytes`, `join_built`, `join_payment`, `join_sent`, `last_scan`, `maker_identity_priv`, `mark_scanned`, `openamp_keypair`, `order_from_terms`, `outpoint_of`, `own_stake`, `parse_openamp_tx`, `payment_on`, `policy_native_rate`, `priv32`, `record_coins`, `record_in_force`, `recoverable_signature`, `refuse_pool_step`, `refuse_speed_up`, `rerr`, `rev_hex`, `reviewed_fee`, `same_plan`, `scan_into`, `scanned_recently`, `select_taker_inputs`, `seq_addr_params`, `sequence_fee`, `shape_of`, `steps_now`, `synced_now`, `thresholds_at`, `tohex`, `view_sent`, `with_synced_wollet`, `wollet_cache`
+// These functions are ignored because they are not marked as `pub`: `anchor_of`, `anchors_and_spendable`, `apply_fee_and_finish`, `base64_encode`, `btc_params`, `checked_on`, `checked_wollet`, `clear_scan_marks`, `coin_join_on`, `coins_of`, `controller_and_signer`, `covenant_display_ids`, `ct_str`, `ct_u64`, `derive_maker_payout`, `derive_maker_secret`, `enclave_prevout_to_txout`, `enclave_prevouts_to_txouts`, `enclave_sighash_inner`, `err`, `esplora_client`, `family_of`, `family_plan`, `fetch_utxo`, `find_own_stakes`, `forget_scan`, `fresh_unblinded_spk`, `hexbytes`, `hexstr_bytes`, `join_built`, `join_payment`, `join_sent`, `known_of`, `last_scan`, `maker_identity_priv`, `mark_scanned`, `openamp_keypair`, `order_from_terms`, `outpoint_of`, `own_stake`, `parse_openamp_tx`, `payment_on`, `policy_native_rate`, `priv32`, `record_coins`, `record_in_force`, `recoverable_signature`, `refuse_pool_step`, `refuse_speed_up`, `rerr`, `rev_hex`, `reviewed_fee`, `reviewed_record`, `same_plan`, `scan_into`, `scanned_recently`, `select_taker_inputs`, `seq_addr_params`, `sequence_fee`, `shape_of`, `spend_ends`, `steps_now`, `synced_now`, `thresholds_at`, `tohex`, `view_sent`, `with_synced_wollet`, `wollet_cache`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `cpfp_child`
 
@@ -918,13 +918,6 @@ Future<StepSent> sendStep({
 }) =>
     RustLib.instance.api.crateApiSendStep(esploraUrl: esploraUrl, txHex: txHex);
 
-/// Whether a built move or leave (`tx_hex`), its fee shown at its review, still clears the
-/// network's minimum at the node's rate for the Sequence token now (`rate`): refused
-/// ([`crate::staking::STEP_CHANGED`]) when it does not, and the step is reviewed again. A rate that
-/// moved within that changes nothing.
-Future<void> stepFeeHolds({required String txHex, required BigInt rate}) =>
-    RustLib.instance.api.crateApiStepFeeHolds(txHex: txHex, rate: rate);
-
 /// Put a staking transaction this wallet just sent (a move or a leave) into its view at once.
 Future<void> viewSentTx({
   required String mnemonic,
@@ -1035,10 +1028,12 @@ Future<StakingStateRead> stakingState({
   required String mnemonic,
   required String esploraUrl,
   required List<String> probeSigners,
+  String? knownRecord,
 }) => RustLib.instance.api.crateApiStakingState(
   mnemonic: mnemonic,
   esploraUrl: esploraUrl,
   probeSigners: probeSigners,
+  knownRecord: knownRecord,
 );
 
 /// Whether the explorer knows transaction `txid` (in a block or in its mempool), and if so whether
@@ -1060,18 +1055,40 @@ Future<DelegationRecord?> findDelegation({
   required String mnemonic,
   required String esploraUrl,
   required List<String> probeSigners,
+  String? knownRecord,
 }) => RustLib.instance.api.crateApiFindDelegation(
   mnemonic: mnemonic,
   esploraUrl: esploraUrl,
   probeSigners: probeSigners,
+  knownRecord: knownRecord,
 );
 
-/// Spend this wallet's delegation record: move to another pool (`rotate_to`
-/// set), or leave (`rotate_to` empty). Returns the raw signed transaction hex to
-/// broadcast with [`xchain_seq_broadcast`] at once: a move carries the staking
-/// key's statement over its new record, valid for 144 blocks from the tip it
-/// was built at. The fee, the wallet's rate in the Sequence token at `fee`'s
-/// rate, comes out of the record.
+/// What a move to `rotate_to` (or a leave, `rotate_to` empty) of the reviewed record `record`
+/// pays, for its review ([`crate::staking::quote_delegation_spend`]): nothing is signed by the
+/// staking key.
+Future<BigInt> quoteDelegationSpend({
+  required String mnemonic,
+  required String esploraUrl,
+  required String record,
+  String? rotateTo,
+  required List<String> probeSigners,
+  required FeeAsset fee,
+}) => RustLib.instance.api.crateApiQuoteDelegationSpend(
+  mnemonic: mnemonic,
+  esploraUrl: esploraUrl,
+  record: record,
+  rotateTo: rotateTo,
+  probeSigners: probeSigners,
+  fee: fee,
+);
+
+/// Spend this wallet's delegation record `record` (`txid:vout`, the one its review showed): move to
+/// another pool (`rotate_to` set), or leave (`rotate_to` empty). Called after Confirm: refused
+/// ([`crate::staking::STEP_CHANGED`]) unless `record` is still the record in force, and paying
+/// exactly `fee_atoms`, the fee the review showed ([`quote_delegation_spend`]), refused the same way
+/// when that no longer clears `fee`, the rate now. Returns the raw signed transaction hex to
+/// broadcast at once: a move carries the staking key's statement over its new record, valid for
+/// 144 blocks from the tip it was built at. The fee comes out of the record.
 ///
 /// Moving spends the old record and creates the new one in ONE transaction.
 /// Consensus permits at most one live record per staking key, so leaving and
@@ -1087,15 +1104,19 @@ Future<DelegationRecord?> findDelegation({
 Future<String> buildDelegationSpend({
   required String mnemonic,
   required String esploraUrl,
+  required String record,
   String? rotateTo,
   required List<String> probeSigners,
   required FeeAsset fee,
+  required BigInt feeAtoms,
 }) => RustLib.instance.api.crateApiBuildDelegationSpend(
   mnemonic: mnemonic,
   esploraUrl: esploraUrl,
+  record: record,
   rotateTo: rotateTo,
   probeSigners: probeSigners,
   fee: fee,
+  feeAtoms: feeAtoms,
 );
 
 /// Every stake of this wallet's key that is still its Sequence token: each
@@ -2721,12 +2742,25 @@ class StakingStateRead {
   /// record, never "another payment".
   final List<String> records;
 
+  /// Every join of this key waiting in the mempool (`waiting` names one of them, or a move).
+  final List<WaitingRecordInfo> joins;
+
+  /// A leave of the record in force waiting in the mempool: its transaction.
+  final String? leaving;
+
+  /// The first block from which a record needs its statement and an expired one is refused; 0:
+  /// not on this chain ([`crate::staking::StakeChain::statements_from`]).
+  final int statementsFrom;
+
   const StakingStateRead({
     this.live,
     this.waiting,
     required this.tip,
     required this.steps,
     required this.records,
+    required this.joins,
+    this.leaving,
+    required this.statementsFrom,
   });
 
   @override
@@ -2735,7 +2769,10 @@ class StakingStateRead {
       waiting.hashCode ^
       tip.hashCode ^
       steps.hashCode ^
-      records.hashCode;
+      records.hashCode ^
+      joins.hashCode ^
+      leaving.hashCode ^
+      statementsFrom.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -2746,7 +2783,10 @@ class StakingStateRead {
           waiting == other.waiting &&
           tip == other.tip &&
           steps == other.steps &&
-          records == other.records;
+          records == other.records &&
+          joins == other.joins &&
+          leaving == other.leaving &&
+          statementsFrom == other.statementsFrom;
 }
 
 /// What became of one transaction of a join ([`crate::staking::StepOutcome`]).

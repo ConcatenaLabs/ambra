@@ -433,16 +433,22 @@ Future<IdleReading> readIdleLive(
 }
 
 /// [readPoolState] from the node and this device's note.
-Future<PoolState> readPoolStateLive(String mnemonic, List<String> probes) async => readPoolState(
-      key: await core.stakerPublicKey(mnemonic: mnemonic),
-      read: () => core.stakingState(mnemonic: mnemonic, esploraUrl: Backend.esplora, probeSigners: probes),
+Future<PoolState> readPoolStateLive(String mnemonic, List<String> probes) async {
+  final key = await core.stakerPublicKey(mnemonic: mnemonic);
+  final notes = await PrefsNoteStore.open();
+  return readPoolState(
+      key: key,
+      // The record this device last read in force goes first, as a hint the core checks.
+      read: () => core.stakingState(
+          mnemonic: mnemonic, esploraUrl: Backend.esplora, probeSigners: probes, knownRecord: knownRecordOf(notes, key)),
       status: (txid) => core.txStatus(esploraUrl: Backend.esplora, txid: txid),
       spender: (txid, vout) => core.coinSpender(esploraUrl: Backend.esplora, txid: txid, vout: vout),
       spentInBlock: (spender, coinTxid, vout) =>
           core.spenderInBlock(esploraUrl: Backend.esplora, spender: spender, coinTxid: coinTxid, vout: vout),
       firstInput: (txid) => core.firstInput(esploraUrl: Backend.esplora, txid: txid),
-      notes: await PrefsNoteStore.open(),
+      notes: notes,
     );
+}
 
 /// What a run of the question came to. With a choice made at start-up: [inPool] (a join, but the
 /// wallet is in a pool by now), [stale] (a take-back, but that stake can no longer be taken back),

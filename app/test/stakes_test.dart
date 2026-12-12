@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:ambra/src/data/stakes.dart';
 import 'package:ambra/src/rust/api.dart' as core;
 import 'package:ambra/src/screens/stake_screen.dart';
@@ -85,6 +87,29 @@ void main() {
     StakeHoldings.instance.clear();
   });
 
+  testWidgets('a second tap while the rates load starts nothing: one review, not two', (tester) async {
+    StakeHoldings.instance.debugSet([entry(txid: '22' * 32, lock: 'time', state: 'unbondable')]);
+    final reviews = <String>[];
+    final held = Completer<core.FeeAsset?>();
+    var made = 0;
+    debugStakeStepPort = (screen) {
+      made++;
+      return _HeldRates(screen, held, reviews);
+    };
+    addTearDown(() => debugStakeStepPort = null);
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: SingleChildScrollView(child: StakesSection(autoLoad: false)))));
+    final button = find.byKey(ValueKey('stakeStep-${'22' * 4}'));
+    await tester.tap(button);
+    await tester.pump();
+    await tester.tap(button, warnIfMissed: false);
+    await tester.pump();
+    held.complete(core.FeeAsset(assetId: 'aa' * 32, rate: BigInt.from(1000)));
+    await tester.pumpAndSettle();
+    expect(made, 1);
+    expect(reviews, ['unbond']);
+    StakeHoldings.instance.clear();
+  });
+
   testWidgets('a take back whose build fails leaves every stake button working: pressed again, it asks again',
       (tester) async {
     StakeHoldings.instance.debugSet([
@@ -106,6 +131,35 @@ void main() {
     expect(reviews, ['unbond', 'unbond', 'return']);
     StakeHoldings.instance.clear();
   });
+}
+
+/// The screen's port for a stake's step whose rates are held until the test lets them go: what it
+/// marks busy goes to the screen.
+class _HeldRates implements StakeStepPort {
+  _HeldRates(this.screen, this.rates_, this.reviews);
+  final StakeStepPort screen;
+  final Completer<core.FeeAsset?> rates_;
+  final List<String> reviews;
+  @override
+  Future<core.FeeAsset?> rates() => rates_.future;
+  @override
+  Future<bool> review({required bool unbond}) async {
+    reviews.add(unbond ? 'unbond' : 'return');
+    return false;
+  }
+
+  @override
+  Future<bool> authenticate() async => true;
+  @override
+  Future<String> build(core.FeeAsset fee, {required bool unbond}) async => throw StateError('not built');
+  @override
+  Future<String> broadcast(String raw) async => throw StateError('never sent');
+  @override
+  Future<void> after(String txid, {required bool unbond}) async {}
+  @override
+  void say(String words) {}
+  @override
+  void busy(bool on) => screen.busy(on);
 }
 
 /// The screen's port for a stake's step, whose build fails: what it marks busy goes to the screen.

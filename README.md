@@ -993,7 +993,9 @@ module that implements it.
     names no pool: its row says "a pool this phone does not know" wherever it would name one, and
     Join again asks for a pool from the list.
   - **The Stake screen** shows the first of these that fits, with its buttons: the reading
-    failed ("Could not read where this wallet stands.", Reload); a move or a leave in the
+    failed ("Could not read where this wallet stands.", Reload; when the reading stopped at its
+    cap, "This wallet's staking history is too long to read here. Reload tries again."); a move or
+    a leave in the
     mempool ("Moving to POOL: waiting for a block." / "Leaving POOL: …"); a move or a leave
     noted and read nowhere that spends the membership in force ("The network has not shown this
     move." … "You can do it again: only one can go through.", Move again beside Leave, or Leave
@@ -1040,9 +1042,12 @@ module that implements it.
   that, and otherwise all it holds above the coin that comes back (1,000 atoms, or the
   node's dust threshold if that is more), down to the network's minimum (100 reference
   atoms per 1,000 vbytes at tSEQ's rate); only a membership that cannot pay even that is
-  refused, and no leave is promised at every fee level. A move or leave is built before its
-  confirmation opens, so a refusal comes then, in full, and the confirmation shows its fee
-  and what stays with the pool or comes back. These transactions, and taking a stake back
+  refused, and no leave is promised at every fee level. A move or leave is priced before its
+  confirmation opens, with nothing signed (a refusal comes then, in full), and the confirmation
+  shows its fee and what stays with the pool or comes back. It is signed only after Confirm,
+  against exactly the membership the confirmation showed and paying exactly the fee it showed;
+  when the membership has changed by then, or that fee no longer clears the network's minimum,
+  nothing is signed and the confirmation is shown again with the new facts. These transactions, and taking a stake back
   and returning it, pay their fee in tSEQ, the coins they move, at the wallet's usual rate
   and the node's rate for tSEQ; no staking step's confirmation opens before the wallet has
   read the network's rates.
@@ -1065,11 +1070,13 @@ module that implements it.
   figure is handed to the speed-up, priced in tSEQ at the node's rate for it, and a child
   whose fee would be more than it is not built (the leave then waits); each child replaces
   the last, so one fee is paid, and the figure holds again if a replaced block puts the leave
-  back in the mempool. When a join of this key that could still be mined waits in the mempool
-  beside the record in force (another device's, say), the leave's review adds: "A join to POOL
-  from this wallet is still waiting. After you leave, it can go through, and you would then be in
-  POOL." Where records expire and that join's last block has passed, it says nothing. A move
-  needs no such line: the record it makes stands, and the waiting join cannot be mined beside it.
+  back in the mempool. For every join of this key that could still be mined waiting in the
+  mempool beside the record in force (another device's, say), the leave's review adds: "A join to
+  POOL from this wallet is still waiting. After you leave, it can go through, and you would then be
+  in POOL." Where records expire and that join's last block has passed, or it carries no
+  statement there, it says nothing of it. A join that arrives or goes while the confirmation is
+  open shows it again. A move needs no such line: the record it makes stands, and the waiting join
+  cannot be mined beside it.
   Rescue (developer mode) is not held to that figure: it pays the rate
   typed there, for the leave and its child together. A fee shown is
   paid while it still clears the network's minimum at the rate at Confirm; a rate that moved

@@ -11,11 +11,26 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../rust/api.dart' as core;
+import 'pool_refusal.dart';
+import 'stake_words.dart';
 
-/// The height from which this network's nodes drop a record whose statement expired. Unknown
-/// (null) for the testnet until the release sets it. A chain with the rule from its first block
-/// would carry 1.
-const int? kStatementsBindHeight = null;
+/// [readPoolState]'s binding height when none is given: the one the core reads with the state
+/// (`statementsFrom`, the chain's own; 0 there: not on this chain).
+const int kBindFromReading = -1;
+
+/// Where this device keeps the record it last read in force, per staking key: a hint the next
+/// reading checks first, never an answer by itself.
+const kInForceKey = 'seq.staking.inForce';
+
+/// The record this device last read in force for [key] (`txid:vout`), if any.
+String? knownRecordOf(NoteStore notes, String key) {
+  try {
+    final m = jsonDecode(notes.get(kInForceKey) ?? '{}');
+    return m is Map && m[key] is String ? m[key] as String : null;
+  } catch (_) {
+    return null;
+  }
+}
 
 /// Where the wallet stands, coarsely, for the parts of the app that need no more: the idle
 /// question, and the balance's count of a record.
@@ -78,7 +93,9 @@ class PoolState {
       this.family = const [],
       this.keptStep,
       this.incomplete = false,
-      this.joinCanGoThrough = false});
+      this.joinsCanGoThrough = const [],
+      this.joins = const [],
+      this.tooLong = false});
 
   /// The row of R4 shown.
   final PoolRow row;
@@ -110,10 +127,18 @@ class PoolState {
   /// known nowhere): said in its own words, with the way out.
   final bool incomplete;
 
-  /// A join of this key waits in the mempool beside the record in force and could still be mined
-  /// (not where the statements rule binds and its last block has passed): once the record in force
-  /// is left, it can go through. Said in the Leave confirmation only.
-  final bool joinCanGoThrough;
+  /// Every join of this key waiting in the mempool beside the record in force that could still be
+  /// mined (not where the statements rule binds and its last block has passed, nor one without a
+  /// statement there): once the record in force is left, each can go through. Said in the Leave
+  /// confirmation only.
+  final List<WaitingStep> joinsCanGoThrough;
+  bool get joinCanGoThrough => joinsCanGoThrough.isNotEmpty;
+
+  /// Every join of this key waiting in the mempool, as the reading found them.
+  final List<WaitingStep> joins;
+
+  /// Row 1 because the reading stopped at its cap: said in its own words.
+  final bool tooLong;
 
   PoolPhase get phase => switch (row) {
         PoolRow.couldNotRead => PoolPhase.unknown,
@@ -434,14 +459,19 @@ Future<PoolState> readPoolState({
   required Future<bool> Function(String spender, String coinTxid, int vout) spentInBlock,
   Future<String?> Function(String txid)? firstInput,
   required NoteStore notes,
-  int? bindHeight = kStatementsBindHeight,
+  int? bindHeight = kBindFromReading,
 }) async {
   final core.StakingStateRead r;
   try {
     r = await read();
-  } catch (_) {
-    return const PoolState(PoolRow.couldNotRead);
+  } catch (e) {
+    return PoolState(PoolRow.couldNotRead, tooLong: refusalText(e) == StakeWords.historyTooLongCore);
   }
+  if (bindHeight == kBindFromReading) bindHeight = r.statementsFrom > 0 ? r.statementsFrom : null;
+  // The rule binds the next block: a record there needs its statement, and one past its last block
+  // or without a statement is never mined.
+  final bound = bindHeight != null && r.tip + 1 >= bindHeight;
+  bool pastItsTime(int? expiry) => bound && (expiry == null || r.tip >= expiry);
   final raw = notes.get(kPoolNotesKey) ?? notes.get(kLastRecordKey);
   final List<Map<String, dynamic>> list;
   try {
@@ -670,17 +700,30 @@ Future<PoolState> readPoolState({
     if (r.tip > last + kEndedKeptBlocks) drop.addAll(f);
   }
   if ((changed || drop.isNotEmpty) && (notes.get(kPoolNotesKey) ?? notes.get(kLastRecordKey)) == raw) {
-    await _writeNotes(notes, [for (var i = 0; i < list.length; i++) if (!drop.contains(i)) list[i]]);
+    // A reading whose notes could not be written stands on nothing: row 1, and the next reading
+    // tries again.
+    try {
+      await _writeNotes(notes, [for (var i = 0; i < list.length; i++) if (!drop.contains(i)) list[i]]);
+    } catch (_) {
+      return const PoolState(PoolRow.couldNotRead);
+    }
   }
   final notice = _noticeWaits(notes, key);
   WaitingStep? waitingOf(core.WaitingRecordInfo? w) =>
       w == null ? null : WaitingStep(txid: w.txid, signer: w.signer, expiry: w.expiry, moves: w.moves, vout: w.vout, value: w.value);
   final waiting = waitingOf(r.waiting);
+  final joins = [for (final j in r.joins) waitingOf(j)!];
   final live = [for (var i = list.length - 1; i >= 0; i--) if (reads[i]?.live ?? false) i];
   String? kept;
-  final joinBinds = waiting != null && bindHeight != null && r.tip + 1 >= bindHeight && waiting.expiry != null;
-  final joinCanGoThrough =
-      r.live != null && waiting != null && !waiting.moves && !(joinBinds && r.tip >= waiting.expiry!);
+  final joinsCanGoThrough = r.live == null ? const <WaitingStep>[] : [for (final j in joins) if (!pastItsTime(j.expiry)) j];
+  // The record read in force is kept as the next reading's first hint (only a record found; a hint
+  // that cannot be kept costs nothing but a longer next reading).
+  if (r.live != null && knownRecordOf(notes, key) != '${r.live!.txid}:${r.live!.vout}') {
+    try {
+      final m = jsonDecode(notes.get(kInForceKey) ?? '{}');
+      await notes.set(kInForceKey, jsonEncode({if (m is Map) ...m, key: '${r.live!.txid}:${r.live!.vout}'}));
+    } catch (_) {}
+  }
   PoolState row(PoolRow row, {String? pool, String? stepKind, List<core.FamilyJoin> family = const []}) => PoolState(row,
       record: r.live,
       waiting: waiting,
@@ -690,9 +733,11 @@ Future<PoolState> readPoolState({
       stepKind: stepKind,
       family: family,
       keptStep: row == PoolRow.stepUnseen ? null : kept,
-      joinCanGoThrough: joinCanGoThrough);
-  // 2. A move or a leave in the mempool.
+      joinsCanGoThrough: joinsCanGoThrough,
+      joins: joins);
+  // 2. A move or a leave in the mempool: a move of this key, or a leave of the record in force.
   if (waiting != null && waiting.moves) return row(PoolRow.stepWaiting, pool: waiting.signer, stepKind: 'move');
+  if (r.leaving != null && r.live != null) return row(PoolRow.stepWaiting, pool: r.live!.signer, stepKind: 'leave');
   for (final i in live) {
     final k = '${list[i]['kind']}';
     if ((k == 'move' || k == 'leave') && reads[i]!.known) {
@@ -717,9 +762,13 @@ Future<PoolState> readPoolState({
   for (final i in live) {
     if (list[i]['kind'] == 'join' && reads[i]!.known) return row(PoolRow.joining, pool: '${list[i]['signer']}');
   }
-  // 6 to 9. A live join family, its record read nowhere: from its newest live note.
+  // 6 to 9. A live join family, its record read nowhere, each from its newest live note: the first
+  // row any family fits, the newest family first among those that fit it.
+  final fits = <(int, PoolState)>[];
+  final covered = <int>{};
   for (final i in live) {
-    if (list[i]['kind'] != 'join') continue;
+    if (list[i]['kind'] != 'join' || covered.contains(i)) continue;
+    covered.addAll(familyOf[i] ?? [i]);
     final n = list[i];
     final rd = reads[i]!;
     final fam = (familyOf[i] ?? [i]).where((j) => list[j]['kind'] == 'join').toList()..sort();
@@ -733,14 +782,21 @@ Future<PoolState> readPoolState({
     final family = [...others, for (final j in fam) if (j != i) familyJoinOf(list[j]), familyJoinOf(n)];
     final pool = '${n['signer']}';
     final expiry = (n['expiry'] as num?)?.toInt();
-    final binds = bindHeight != null && r.tip + 1 >= bindHeight && expiry != null;
     // The family's payment: any live join of it whose payment can be read.
     final famLive = (familyOf[i] ?? [i]).where((j) => reads[j]?.live ?? false).map((j) => reads[j]!);
-    if (binds && r.tip >= expiry) return row(PoolRow.notInTime, pool: pool, family: family);
-    if (rd.payMined || famLive.any((x) => x.payMined)) return row(PoolRow.paymentInBlock, pool: pool, family: family);
-    if (rd.payKnown || famLive.any((x) => x.payKnown)) return row(PoolRow.paymentWaiting, pool: pool, family: family);
-    return row(PoolRow.joinUnseen, pool: pool, family: family);
+    // A note of a payment found in the mempool names no record yet: its missing expiry is unknown,
+    // never "no statement".
+    final recorded = '${n['txid']}'.isNotEmpty;
+    final PoolRow fit = (recorded || expiry != null) && pastItsTime(expiry)
+        ? PoolRow.notInTime
+        : (rd.payMined || famLive.any((x) => x.payMined))
+            ? PoolRow.paymentInBlock
+            : (rd.payKnown || famLive.any((x) => x.payKnown))
+                ? PoolRow.paymentWaiting
+                : PoolRow.joinUnseen;
+    fits.add((fit.index, row(fit, pool: pool, family: family)));
   }
+  if (fits.isNotEmpty) return fits.reduce((a, b) => b.$1 < a.$1 ? b : a).$2;
   // 10. No live family, not in a pool.
   return row(PoolRow.notInPool);
 }

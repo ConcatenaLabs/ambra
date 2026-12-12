@@ -256,14 +256,20 @@ Generated bindings live in `app/lib/src/rust/`; the Rust source of truth is
   record of this key in the wallet's history (`records`). `spender_in_block` corroborates the explorer's spender of a coin (its
   transaction spends that coin and names a block; one the explorer no longer holds is in no
   block; any other answer is could not read), and `first_input` reads the coin a transaction
-  spends first. `step_fee_holds` applies the
-  same minimum to a built move or leave at Confirm. `send_step` sends a move or a leave; a
+  spends first. `send_step` sends a move or a leave; a
   refusal because an earlier step on the same coin still waits is said as
   `staking::EARLIER_WAITS` (`staking::step_refused`). `pset_spends` lists the coins a PSET spends (`txid:vout`), so a refused send can be told apart by
   what it spent. `staking_state` reads where the key stands
-  with pools (the record in force: the newest record of this key in a block that no block has
-  spent, `staking::find_delegation_from`, the only record a move or a leave spends; a record of
-  the key waiting in the mempool, never in force, with its expiry and whether it moves, the tip, and the steps of this key the wallet holds that are not
+  with pools (the record in force: the record of this key in a block that no block has spent,
+  the only record a move or a leave spends, read by `staking::read_staking` from, in turn, the
+  record the device last read in force (`known_record`, a hint checked every time), the probes at
+  the board's pools, the newest record in the wallet's own history, and the staking address's
+  history newest first (`staking::KEY_HISTORY_PAGES` pages at most), each candidate followed
+  forward along its own membership only (`staking::MEMBERSHIP_HOPS` steps at most); "in no pool"
+  only from the whole of that history, a cap reached is `staking::HISTORY_TOO_LONG`, could not
+  read; a move or a leave of it waiting in the mempool (`leaving` for a leave); every join of the
+  key waiting in the mempool (`joins`), never in force, each with its expiry; the statements
+  rule's height (`statements_from`, 0 where the chain has none); the tip, and the steps of this key the wallet holds that are not
   in a block yet and spend only its coins, `staking::mempool_steps`; an error is "could not
   read"), `tx_status` whether
   the explorer knows a transaction and whether it is mined (read from `/tx/:txid`, since
@@ -277,12 +283,16 @@ Generated bindings live in `app/lib/src/rust/`; the Rust source of truth is
   `check_staking_key` once built): counted in the balance, spent by any send, and read by
   `join_plan` through the kit's `staking_key_coins`.
   `find_delegation` (an explorer answer it could not read is an error, never "no
-  delegation"), `build_delegation_spend` (move or leave, signed the way the next block's
-  height requires; refuses when the chain tip cannot be read, and refuses, before
-  signing, a move that would leave the record less than the dust floor and one move's
-  fee; a leave pays the wallet's rate when the record holds it, else all above the dust
-  floor down to the network's minimum, 100 reference atoms per 1000 vbytes, and is
-  refused only below that), `stake_tx_fee` (what a built staking transaction pays).
+  delegation"), `quote_delegation_spend` (what a move or a leave of the record a review shows
+  pays, measured on the spend signed with a throwaway key, never this wallet's: nothing is
+  signed for a review), `build_delegation_spend` (after Confirm: the move or leave of exactly
+  that record, `txid:vout`, refused with `staking::STEP_CHANGED` unless it is still the record
+  in force, paying exactly the fee quoted, refused the same way when that no longer clears the
+  network's minimum at the rate now; signed the way the next block's height requires; refuses when the chain tip cannot
+  be read, and refuses, before signing, a move that would leave the record less than the dust
+  floor and one move's fee; a leave pays the wallet's rate when the record holds it, else all
+  above the dust floor down to the network's minimum, 100 reference atoms per 1000 vbytes, and
+  is refused only below that), `stake_tx_fee` (what a built staking transaction pays).
   Every threshold is priced from the sizes both Sequentia wallets share
   (`staking::CREATE_VB` 370, `MOVE_VB` 413, `LEAVE_VB` 235); each fee starts there and
   is then set from the built transaction's own size. A refusal the person can act on carries the mark

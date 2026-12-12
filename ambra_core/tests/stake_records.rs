@@ -857,6 +857,26 @@ fn garbled_posts() -> &'static std::sync::Mutex<BTreeSet<u16>> {
     G.get_or_init(Default::default)
 }
 
+/// The kit's own explorer stand-in for a node, by the node's port: what this explorer does not
+/// serve (the wallet's scan: block headers, raw transactions, address histories) is passed to it,
+/// so the app's own functions see one explorer, as they do in the app.
+fn scan_fallbacks() -> &'static std::sync::Mutex<BTreeMap<u16, String>> {
+    static F: std::sync::OnceLock<std::sync::Mutex<BTreeMap<u16, String>>> = std::sync::OnceLock::new();
+    F.get_or_init(Default::default)
+}
+
+fn passed_on(port: u16, path: &str) -> Option<(&'static str, String)> {
+    let base = scan_fallbacks().lock().unwrap().get(&port).cloned()?;
+    let resp = reqwest::blocking::get(format!("{base}{path}")).ok()?;
+    let status = match resp.status().as_u16() {
+        200 => "200 OK",
+        404 => "404 Not Found",
+        400 => "400 Bad Request",
+        _ => "500 Internal Server Error",
+    };
+    Some((status, resp.text().unwrap_or_default()))
+}
+
 fn route(port: u16, method: &str, path: &str, body: &str) -> (&'static str, String) {
     let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     if method == "POST" && parts == ["tx"] && lost_posts().lock().unwrap().contains(&port) {
@@ -1045,6 +1065,7 @@ fn route(port: u16, method: &str, path: &str, body: &str) -> (&'static str, Stri
                 _ => ("404 Not Found", String::new()),
             }
         }
+        ("GET", _) => passed_on(port, path).unwrap_or(("404 Not Found", String::new())),
         _ => ("404 Not Found", String::new()),
     }
 }
@@ -1158,6 +1179,8 @@ impl Ambra {
                 stake_csvs: vec![UNBONDING, staking::TIME_CSV],
                 unbond_depth: UNBOND_DEPTH,
                 statement_blocks: RECORD_STATEMENT_EXPIRY_BLOCKS,
+                // A node with the rule has it from block 1 unless told otherwise (die_case).
+                statements_from: if node_has_the_rule() { 1 } else { 0 },
             },
             signer: SwSigner::new(MNEMONIC, false).unwrap(),
             wollet,
@@ -1393,6 +1416,8 @@ impl KitEsplora {
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
         assert!(line.starts_with("ready"), "the kit's esplora: {line:?}");
+        // What the harness's explorer for this node does not serve, this one does.
+        scan_fallbacks().lock().unwrap().insert(node.port, format!("http://127.0.0.1:{port}"));
         KitEsplora { child, url: format!("http://127.0.0.1:{port}") }
     }
 
@@ -2101,7 +2126,7 @@ fn records_with_the_rule_far_off() {
 /// What the wallet reads of its pool state now (`read_staking`), as the app reads it.
 fn read_state(ambra: &Ambra, probes: &[&[u8]]) -> staking::StakingRead {
     let history = staking::records_in_wallet_history(&ambra.wollet, &ambra.staker).unwrap();
-    staking::read_staking(&ambra.esplora, &ambra.staker, history, probes.iter().map(|p| p.to_hex()).collect())
+    staking::read_staking(&ambra.esplora, &ambra.staker, None, history, probes.iter().map(|p| p.to_hex()).collect())
         .unwrap()
 }
 
@@ -2395,6 +2420,7 @@ fn join_at_once(
     let read = staking::read_staking(
         &a.esplora,
         &staker,
+        None,
         staking::records_in_wallet_history(&a_now, &staker).unwrap(),
         vec![pool_p.to_hex(), pool_q.to_hex()],
     )
@@ -3325,6 +3351,9 @@ fn tape_phase(ambra: &mut Ambra, esplora: &KitEsplora, probes: &[&[u8]], name: &
             "tip": r.tip,
             "live": r.live.as_ref().map(|l| json!({ "txid": l.txid, "vout": l.vout, "value": l.value, "signer": l.signer, "confirmed": l.confirmed })),
             "waiting": r.waiting.as_ref().map(|w| json!({ "txid": w.txid, "signer": w.signer, "expiry": w.expiry, "moves": w.moves, "vout": w.vout, "value": w.value })),
+            "joins": r.joins.iter().map(|w| json!({ "txid": w.txid, "signer": w.signer, "expiry": w.expiry, "moves": w.moves, "vout": w.vout, "value": w.value })).collect::<Vec<_>>(),
+            "leaving": r.leaving,
+            "statementsFrom": ambra.chain.statements_from,
         },
         "status": status,
         "spender": by,
@@ -3737,6 +3766,9 @@ fn die_case(name: &str, extra: &[String]) -> (Node, Ambra, KitEsplora, String, V
     let producer = wif(&producer_sk);
     let mut node = Node::start(name, chain_args(&producer_pub, extra));
     let mut ambra = Ambra::new(&node, 1, String::new());
+    if let Some(h) = extra.iter().find_map(|a| a.strip_prefix("-posstakeauthheight=")) {
+        ambra.chain.statements_from = if node_has_the_rule() { h.parse().unwrap() } else { 0 };
+    }
     fund(&mut node, &mut ambra, &producer);
     bond(&node, &mut ambra, &producer);
     let esplora = KitEsplora::start(&node);
@@ -4503,6 +4535,9 @@ fn tape_all(ambra: &mut Ambra, esplora: &KitEsplora, probes: &[&[u8]], name: &st
             "records": records,
             "live": r.live.as_ref().map(|l| json!({ "txid": l.txid, "vout": l.vout, "value": l.value, "signer": l.signer, "confirmed": l.confirmed })),
             "waiting": r.waiting.as_ref().map(|w| json!({ "txid": w.txid, "signer": w.signer, "expiry": w.expiry, "moves": w.moves, "vout": w.vout, "value": w.value })),
+            "joins": r.joins.iter().map(|w| json!({ "txid": w.txid, "signer": w.signer, "expiry": w.expiry, "moves": w.moves, "vout": w.vout, "value": w.value })).collect::<Vec<_>>(),
+            "leaving": r.leaving,
+            "statementsFrom": ambra.chain.statements_from,
         },
         "steps": steps_json,
         "status": status,
@@ -5856,6 +5891,106 @@ fn the_join_is_checked_on_the_scan_it_is_signed_from() {
             ambra.wollet = esplora.scanned(net);
             let second = t1.elapsed();
             println!("{rule}: the second scan the build used to take after the check: {second:?}, inside the window before");
+        }
+    }
+}
+
+
+// --- Through the app's own functions (`api`, on this node's chain) ---------------------------------
+
+/// The app's own functions on this node's chain, from here on (the `test-chain` build).
+fn as_app(ambra: &Ambra) {
+    ambra_core::use_test_chain(ambra.chain.network, ambra.chain.statements_from);
+}
+
+/// The node's rate for the Sequence token, as the app passes it.
+fn app_fee(ambra: &Ambra) -> ambra_core::api::FeeAsset {
+    ambra_core::api::FeeAsset { asset_id: ambra.asset().to_string(), rate: SEQUENCE_RATE }
+}
+
+/// A move and a leave through the app's own functions: quoted before the review with nothing
+/// signed, then signed after Confirm against the record the review showed, paying exactly the fee
+/// it showed. When the record in force changed in between (another device moved it), nothing is
+/// signed: "Something changed since this was shown".
+#[test]
+fn a_move_and_a_leave_are_signed_against_the_reviewed_record() {
+    for (i, (rule, extra)) in rule_configs().into_iter().enumerate() {
+        let (node, mut ambra, esplora, producer, pool_p) = die_case(&format!("ambra_pinned_{i}"), &extra);
+        let (_, pool_q) = random_key();
+        let (_, pool_r) = random_key();
+        let b = first_join(&mut ambra, &pool_p, &[]);
+        send_taken(&ambra, &b, &[]);
+        assert!(node.produce(&producer).iter().any(|t| t.to_string() == b.record));
+        as_app(&ambra);
+        let probes = vec![pool_p.to_hex(), pool_q.to_hex(), pool_r.to_hex()];
+        let reviewed = format!("{}:0", b.record);
+        // The reading through the app: in P.
+        let state = ambra_core::api::staking_state(MNEMONIC.into(), ambra.esplora.clone(), probes.clone(), None).unwrap();
+        assert_eq!(state.live.as_ref().map(|l| format!("{}:{}", l.txid, l.vout)), Some(reviewed.clone()), "{rule}");
+        // The move to Q quoted; meanwhile another device moves the record to R, mined.
+        let quoted = ambra_core::api::quote_delegation_spend(MNEMONIC.into(), ambra.esplora.clone(), reviewed.clone(), Some(pool_q.to_hex()), probes.clone(), app_fee(&ambra)).unwrap();
+        ambra.wollet = esplora.scanned(ambra.chain.network);
+        let (other, _) = spend(&node, &ambra, &producer, Some(pool_r.clone()), "another device's move");
+        // Confirm: nothing is signed against a record no longer in force.
+        let e = ambra_core::api::build_delegation_spend(MNEMONIC.into(), ambra.esplora.clone(), reviewed.clone(), Some(pool_q.to_hex()), probes.clone(), app_fee(&ambra), quoted)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains(staking::STEP_CHANGED), "{rule}: {e}");
+        // The leave of the record in force now, through the app: it pays exactly what was shown.
+        let now = format!("{other}:0");
+        let shown = ambra_core::api::quote_delegation_spend(MNEMONIC.into(), ambra.esplora.clone(), now.clone(), None, probes.clone(), app_fee(&ambra)).unwrap();
+        let raw = ambra_core::api::build_delegation_spend(MNEMONIC.into(), ambra.esplora.clone(), now, None, probes.clone(), app_fee(&ambra), shown).unwrap();
+        assert_eq!(staking::fee_paid(&raw).unwrap(), shown, "{rule}: the fee shown, exactly");
+        let id = staking::broadcast(&ambra.esplora, &raw).unwrap();
+        assert!(node.produce(&producer).iter().any(|t| t.to_string() == id), "{rule}: the leave mined");
+        assert_eq!(node.delegation_of(&ambra.staker), None, "{rule}");
+        println!("{rule}: quoted {quoted} for the move; the record changed before Confirm: nothing signed; the leave paid {shown}, as shown");
+    }
+}
+
+/// Another device's join MINED between this phone's reading and its build: the build, through the
+/// app's own functions, refuses before anything is signed or paid (a join from a payment and a join
+/// from a coin at the staking address).
+#[test]
+fn a_join_whose_key_is_in_a_pool_by_now_is_not_paid_for() {
+    for (i, (rule, extra)) in rule_configs().into_iter().enumerate() {
+        for from_coin in [false, true] {
+            let (node, mut ambra, esplora, producer, pool_p) = die_case(&format!("ambra_mined_meanwhile_{i}_{from_coin}"), &extra);
+            let net = ambra.chain.network;
+            let (_, pool_q) = random_key();
+            let atoms = ambra.join_payment(&node) * 3;
+            let other_coin = split_off(&node, &mut ambra, &esplora, &producer, atoms, 9);
+            if from_coin {
+                // A coin at the staking address, as a join from a coin uses.
+                let shape = staking::plan_join(&ambra.key_coins(), &ambra.fee);
+                let to_key = lwk_wollet::elements::Address::from_script(&lwk_wollet::sequentia_delegation::p2wpkh_script_pubkey(&ambra.staker), None, net.address_params()).unwrap();
+                let tx = ambra.pset_tx(TxBuilder::new(net).add_explicit_recipient(&to_key, shape.payment, ambra.asset()).unwrap().set_wallet_utxos(
+                    ambra.wollet.spendable_utxos().unwrap().iter().map(|u| u.outpoint).filter(|o| *o != other_coin).collect()));
+                let id = node.send(&hex_of(&tx));
+                assert!(node.produce(&producer).contains(&id));
+                ambra.wollet = esplora.scanned(net);
+            }
+            as_app(&ambra);
+            // The review: the plan through the app.
+            let plan = ambra_core::api::join_plan(MNEMONIC.into(), ambra.esplora.clone(), app_fee(&ambra), vec![]).unwrap();
+            assert_eq!(plan.coin.is_some(), from_coin, "{rule}");
+            // Meanwhile another device joins from the other coin, and it is mined.
+            let shape = staking::plan_join(&[], &ambra.fee);
+            let others: Vec<OutPoint> = ambra.wollet.spendable_utxos().unwrap().iter().map(|u| u.outpoint).filter(|o| *o != other_coin).collect();
+            let pd = pay_forced(&mut ambra, shape.payment, &[other_coin], &others);
+            let bd = staking::build_join_with_signed(&ambra.chain, &ambra.esplora, &pd, &ambra.staker_secret, &pool_p, &ambra.fee, &shape).unwrap();
+            send_taken(&ambra, &bd, &[]);
+            assert!(node.produce(&producer).iter().any(|t| t.to_string() == bd.record), "{rule}: the other device's record mined");
+            // The build after Confirm, through the app.
+            let built = if from_coin {
+                ambra_core::api::build_join_with_coin(MNEMONIC.into(), ambra.esplora.clone(), pool_q.to_hex(), app_fee(&ambra), plan, vec![]).map(|_| ())
+            } else {
+                ambra_core::api::build_delegate_tx(MNEMONIC.into(), ambra.esplora.clone(), pool_q.to_hex(), None, None, app_fee(&ambra), plan, vec![]).map(|_| ())
+            };
+            let e = built.expect_err("refused before signing").to_string();
+            assert!(e.contains(staking::STEP_CHANGED), "{rule}: {e}");
+            assert!(mempool_of(&node).is_empty(), "{rule}: nothing sent");
+            println!("{rule}, from a coin {from_coin}: another device's join mined since the reading; the build refuses before signing");
         }
     }
 }

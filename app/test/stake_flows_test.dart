@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:ambra/src/data/format.dart';
+import 'package:ambra/src/data/pool_refusal.dart';
 import 'package:ambra/src/data/pool_state.dart';
 import 'package:ambra/src/data/speed_up_service.dart';
 import 'package:ambra/src/data/stake_words.dart';
@@ -40,8 +41,8 @@ core.JoinPlan plan() => core.JoinPlan(
       thresholds: thresholds(),
     );
 
-core.DelegationRecord record(String signer) =>
-    core.DelegationRecord(txid: 'r1' * 32, vout: 0, value: BigInt.from(100000), signer: signer, confirmed: true);
+core.DelegationRecord record(String signer, {String txid = 'r1'}) =>
+    core.DelegationRecord(txid: txid * 32, vout: 0, value: BigInt.from(100000), signer: signer, confirmed: true);
 
 final rowTen = const PoolState(PoolRow.notInPool, tip: 100);
 final rowFour = PoolState(PoolRow.inPool, record: record(sig('aa')), pool: sig('aa'), tip: 100);
@@ -76,7 +77,14 @@ class FakePort implements PoolStepPort {
   PoolShare? share;
   PoolShare? shareAtConfirm;
   bool confirmed = true;
-  bool feeStillHolds = true;
+  /// The record in force changed, or the fee shown no longer clears the rate, when signing.
+  bool changedAtSign = false;
+
+  /// What each signing was asked for: (the record, the fee).
+  final signed = <(String, BigInt)>[];
+
+  /// The rate each signing was asked to clear.
+  final signedAt = <BigInt>[];
   BigInt? moveOutWanted;
   core.JoinSent? answer;
   Object? sendFails;
@@ -125,11 +133,6 @@ class FakePort implements PoolStepPort {
 
   @override
   PoolShare? shareOf(String target) => log.contains('read') ? (shareAtConfirm ?? share) : share;
-  @override
-  Future<bool> feeHolds(String raw, core.FeeAsset now) async {
-    log.add('feeHolds');
-    return feeStillHolds;
-  }
 
   @override
   Future<void> refuse(String words) async => log.add('refuse: $words');
@@ -142,13 +145,19 @@ class FakePort implements PoolStepPort {
   @override
   Future<void> rememberSigner(String signer) async {}
   @override
-  Future<String> buildSpend(String? rotateTo, core.FeeAsset fee) async {
-    log.add('build');
-    return 'raw';
+  Future<BigInt> quoteSpend(String? rotateTo, core.DelegationRecord d, core.FeeAsset fee) async {
+    log.add('quote');
+    return BigInt.from(470);
   }
 
   @override
-  Future<BigInt> feeOf(String raw) async => BigInt.from(470);
+  Future<String> signSpend(String? rotateTo, core.DelegationRecord d, core.FeeAsset fee, BigInt paid) async {
+    log.add('sign');
+    if (changedAtSign) throw PoolRefusal(StakeWords.stepChanged);
+    signed.add(('${d.txid}:${d.vout}', paid));
+    signedAt.add(fee.rate);
+    return 'raw';
+  }
   @override
   Future<String> txIdOf(String raw) async => 's1';
   @override
@@ -331,17 +340,43 @@ void main() {
   });
 
   group('a move and a leave', () {
-    test('a move: rates, build, review, rates, fee check, read, note, send (catches: a send before its note, or '
-        'before the fee is checked at today\'s rate)', () async {
+    test('a move: rates, quote, review, rates, read, then signed against the reviewed record paying the fee '
+        'shown, note, send (catches: signed before Confirm; a send before its note)', () async {
       final p = FakePort(readings: [rowFour]);
       expect(await moveFlow(p, st: rowFour, d: record(sig('aa')), target: sig('bb')), StepEnd.done);
-      expect(p.log, ['rates', 'build', 'review', 'rates', 'feeHolds', 'read', 'note', 'send', 'sent']);
+      expect(p.log, ['rates', 'quote', 'review', 'rates', 'read', 'sign', 'note', 'send', 'sent']);
+      expect(p.signed.single, ('${'r1' * 32}:0', BigInt.from(470)));
+      // Signed at today's rate, read after the review, never the review's.
+      final moved = core.FeeAsset(assetId: kFee.assetId, rate: BigInt.from(90000000));
+      final q = FakePort(readings: [rowFour])..rateSeq = [kFee, moved];
+      await moveFlow(q, st: rowFour, d: record(sig('aa')), target: sig('bb'));
+      expect(q.signedAt.single, moved.rate);
     });
 
-    test('a move whose fee no longer clears today\'s minimum: reviewed again, nothing noted or sent', () async {
-      final p = FakePort(readings: [rowFour])..feeStillHolds = false;
-      expect(await moveFlow(p, st: rowFour, d: record(sig('aa')), target: sig('bb')), StepEnd.again);
-      expect(p.log, isNot(anyOf(contains('note'), contains('send'))));
+    test('a move or a leave whose record changed, or whose fee no longer clears the rate, by the time it is '
+        'signed: shown again, nothing noted or sent', () async {
+      for (final leave in [false, true]) {
+        final p = FakePort(readings: [rowFour])..changedAtSign = true;
+        final end = leave
+            ? await leaveFlow(p, st: rowFour, d: record(sig('aa')))
+            : await moveFlow(p, st: rowFour, d: record(sig('aa')), target: sig('bb'));
+        expect(end, StepEnd.again);
+        expect(p.log, isNot(anyOf(contains('note'), contains('send'), contains('cap'))));
+      }
+    });
+
+    test('a record that changed between the review and Confirm: nothing is signed, the row is read and said '
+        '(catches: a step signed before Confirm or against another record)', () async {
+      final other = PoolState(PoolRow.inPool, record: record(sig('aa'), txid: 'r2'), pool: sig('aa'), tip: 101);
+      for (final leave in [false, true]) {
+        final p = FakePort(readings: [other]);
+        final end = leave
+            ? await leaveFlow(p, st: rowFour, d: record(sig('aa')))
+            : await moveFlow(p, st: rowFour, d: record(sig('aa')), target: sig('bb'));
+        expect(end, isNot(StepEnd.done));
+        expect(p.log, contains('read'));
+        expect(p.log, isNot(anyOf(contains('sign'), contains('note'), contains('send'))));
+      }
     });
 
     test('a move whose pool now holds a third or more: reviewed again', () async {
@@ -363,7 +398,7 @@ void main() {
         'before the send (catches: no cap, or a cap after the send; the line missing)', () async {
       final p = FakePort(readings: [rowFour]);
       expect(await leaveFlow(p, st: rowFour, d: record(sig('aa'))), StepEnd.done);
-      expect(p.log, ['rates', 'build', 'review', 'rates', 'feeHolds', 'read', 'cap', 'note', 'send', 'sent']);
+      expect(p.log, ['rates', 'quote', 'review', 'rates', 'read', 'sign', 'cap', 'note', 'send', 'sent']);
       final most = leaveSpeedUpMost(rate: kFee.rate, paid: BigInt.from(470));
       expect(p.caps.single, ('s1', most));
       expect(p.reviews.single.after, StakeWords.leaveSpeedUp(formatAtoms(most.toString(), 8)));
@@ -372,7 +407,7 @@ void main() {
     test('a join of this key that could still be mined waits: the Leave confirmation says, after its line, that '
         'leaving lets it through; the Move confirmation says nothing of it', () async {
       final waiting = WaitingStep(txid: 'j2', signer: sig('cc'), expiry: 300, moves: false);
-      final st = PoolState(PoolRow.inPool, record: record(sig('aa')), pool: sig('aa'), tip: 100, waiting: waiting, joinCanGoThrough: true);
+      final st = PoolState(PoolRow.inPool, record: record(sig('aa')), pool: sig('aa'), tip: 100, waiting: waiting, joinsCanGoThrough: [waiting]);
       final p = FakePort(readings: [st]);
       expect(await leaveFlow(p, st: st, d: record(sig('aa'))), StepEnd.done);
       final most = leaveSpeedUpMost(rate: kFee.rate, paid: BigInt.from(470));
@@ -386,6 +421,23 @@ void main() {
       final q = FakePort(readings: [past]);
       await leaveFlow(q, st: past, d: record(sig('aa')));
       expect(q.reviews.single.after, StakeWords.leaveSpeedUp(formatAtoms(most.toString(), 8)));
+      // Two joins that could each go through: each is said.
+      final other = WaitingStep(txid: 'j3', signer: sig('dd'), expiry: 300, moves: false);
+      final two = PoolState(PoolRow.inPool, record: record(sig('aa')), pool: sig('aa'), tip: 100, waiting: waiting, joinsCanGoThrough: [waiting, other]);
+      final t = FakePort(readings: [two]);
+      await leaveFlow(t, st: two, d: record(sig('aa')));
+      for (final pool in [sig('cc'), sig('dd')]) {
+        expect(t.reviews.single.after, contains(StakeWords.joinStillWaiting(StakeWords.poolName(pool))));
+      }
+    });
+
+    test('a join of this key that arrives while the Leave confirmation is open: shown again, nothing signed '
+        '(catches: the review held without its waiting joins)', () async {
+      final join = WaitingStep(txid: 'j4', signer: sig('ee'), expiry: 300, moves: false);
+      final arrived = PoolState(PoolRow.inPool, record: record(sig('aa')), pool: sig('aa'), tip: 100, waiting: join, joinsCanGoThrough: [join]);
+      final p = FakePort(readings: [arrived]);
+      expect(await leaveFlow(p, st: rowFour, d: record(sig('aa'))), StepEnd.again);
+      expect(p.log, isNot(contains('sign')));
     });
 
     test('no review before today\'s rate: a rate that cannot be read stops each step before its review', () async {
@@ -415,7 +467,7 @@ void main() {
         for (final ok in [true, false]) {
           final p = _Step(ratesOk: ok);
           expect(await stakeStepFlow(p, unbond: unbond), ok);
-          expect(p.log, ok ? ['rates', 'review', 'prompt', 'busy', 'build', 'broadcast', 'after', 'idle'] : ['rates']);
+          expect(p.log, ok ? ['busy', 'rates', 'review', 'prompt', 'build', 'broadcast', 'after', 'idle'] : ['busy', 'rates', 'idle']);
         }
       }
     });
@@ -425,7 +477,7 @@ void main() {
       for (final unbond in [true, false]) {
         final p = _Step(ratesOk: true, failBuild: true);
         expect(await stakeStepFlow(p, unbond: unbond), isFalse);
-        expect(p.log, ['rates', 'review', 'prompt', 'busy', 'build', 'say', 'idle']);
+        expect(p.log, ['busy', 'rates', 'review', 'prompt', 'build', 'say', 'idle']);
       }
     });
   });

@@ -24,7 +24,7 @@ core.StakingStateRead st(
         int tip = 100,
         List<core.MempoolStep> steps = const [],
         List<String> records = const []}) =>
-    core.StakingStateRead(live: live, waiting: waiting, tip: tip, steps: steps, records: records);
+    core.StakingStateRead(live: live, waiting: waiting, tip: tip, steps: steps, records: records, joins: [if (waiting != null && !waiting.moves) waiting], leaving: null, statementsFrom: 0);
 
 core.DelegationRecord record(String signer, {String txid = 'r1'}) => core.DelegationRecord(
     txid: txid * 32, vout: 0, value: BigInt.from(100000), signer: signer, confirmed: true);

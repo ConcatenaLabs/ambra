@@ -62,7 +62,33 @@ pub type AmbraResult<T> = Result<T, String>;
 
 /// The Sequentia testnet network handle (policy asset, genesis, address params).
 pub fn sequentia_testnet() -> Network {
+    #[cfg(feature = "test-chain")]
+    if let Some((network, _)) = TEST_CHAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return network;
+    }
     Network::sequentia_testnet()
+}
+
+/// The chain the core's app-facing functions run on in a test build (feature `test-chain`, never in
+/// the app): a regtest node's network and the height its statements rule binds from (0: none).
+#[cfg(feature = "test-chain")]
+static TEST_CHAIN: std::sync::Mutex<Option<(Network, u32)>> = std::sync::Mutex::new(None);
+
+/// Run the app-facing functions (`api`) on `network`, its statements rule from `statements_from`
+/// (0: none), every wallet the app had open forgotten. A test build only.
+#[cfg(feature = "test-chain")]
+pub fn use_test_chain(network: Network, statements_from: u32) {
+    *TEST_CHAIN.lock().unwrap_or_else(|e| e.into_inner()) = Some((network, statements_from));
+    api::forget_wallets();
+}
+
+/// The statements rule's height of the chain [`use_test_chain`] set, if any.
+pub fn test_statements_from() -> Option<u32> {
+    #[cfg(feature = "test-chain")]
+    if let Some((_, h)) = TEST_CHAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return Some(h);
+    }
+    None
 }
 
 /// Generate a fresh 12-word BIP39 recovery phrase (testnet).

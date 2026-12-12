@@ -143,6 +143,19 @@ Future<PoolState> replay(Map<String, dynamic> p, MapNoteStore notes, int? bind, 
               moves: w['moves'] as bool,
               vout: w['vout'] as int,
               value: BigInt.from(w['value'] as int)),
+      // Tapes made before the reading listed every join name the one waiting, when it joins.
+      joins: [
+        for (final j in ((r['joins'] as List?) ?? [if (w != null && w['moves'] == false) w]).cast<Map<String, dynamic>>())
+          core.WaitingRecordInfo(
+              txid: j['txid'] as String,
+              signer: j['signer'] as String,
+              expiry: j['expiry'] as int?,
+              moves: j['moves'] as bool,
+              vout: j['vout'] as int,
+              value: BigInt.from(j['value'] as int)),
+      ],
+      leaving: r['leaving'] as String?,
+      statementsFrom: (r['statementsFrom'] as int?) ?? 0,
     ),
     status: (txid) async {
       final v = status[txid] as List?;

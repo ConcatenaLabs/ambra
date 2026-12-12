@@ -21,7 +21,7 @@ String pool(String b) => StakeWords.poolName(sig(b));
 
 core.StakingStateRead st(
         {core.DelegationRecord? live, core.WaitingRecordInfo? waiting, int tip = 100, List<core.MempoolStep> steps = const []}) =>
-    core.StakingStateRead(live: live, waiting: waiting, tip: tip, steps: steps, records: const []);
+    core.StakingStateRead(live: live, waiting: waiting, tip: tip, steps: steps, records: const [], joins: [if (waiting != null && !waiting.moves) waiting], leaving: null, statementsFrom: 0);
 
 core.DelegationRecord record(String signer, {String txid = 'r1'}) => core.DelegationRecord(
     txid: txid * 32, vout: 0, value: BigInt.from(100000), signer: signer, confirmed: true);
@@ -257,13 +257,17 @@ void main() {
       expect(s.notice, isFalse, reason: 'the family did not end');
     });
 
-    test('notes that share no coin are separate families; the newest live one is shown', () async {
+    test('notes that share no coin are separate families; the first row any of them fits is shown (row 8, the '
+        'older family\'s payment waiting, before row 9, the newer one seen nowhere)', () async {
       final notes = MapNoteStore();
       await join(notes, 'j1', coin: 'p1:0', pay: 'p1', payIns: ['a:0'], to: 'aa');
       await join(notes, 'j2', coin: 'p2:0', pay: 'p2', payIns: ['b:0'], to: 'bb');
       final s = await readWith(st(), notes: notes, known: {'p1'});
-      expect((s.row, s.pool), (PoolRow.joinUnseen, sig('bb')));
-      expect(s.family.map((f) => f.record), ['j1', 'j2'], reason: 'every live family, so a join again spends a coin of each');
+      expect((s.row, s.pool), (PoolRow.paymentWaiting, sig('aa')));
+      expect(s.family.map((f) => f.record), unorderedEquals(['j1', 'j2']), reason: 'every live family, so a join again spends a coin of each');
+      // The newer family seen, the older nowhere: the newer one's row.
+      final t = await readWith(st(), notes: notes, known: {'p2'});
+      expect((t.row, t.pool), (PoolRow.paymentWaiting, sig('bb')));
     });
 
     test('a join again from the family\'s record coin joins the family by that coin', () async {

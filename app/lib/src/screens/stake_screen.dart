@@ -595,7 +595,9 @@ class _StakesSectionState extends State<StakesSection> {
   /// Take back [s] (unbond it), after its one confirmation. Whether it was sent.
   Future<bool> takeBack(core.StakeEntry s) => _step(s, unbond: true);
 
-  Future<bool> _step(core.StakeEntry s, {required bool unbond}) {
+  Future<bool> _step(core.StakeEntry s, {required bool unbond}) async {
+    // A step already under way: this tap starts nothing.
+    if (_busy != null) return false;
     final port = _StakeStepScreenPort(this, s);
     return stakeStepFlow(debugStakeStepPort?.call(port) ?? port, unbond: unbond);
   }
@@ -935,9 +937,15 @@ Future<(ConfirmVerdict, PoolState?)> confirmStep({
 }
 
 /// Whether a move or a leave reviewed from [reviewed] may be sent now that the state reads [now]:
-/// the same row, on the same record in force.
-bool stepReviewHolds(PoolState reviewed, PoolState now) =>
-    reviewed.row == now.row && reviewed.record?.txid == now.record?.txid;
+/// the same row, on the same record in force, with the same joins of this key waiting that the
+/// leave would let through (a join that arrived or went since is shown again).
+bool stepReviewHolds(PoolState reviewed, PoolState now) {
+  String joins(PoolState s) => [for (final j in s.joinsCanGoThrough) '${j.txid}:${j.vout}'].join(';');
+  return reviewed.row == now.row &&
+      reviewed.record?.txid == now.record?.txid &&
+      reviewed.record?.vout == now.record?.vout &&
+      joins(reviewed) == joins(now);
+}
 
 /// How a step with a pool ended ([joinFlow], [moveFlow], [leaveFlow]).
 enum StepEnd {
@@ -976,14 +984,18 @@ abstract class PoolStepPort {
   Future<bool> authenticate();
   Future<bool> review(PoolReview r);
   PoolShare? shareOf(String target);
-  Future<bool> feeHolds(String raw, core.FeeAsset now);
   Future<void> refuse(String words);
   Future<void> failed(Object e);
   Future<NoteStore> notes();
   Future<String> stakerKey();
   Future<void> rememberSigner(String signer);
-  Future<String> buildSpend(String? rotateTo, core.FeeAsset fee);
-  Future<BigInt> feeOf(String raw);
+  /// What a move to [rotateTo] (or a leave) of the reviewed record [d] pays, for its review: nothing
+  /// is signed.
+  Future<BigInt> quoteSpend(String? rotateTo, core.DelegationRecord d, core.FeeAsset fee);
+
+  /// The move or the leave of [d], signed after Confirm, paying [paid] (the fee its review showed);
+  /// refused ([isStepChanged]) unless [d] is still the record in force and [paid] still clears [fee].
+  Future<String> signSpend(String? rotateTo, core.DelegationRecord d, core.FeeAsset fee, BigInt paid);
   Future<String> txIdOf(String raw);
   Future<int?> expiryOf(String raw);
   Future<core.StepSent> sendStep(String raw);
@@ -1108,21 +1120,20 @@ Future<StepEnd> joinFlow(PoolStepPort p, {required PoolState st, required String
   }
 }
 
-/// A move of the record in force [d] to [target], from the state [st]: today's rate read first, built
-/// before its review (so a
-/// move the membership cannot pay is refused then), reviewed, its fee checked at today's rate,
-/// Confirm's reading, the pool's share read again, noted, then sent.
+/// A move of the record in force [d] to [target], from the state [st]: today's rate read first, its
+/// fee quoted before its review with nothing signed (a move the membership cannot pay is refused
+/// then), reviewed, Confirm's reading, the pool's share read again, then signed against [d] alone
+/// paying the fee shown (refused when [d] is no longer the record in force), noted, sent.
 Future<StepEnd> moveFlow(PoolStepPort p, {required PoolState st, required core.DelegationRecord d, required String target}) async {
   final plain = p.plain;
   final fee = await p.rates();
   if (fee == null) return StepEnd.stopped;
   final name = StakeWords.poolName(target);
-  final String raw;
   final BigInt paid;
   try {
-    raw = await p.buildSpend(target, fee);
-    paid = await p.feeOf(raw);
+    paid = await p.quoteSpend(target, d, fee);
   } catch (e) {
+    if (isStepChanged(e)) return StepEnd.again;
     await p.failed(e);
     return StepEnd.stopped;
   }
@@ -1145,11 +1156,19 @@ Future<StepEnd> moveFlow(PoolStepPort p, {required PoolState st, required core.D
   if (!ok) return StepEnd.stopped;
   final today = await p.rates();
   if (today == null) return StepEnd.stopped;
-  if (!await p.feeHolds(raw, today)) return StepEnd.again;
   final verdict = await confirmThrough(p, st, recordTxid: d.txid);
   if (verdict == ConfirmVerdict.again) return StepEnd.again;
   if (verdict != ConfirmVerdict.send) return StepEnd.stopped;
   if (!shareStillAsShown(p.shareOf(target), shownLarge: share?.overThird ?? false)) return StepEnd.again;
+  // Signed now, after Confirm, against the record the review showed, paying the fee it showed.
+  final String raw;
+  try {
+    raw = await p.signSpend(target, d, today, paid);
+  } catch (e) {
+    if (isStepChanged(e)) return StepEnd.again;
+    await p.failed(e);
+    return StepEnd.stopped;
+  }
   await p.rememberSigner(target);
   try {
     final key = await p.stakerKey();
@@ -1177,20 +1196,20 @@ Future<StepEnd> moveFlow(PoolStepPort p, {required PoolState st, required core.D
   }
 }
 
-/// A leave of the record in force [d], from the state [st]: today's rate read first, built before
-/// its review (a leave the membership cannot pay is refused then, in full), reviewed with the most
-/// the speed-up may add, its fee checked at today's rate, Confirm's reading, the speed-up's cap set
-/// and the note written, then sent.
+/// A leave of the record in force [d], from the state [st]: today's rate read first, its fee quoted
+/// before its review with nothing signed (a leave the membership cannot pay is refused then, in
+/// full), reviewed with the most the speed-up may add and every join of this key that the leave
+/// would let through, Confirm's reading, then signed against [d] alone paying the fee shown, the
+/// speed-up's cap set and the note written, sent.
 Future<StepEnd> leaveFlow(PoolStepPort p, {required PoolState st, required core.DelegationRecord d}) async {
   final plain = p.plain;
   final fee = await p.rates();
   if (fee == null) return StepEnd.stopped;
-  final String raw;
   final BigInt paid;
   try {
-    raw = await p.buildSpend(null, fee);
-    paid = await p.feeOf(raw);
+    paid = await p.quoteSpend(null, d, fee);
   } catch (e) {
+    if (isStepChanged(e)) return StepEnd.again;
     await p.failed(e);
     return StepEnd.stopped;
   }
@@ -1211,17 +1230,25 @@ Future<StepEnd> leaveFlow(PoolStepPort p, {required PoolState st, required core.
     // could still be mined, which the leave lets through.
     after: [
       StakeWords.leaveSpeedUp(_atoms(most)),
-      if (st.joinCanGoThrough && st.waiting != null) StakeWords.joinStillWaiting(StakeWords.poolName(st.waiting!.signer)),
+      for (final j in st.joinsCanGoThrough) StakeWords.joinStillWaiting(StakeWords.poolName(j.signer)),
     ].join('\n\n'),
     action: 'Leave',
   ));
   if (!ok) return StepEnd.stopped;
   final today = await p.rates();
   if (today == null) return StepEnd.stopped;
-  if (!await p.feeHolds(raw, today)) return StepEnd.again;
   final verdict = await confirmThrough(p, st, recordTxid: d.txid);
   if (verdict == ConfirmVerdict.again) return StepEnd.again;
   if (verdict != ConfirmVerdict.send) return StepEnd.stopped;
+  // Signed now, after Confirm, against the record the review showed, paying the fee it showed.
+  final String raw;
+  try {
+    raw = await p.signSpend(null, d, today, paid);
+  } catch (e) {
+    if (isStepChanged(e)) return StepEnd.again;
+    await p.failed(e);
+    return StepEnd.stopped;
+  }
   try {
     final key = await p.stakerKey();
     final notes = await p.notes();
@@ -1260,7 +1287,13 @@ List<String> rowWords(PoolState? st) {
   final kept = st.keptStep;
   return [
     ...switch (st.row) {
-      PoolRow.couldNotRead => [st.incomplete ? StakeWords.notesIncomplete : StakeWords.couldNotRead],
+      PoolRow.couldNotRead => [
+          st.incomplete
+              ? StakeWords.notesIncomplete
+              : st.tooLong
+                  ? StakeWords.historyTooLong
+                  : StakeWords.couldNotRead
+        ],
       PoolRow.stepWaiting => [leave ? StakeWords.leavingPool(pool) : StakeWords.movingTo(pool)],
       PoolRow.stepUnseen => [leave ? StakeWords.leaveUnseen : StakeWords.moveUnseen, StakeWords.doItAgain],
       PoolRow.inPool => [StakeWords.inPoolNamed(pool)],
@@ -1414,15 +1447,17 @@ StakeStepPort Function(StakeStepPort screen)? debugStakeStepPort;
 /// Taking a stake back ([unbond]) or returning it: no review before today's rate for tSEQ is read,
 /// then the review, the prompt for the PIN or fingerprint, the build at that rate and the send.
 Future<bool> stakeStepFlow(StakeStepPort p, {required bool unbond}) async {
-  final fee = await p.rates();
-  if (fee == null) return false;
-  if (!await p.review(unbond: unbond)) return false;
-  if (!await p.authenticate()) {
-    p.say('Authentication failed or cancelled.');
-    return false;
-  }
+  // Busy from the first tap: a second tap while the rates load or the review is open starts
+  // nothing.
   p.busy(true);
   try {
+    final fee = await p.rates();
+    if (fee == null) return false;
+    if (!await p.review(unbond: unbond)) return false;
+    if (!await p.authenticate()) {
+      p.say('Authentication failed or cancelled.');
+      return false;
+    }
     final txid = await p.broadcast(await p.build(fee, unbond: unbond));
     await p.after(txid, unbond: unbond);
     return true;
@@ -1465,15 +1500,6 @@ class _ScreenPort implements PoolStepPort {
           key: ValueKey(r.key), title: r.title, body: r.body, rows: r.rows, after: r.after, action: r.action);
   @override
   PoolShare? shareOf(String target) => s._shareOf(target);
-  @override
-  Future<bool> feeHolds(String raw, core.FeeAsset now) async {
-    try {
-      await core.stepFeeHolds(txHex: raw, rate: now.rate);
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
 
   @override
   Future<void> refuse(String words) => s._refuse(words);
@@ -1486,10 +1512,24 @@ class _ScreenPort implements PoolStepPort {
   @override
   Future<void> rememberSigner(String signer) => _rememberSigner(signer);
   @override
-  Future<String> buildSpend(String? rotateTo, core.FeeAsset fee) => _busy(() async => core.buildDelegationSpend(
-      mnemonic: m, esploraUrl: Backend.esplora, rotateTo: rotateTo, probeSigners: await s._probeSigners(), fee: fee));
+  Future<BigInt> quoteSpend(String? rotateTo, core.DelegationRecord d, core.FeeAsset fee) => _busy(() async =>
+      (await core.quoteDelegationSpend(
+          mnemonic: m,
+          esploraUrl: Backend.esplora,
+          record: '${d.txid}:${d.vout}',
+          rotateTo: rotateTo,
+          probeSigners: await s._probeSigners(),
+          fee: fee)));
   @override
-  Future<BigInt> feeOf(String raw) => core.stakeTxFee(txHex: raw);
+  Future<String> signSpend(String? rotateTo, core.DelegationRecord d, core.FeeAsset fee, BigInt paid) =>
+      _busy(() async => core.buildDelegationSpend(
+          mnemonic: m,
+          esploraUrl: Backend.esplora,
+          record: '${d.txid}:${d.vout}',
+          rotateTo: rotateTo,
+          probeSigners: await s._probeSigners(),
+          fee: fee,
+          feeAtoms: paid));
   @override
   Future<String> txIdOf(String raw) => core.txIdOf(txHex: raw);
   @override
@@ -1651,6 +1691,17 @@ class _PoolSectionState extends State<_PoolSection> {
 
   Future<void> _load() async {
     setState(() => _loading = true);
+    try {
+      await _loadOnce();
+    } catch (_) {
+      // Anything that failed leaves the row at "could not read", with Reload; never loading.
+      if (mounted) setState(() => _state = const PoolState(PoolRow.couldNotRead));
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _loadOnce() async {
     final boardRead = await _readBoard();
     final m = await WalletRepository.instance.readMnemonic();
     if (m != null) {
@@ -1676,7 +1727,6 @@ class _PoolSectionState extends State<_PoolSection> {
         });
       }
     }
-    if (mounted) setState(() => _loading = false);
   }
 
   /// Everything worth probing for a record of ours, in the ORDER it should be

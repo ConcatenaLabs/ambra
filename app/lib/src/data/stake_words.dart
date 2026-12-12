@@ -117,6 +117,9 @@ class StakeWords {
   // Where this wallet stands with pools: the rows of the staking rule's R4, word for word, the
   // first that fits shown. POOL is the pool's name ([poolName]).
   static const couldNotRead = 'Could not read where this wallet stands.';
+  // Row 1 when the reading stopped at its cap; the core's own refusal, word for word, is the first.
+  static const historyTooLongCore = 'This wallet\'s staking history is too long to read here.';
+  static const historyTooLong = 'This wallet\'s staking history is too long to read here. Reload tries again.';
   static String movingTo(String pool) => 'Moving to $pool: waiting for a block.';
   static String leavingPool(String pool) => 'Leaving $pool: waiting for a block.';
   static const moveUnseen = 'The network has not shown this move.';
@@ -354,6 +357,7 @@ class StakeWords {
         leaveSpeedUp('0.0012'),
         joinStillWaiting('Pool 02aabbcc'),
         couldNotRead,
+        historyTooLong,
         movingTo('Pool 02aabbcc'),
         leavingPool('Pool 02aabbcc'),
         moveUnseen,

@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../rust/api.dart' as core;
 import 'config.dart';
+import 'pool_state.dart' show knownRecordOf, PrefsNoteStore;
 import 'pretty_error.dart';
 
 /// The Sequence token this wallet holds at its staking key (m/2/0): each bonded stake
@@ -77,8 +78,12 @@ class StakeHoldings extends ChangeNotifier {
           mnemonic: mnemonic, esploraUrl: Backend.esplora, anchorUrl: Backend.anchorBase);
       _stakes = s;
       if (readDelegation) {
+        final key = await core.stakerPublicKey(mnemonic: mnemonic);
         _delegation = await core.findDelegation(
-            mnemonic: mnemonic, esploraUrl: Backend.esplora, probeSigners: await _hints());
+            mnemonic: mnemonic,
+            esploraUrl: Backend.esplora,
+            probeSigners: await _hints(),
+            knownRecord: knownRecordOf(await PrefsNoteStore.open(), key));
         _delegationAt = clock();
       }
       _readAt = DateTime.now();

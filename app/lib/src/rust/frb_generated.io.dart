@@ -248,6 +248,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<TxRow> dco_decode_list_tx_row(dynamic raw);
 
   @protected
+  List<WaitingRecordInfo> dco_decode_list_waiting_record_info(dynamic raw);
+
+  @protected
   LnNodeKeys dco_decode_ln_node_keys(dynamic raw);
 
   @protected
@@ -607,6 +610,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<TxRow> sse_decode_list_tx_row(SseDeserializer deserializer);
+
+  @protected
+  List<WaitingRecordInfo> sse_decode_list_waiting_record_info(
+    SseDeserializer deserializer,
+  );
 
   @protected
   LnNodeKeys sse_decode_ln_node_keys(SseDeserializer deserializer);
@@ -1048,6 +1056,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_tx_row(List<TxRow> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_waiting_record_info(
+    List<WaitingRecordInfo> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_ln_node_keys(LnNodeKeys self, SseSerializer serializer);
