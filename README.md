@@ -18,14 +18,11 @@ Protocol documentation lives in the node repo:
 ## Get the app
 
 - Download the Android APK from https://sequentiatestnet.com/download/. That page always
-  names the current release; this file deliberately does not, because a version pinned in
-  prose goes stale the next time the publisher runs. Allow "install unknown apps", then
-  open the `.apk`.
+  names the current release. Allow "install unknown apps", then open the `.apk`.
 - Ambra also ships as a Chromium browser extension, the same dual-chain wallet built from
   [sequentia-extension](https://github.com/ConcatenaLabs/sequentia-extension),
   offered on the same download page.
-- iOS is not released. The `app/ios/` scaffold exists but iOS bring-up has not happened
-  (it needs a macOS + Xcode machine).
+- There is no iOS release.
 - Free testnet funds: the in-app faucet (More tab) dispenses BTC (testnet4: on the Bitcoin
   ark in seconds, at a receive code carrying the ark address, `faucetBtcTo`, said to have
   arrived once the ark wallet has synced; else on chain to the wallet's address), tSEQ and the demo assets. In user mode the faucet pays the
@@ -52,8 +49,8 @@ module that implements it.
   app is backgrounded; revealing the recovery phrase always requires authentication.
 - Reveal recovery phrase and remove wallet (deletes the phrase from the device), both
   from the More tab.
-- Keylogger-immune phrase import: the import path uses an on-screen keyboard with BIP39
-  autocomplete, so no system IME ever sees the words; free-text paste remains as a
+- Phrase import through an on-screen keyboard with BIP39 autocomplete, so no system
+  keyboard (IME) sees the words; free-text paste remains as a
   fallback (`app/lib/src/screens/recover_screen.dart`).
 - OpenAMP tagged signing: sign a wallet-link/login challenge or a document hash for an
   OpenAMP-integrated site, opened from an `oamp-sign` deep link
@@ -65,7 +62,7 @@ module that implements it.
 - CoinJoin: mix a Sequentia asset in a seqcj round, from the More tab. The amounts are
   confidential, so the chain sees a transaction and not what moved in it, and the change is
   blinded like the mixed coins; what the blind signatures buy is that the coordinator cannot
-  link the coins going in to the mixed coins coming out. The screen says the rest plainly —
+  link the coins going in to the mixed coins coming out. The screen says the rest plainly:
   the coordinator sees your amounts, the phone connects from one address, and the anonymity
   set is the round (`app/lib/src/screens/mix_screen.dart`).
 
