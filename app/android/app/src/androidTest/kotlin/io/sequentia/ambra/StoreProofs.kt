@@ -340,6 +340,66 @@ class UpgradeInspect {
         out("finished", "trades ended\n")
     }
 
+    /** A drive's state: the current store's phrase file replaced by bytes that do not open (damaged). */
+    @Test fun damage_phrase() {
+        val n = StoreRoot(File(app().filesDir, "secret_store"), KeystoreKeys, OsSyncer).dirs(io.sequentia.ambra.store.Kind.SECURE).last()
+        val f = File(app().filesDir, "secret_store/secure.$n/${io.sequentia.ambra.store.EnvelopeStore.fileName("ambra.mnemonic")}")
+        f.writeBytes(ByteArray(64) { 5 })
+        out("damaged", "phrase file damaged: ${f.name.take(12)}\n")
+    }
+
+    /**
+     * A drive's state: a commit of the current store cut right after its journal (as a kill would), then the
+     * store set aside (Set up again's first step): the aside store holds a journal.
+     */
+    @Test fun cut_commit_then_set_aside() {
+        val root = File(app().filesDir, "secret_store")
+        val rs = StoreRoot(root, KeystoreKeys, OsSyncer)
+        val n = rs.dirs(io.sequentia.ambra.store.Kind.SECURE).last()
+        val s = io.sequentia.ambra.store.EnvelopeStore(File(root, "secure.$n"), StoreRoot.alias(n), KeystoreKeys, OsSyncer,
+            step = { if (it == "journal written") throw IllegalStateException("cut") })
+        s.open()
+        try {
+            s.commit(mapOf("drive.cut" to "1".toByteArray()), emptyList())
+        } catch (_: IllegalStateException) {}
+        rs.setCurrentAside()
+        out("cut", "journal in aside.$n: ${File(root, "aside.$n/journal").exists()}\n")
+    }
+
+    /** A drive's state: one readable-name entry of the released app's file stops decrypting (args: its name). */
+    @Test fun corrupt_readable() {
+        val name = File(app().filesDir, "proof_args.txt").readText().trim()
+        val f = File(app().dataDir, "shared_prefs/FlutterSecureStorage.xml")
+        val text = f.readText()
+        val re = Regex("""(<string name="${Regex.escape(PluginFormat.PREFIX)}_${Regex.escape(name)}">)([^<]*)(</string>)""")
+        val m = re.find(text) ?: run { out("corrupt", "no readable entry $name\n"); return }
+        // 48 bytes of zeros: an IV and two blocks that do not unpad under the real key.
+        f.writeText(text.replaceRange(m.groups[2]!!.range, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"))
+        out("corrupt", "the readable entry $name no longer decrypts\n")
+    }
+
+    /**
+     * The move's order against the released app's own: files/before.xml is the data file before a released
+     * start, the live file is after it. Prints the readable names the reader predicts the move reaches and the
+     * names that start in fact moved (present before, gone after).
+     */
+    @Test fun move_check() {
+        val ctx = app()
+        val before = File(ctx.filesDir, "before.xml").readBytes()
+        val after = File(ctx.dataDir, "shared_prefs/FlutterSecureStorage.xml").readBytes()
+        val doc = PluginFiles.parse(before)!!
+        val keyDoc = PluginFiles.choose(AndroidReader.prefs(ctx, PluginFormat.KEY_FILE))!!.doc
+        val legacy = LegacyDecoder(AndroidReader.legacyKey(ctx.packageName, keyDoc.strings[PluginFormat.WRAPPED_AES_NAME]!!))
+        val predicted = io.sequentia.ambra.store.ReleasedMove.moved(doc, legacy).map { it.removePrefix(PluginFormat.PREFIX + "_") }.sorted()
+        val afterDoc = PluginFiles.parse(after)!!
+        val prefix = PluginFormat.PREFIX + "_"
+        val moved = doc.strings.keys.filter { it.startsWith(prefix) && it !in afterDoc.strings.keys }.map { it.removePrefix(prefix) }.sorted()
+        val text = "order: ${java.util.HashMap<String, Any>(java.util.HashMap<String, Any>().also { m -> doc.order.forEach { m[it] = "" } }).keys.filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }}\n" +
+            "predicted: $predicted\nmoved by the released start: $moved\nagree: ${predicted == moved}\n"
+        out("move", text)
+        Log.i("AmbraProof", "PROOF-MOVE\n$text")
+    }
+
     /** The background job's pass, scheduled through the app's own LeafJobs with no delay. */
     @Test fun schedule_job() {
         LeafJobs.schedule(app(), 0)

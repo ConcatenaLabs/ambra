@@ -108,6 +108,11 @@ void main() {
         expect(calls.where((c) => const {'commit', 'write', 'delete', 'removeWallet', 'setStoreAside'}.contains(c)), isEmpty);
       });
     }
+    test('trades in flight that cannot be read at all: "cannot tell", refused', () async {
+      PhraseActs.inFlight = () async => throw StateError('the stores do not read');
+      await expectLater(PhraseActs.gate(PhraseAct.useKept, target: kPhraseA), throwsA(isA<FundsInFlight>()));
+      await expectLater(PhraseActs.gate(PhraseAct.remove), throwsA(isA<FundsInFlight>()));
+    });
     test('the pick of the phrase used last goes through', () async {
       await PhraseActs.pick(const PhraseChoice(kPhraseB, Source.readable, usedLast: true),
           const [PhraseChoice(kPhraseA, Source.encrypted, usedLast: false), PhraseChoice(kPhraseB, Source.readable, usedLast: true)]);

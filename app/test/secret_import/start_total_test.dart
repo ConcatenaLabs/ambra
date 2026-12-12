@@ -49,8 +49,9 @@ class FPlugin {
   St state = St.fine;
   List<(String, bool)> phrases = [(kPhraseA, true)];
   Map<String, String> other = {};
+  bool someUnread = false;
   String fp = 'h';
-  String token() => jsonEncode({'p': [for (final (p, e) in phrases) [p, e]], 'o': other});
+  String token() => jsonEncode({'p': [for (final (p, e) in phrases) [p, e]], 'o': other, 'u': someUnread});
 }
 
 class Phone {
@@ -115,7 +116,9 @@ class Fake {
         for (final x in t['p'] as List) {'name': StoreNames.phrase, 'esp': x[1], 'value': x[0], 'moved': true},
         for (final x in ((t['o'] as Map?) ?? const {}).entries) {'name': x.key, 'esp': true, 'value': x.value, 'moved': true},
       ],
-      'unread': [],
+      'unread': [
+        if (t['u'] == true) {'name': 'enc', 'stored': 'enc', 'esp': true, 'raw': 'enc:still', 'mayBePhrase': true, 'why': 'the keysets do not open'},
+      ],
       'mirrors': {},
       'files': {'FlutterSecureStorage.xml': 'h'},
     };
@@ -474,6 +477,16 @@ void main() {
       expect(o.row.number, 13);
       expect(p.current!.v[StoreNames.leafPassword], 'pw-late');
       expect(p.current!.v[StoreNames.leafOperator], '{"op":"late"}');
+    });
+    test('a part still unread beside one that now reads: what reads comes in, the rest stays unread', () async {
+      final p = _fallback();
+      p.plugin!
+        ..other = {StoreNames.leafPassword: 'pw-late'}
+        ..someUnread = true;
+      p.current!.v[_copy] = p.plugin!.token();
+      await onPhone(p, () => SecretStart.run());
+      expect(p.current!.v[StoreNames.leafPassword], 'pw-late');
+      expect(p.current!.v[ImportNames.unread], contains('enc:still'));
     });
     test('another store that opens: its live trades are listed as found again', () async {
       final p = _onePhrase();
