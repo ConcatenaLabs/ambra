@@ -30,6 +30,9 @@ class WalletRepository extends ChangeNotifier {
   /// The app-lock setting could not be read: the lock stays on, and the lock screen says why.
   bool lockUnreadable = false;
 
+  /// Whether Restore and Create ask the one gate (on Android; a test sets it on the host).
+  static bool gateNewPhrase = Platform.isAndroid;
+
   /// Android: what the store's start found and decided (design §6). Null elsewhere.
   StartOutcome? start;
 
@@ -106,7 +109,7 @@ class WalletRepository extends ChangeNotifier {
   /// is then on the disk).
   Future<void> persistNewWallet(String mnemonic) async {
     // Restore and Create change the phrase that drives the records: they ask the one gate first.
-    if (Platform.isAndroid) await PhraseActs.gate(PhraseAct.newPhrase, target: mnemonic);
+    if (gateNewPhrase) await PhraseActs.gate(PhraseAct.newPhrase, target: mnemonic);
     await AppStore.instance.write(_kMnemonic, mnemonic.trim());
     if (Platform.isAndroid) {
       await WalletMarker.set();

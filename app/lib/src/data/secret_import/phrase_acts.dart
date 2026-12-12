@@ -84,6 +84,13 @@ abstract final class PhraseActs {
     throw FundsInFlight(f);
   }
 
+  /// The wallet marker after a phrase is committed: a marker that cannot be written does not undo the act.
+  static Future<void> _marker() async {
+    try {
+      await WalletMarker.set();
+    } catch (_) {}
+  }
+
   static Future<bool> _storeOpens() async {
     try {
       await SecretStore.open();
@@ -166,7 +173,7 @@ abstract final class PhraseActs {
       },
       deletes: [for (final n in names) if (n.startsWith(ImportNames.choicePrefix)) n],
     );
-    await WalletMarker.set();
+    await _marker();
   }
 
   /// Open a kept phrase instead of the current one, as one commit: the current phrase becomes a kept one.
@@ -181,14 +188,14 @@ abstract final class PhraseActs {
       },
       deletes: [k.name],
     );
-    await WalletMarker.set();
+    await _marker();
   }
 
   /// No current phrase (row 9): a kept phrase becomes the current one, as one commit.
   static Future<void> useKept(KeptPhrase k) async {
     await gate(PhraseAct.useKept, target: k.phrase);
     await SecretStore.commit(writes: {StoreNames.phrase: k.phrase}, deletes: [k.name]);
-    await WalletMarker.set();
+    await _marker();
   }
 
   /// One kept phrase deleted: only after it has been shown and the person confirmed (the screen's rule).
