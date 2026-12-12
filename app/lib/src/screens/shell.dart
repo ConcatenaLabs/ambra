@@ -3232,6 +3232,21 @@ class MoreTab extends StatelessWidget {
   Future<void> _remove(BuildContext context) async {
     var kept = 0;
     if (Platform.isAndroid) {
+      // The one gate first: never while trades are in flight (the open wallet drives them).
+      try {
+        await PhraseActs.gate(PhraseAct.remove);
+      } on FundsInFlight catch (f) {
+        if (!context.mounted) return;
+        await showDialog<void>(
+          context: context,
+          builder: (c) => AlertDialog(
+            backgroundColor: AmbraColors.panel,
+            content: Text(f.sentence, style: AmbraText.muted),
+            actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('OK'))],
+          ),
+        );
+        return;
+      }
       try {
         kept = (await PhraseActs.kept()).length;
       } catch (_) {
@@ -3246,8 +3261,9 @@ class MoreTab extends StatelessWidget {
         title: const Text('Remove wallet?', style: AmbraText.title),
         content: Text(
           Platform.isAndroid
-              ? 'This deletes this wallet\'s recovery phrase from this device. Have it written down: you can '
-                  'only restore this wallet with it.${switch (kept) {
+              ? 'Ambra stops keeping this wallet\'s recovery phrase. Have it written down: you can only restore '
+                  'this wallet with it. (If it came from Ambra\'s earlier storage, a sealed copy of that storage '
+                  'stays inside Ambra\'s storage on this phone until the app\'s data is cleared.)${switch (kept) {
                   0 => '',
                   1 => '\n\nThe one other recovery phrase kept on this phone stays; Ambra shows it when it opens.',
                   -1 => '\n\nThe other recovery phrases kept on this phone stay.',
@@ -3270,8 +3286,14 @@ class MoreTab extends StatelessWidget {
       // The leaf wallet and the Bitcoin ark wallet of this phrase close, and what was read
       // of them is forgotten, before the phrase goes: the next wallet shows and spends only
       // its own.
-      await forgetOpenWallet();
-      await WalletRepository.instance.removeWallet();
+      try {
+        await WalletRepository.instance.removeWallet(); // asks the gate again, at the moment of removing
+        await forgetOpenWallet();
+      } on FundsInFlight catch (f) {
+        if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(ambraSnack(f.sentence));
+      } catch (_) {
+        if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(ambraSnack('The wallet could not be removed. Nothing was changed; try again.'));
+      }
     }
   }
 
@@ -3313,7 +3335,9 @@ class MoreTab extends StatelessWidget {
               const SectionLabel('Node'),
               const SizedBox(height: 12),
               const _Kv('Network', 'sequentia-testnet'),
-              _Kv('Node', NodeConfig.instance.origin),
+              _Kv('Node', NodeConfig.instance.unreadable && !NodeConfig.instance.defaultForNow
+                  ? 'none: its settings could not be read'
+                  : NodeConfig.instance.origin),
               _Kv('Source', NodeConfig.instance.isDefault ? 'Default (public testnet)' : 'Custom'),
               const SizedBox(height: 12),
               SecondaryButton(

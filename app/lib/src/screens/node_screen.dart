@@ -15,7 +15,9 @@ class NodeScreen extends StatefulWidget {
 }
 
 class _NodeScreenState extends State<NodeScreen> {
-  final _url = TextEditingController(text: NodeConfig.instance.origin);
+  // A node whose settings did not read is shown as no node: the placeholder host is never shown or pre-filled.
+  final _url = TextEditingController(
+      text: NodeConfig.instance.unreadable && !NodeConfig.instance.defaultForNow ? '' : NodeConfig.instance.origin);
   final _token = TextEditingController(text: NodeConfig.instance.token);
   final _user = TextEditingController(text: NodeConfig.instance.user);
   final _pass = TextEditingController(text: NodeConfig.instance.pass);

@@ -101,9 +101,8 @@ class _KeptPhrasesScreenState extends State<KeptPhrasesScreen> {
     setState(() => _busy = true);
     try {
       if (widget.walletOpen) {
-        // Refused while trades with funds are in flight: they are driven by the wallet that is open.
-        final inFlight = await PhraseActs.inFlight();
-        if (inFlight.isNotEmpty) throw FundsInFlight(inFlight);
+        // The one gate first (it refuses while trades are in flight), then the open wallet is forgotten.
+        await PhraseActs.gate(PhraseAct.openInstead, target: k.phrase);
         await forgetOpenWallet();
         await PhraseActs.openInstead(k);
       } else {
@@ -119,16 +118,13 @@ class _KeptPhrasesScreenState extends State<KeptPhrasesScreen> {
         builder: (c) => AlertDialog(
           backgroundColor: AmbraColors.panel,
           title: const Text('Not while trades are in progress', style: AmbraText.title),
-          content: Text(
-            'These are driven by the wallet open now. Once they are finished, or hidden, you can open the other '
-            'wallet.\n\n${f.records.join('\n')}',
-            style: AmbraText.muted,
-          ),
+          content: Text(f.sentence, style: AmbraText.muted),
           actions: [TextButton(onPressed: () => Navigator.of(c).pop(), child: const Text('OK'))],
         ),
       );
     } catch (e) {
-      if (mounted) setState(() => _error = 'That did not work: $e');
+      debugPrint('[store] opening a kept phrase failed: $e');
+      if (mounted) setState(() => _error = 'That did not finish. Nothing was changed; try again.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -141,8 +137,9 @@ class _KeptPhrasesScreenState extends State<KeptPhrasesScreen> {
         backgroundColor: AmbraColors.panel,
         title: const Text('Delete this recovery phrase?', style: AmbraText.title),
         content: Text(
-          'It is deleted from this phone. Its wallet can then be restored only from the words you have written '
-          'down.\n\n${_address[k.name] ?? ''}',
+          'Ambra stops keeping and offering it. Its wallet can then be restored only from the words you have '
+          'written down. (If it came from Ambra\'s earlier storage, a sealed copy of that storage stays inside '
+          'Ambra\'s storage on this phone until the app\'s data is cleared.)\n\n${_address[k.name] ?? ''}',
           style: AmbraText.muted,
         ),
         actions: [

@@ -125,12 +125,20 @@ abstract final class SecretStore {
   static Future<void> commit({Map<String, String> writes = const {}, List<String> deletes = const []}) =>
       _call<void>('commit', {'writes': writes, 'deletes': deletes});
 
-  /// The values of a lower `secure.*` or an `aside.*` store ([dir], as `startFacts` lists it); null when it
-  /// does not open.
-  static Future<Map<String, String>?> readOtherStore(String dir) async {
+  /// The values of a lower `secure.*` or an `aside.*` store ([dir], as `startFacts` lists it), and what of
+  /// it does not read (a file that does not open, or a name whose read fails); null when it does not open.
+  static Future<({Map<String, String> values, List<String> unread})?> readOtherStore(String dir) async {
     final m = await _call<Map<Object?, Object?>>('readOtherStore', {'dir': dir});
-    return m?.map((k, v) => MapEntry('$k', '$v'));
+    if (m == null) return null;
+    return (
+      values: ((m['values'] as Map?) ?? const {}).map((k, v) => MapEntry('$k', '$v')),
+      unread: [for (final x in (m['unread'] as List? ?? const [])) '$x'],
+    );
   }
+
+  /// The size and hash of each file of the released app's storage on the phone ("absent" for one that is not).
+  static Future<Map<String, String>> pluginFingerprints() async =>
+      ((await _call<Map<Object?, Object?>>('pluginFingerprints')) ?? const {}).map((k, v) => MapEntry('$k', '$v'));
 
   /// The import's commit: a new store built through staging with a copy of every file of the released app's
   /// storage (`import.file.<file>`), then [values], `import.done` = [done] last.

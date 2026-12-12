@@ -484,8 +484,10 @@ class TradeSlots {
           ? SubswapStore.activeCount
           : (await SubswapStore.loadAll()).where((r) => !r.terminal).length;
     } catch (_) {
-      // A failing subswap read fails SAFE inside its own store (activeCount holds >=1); mirror that.
+      // A failing subswap read fails SAFE inside its own store (activeCount holds >=1); mirror that, and the
+      // count is not known.
       n += SubswapStore.activeCount;
+      unread = true;
     }
     try {
       n += (await XrSwapStore.inFlightWithFunds()).length;

@@ -39,8 +39,12 @@ Future<List<String>> fundsInFlight() async {
     return [if (r != null) 'A cross-chain swap (${_short(r.hashHex)})'];
   });
   await each('An earlier reverse swap', () async {
-    final raw = await AppStore.instance.read('ambra.xchain.reverse.orphaned');
-    return [if (raw != null && raw.isNotEmpty) 'An earlier reverse swap waiting for recovery'];
+    final active = await AppStore.instance.read('ambra.xchain.reverse.active');
+    final orphan = await AppStore.instance.read('ambra.xchain.reverse.orphaned');
+    return [
+      if (active != null && active.isNotEmpty) 'An earlier reverse swap in progress',
+      if (orphan != null && orphan.isNotEmpty) 'An earlier reverse swap waiting for recovery',
+    ];
   });
   return out;
 }

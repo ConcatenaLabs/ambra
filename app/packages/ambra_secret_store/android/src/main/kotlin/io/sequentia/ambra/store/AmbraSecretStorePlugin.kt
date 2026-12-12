@@ -82,7 +82,7 @@ class AmbraSecretStorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     /** The current store: opened once per process, and answered not ready while the import runs. */
     private fun current(): EnvelopeStore = locked(File(stores.root, "lock")) {
         if (stores.importing()) throw NotReady()
-        opened ?: (stores.openCurrent() ?: throw NoStore()).also { opened = it }
+        opened?.takeIf { it.isOpen } ?: (stores.openCurrent() ?: throw NoStore()).also { opened = it }
     }
 
     private fun name(call: MethodCall): String = call.argument<String>("name") ?: throw IllegalArgumentException("no name")
@@ -136,13 +136,23 @@ class AmbraSecretStorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                 // The values of a lower secure.* or an aside.* store that opens (for the start to bring
                 // what it holds into the current store); null when it does not open.
                 val dir = call.argument<String>("dir") ?: throw IllegalArgumentException("no dir")
+                // values: what reads; unread: every value of it that does not (a damaged file, a name whose
+                // read fails), so it is never marked brought in while something of it is not.
                 val s = stores.others().firstOrNull { it.first == dir }?.second ?: return@locked null
-                s.names().associateWith { n ->
-                    when (val r = s.read(n)) {
-                        is Read.Value -> String(r.bytes, Charsets.UTF_8)
-                        else -> null
+                val values = LinkedHashMap<String, String>()
+                val unread = ArrayList<String>()
+                for (e in s.entries().filter { it.asideAt == null }) {
+                    val n = e.name
+                    if (n == null) {
+                        unread += e.file
+                        continue
                     }
-                }.filterValues { it != null }
+                    when (val r = s.read(n)) {
+                        is Read.Value -> values[n] = String(r.bytes, Charsets.UTF_8)
+                        else -> unread += n
+                    }
+                }
+                mapOf("values" to values, "unread" to unread)
             }
             "names" -> current().names()
             "entries" -> current().entries().map {
@@ -171,8 +181,12 @@ class AmbraSecretStorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                 val current: Map<String, Any?>? = if (secure.isEmpty()) null else try {
                     val s = current()
                     mapOf("opens" to true) + holds(s)
-                } catch (e: StoreUnavailable) {
-                    mapOf("opens" to false, "why" to e.message)
+                } catch (e: NotReady) {
+                    throw e
+                } catch (e: Exception) {
+                    // Any failure to open or list it: the current store does not open (row 8).
+                    opened = null
+                    mapOf("opens" to false, "why" to e.javaClass.simpleName)
                 }
                 mapOf(
                     "staging" to stores.dirs(Kind.STAGING).isNotEmpty(),
@@ -202,6 +216,7 @@ class AmbraSecretStorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                 KeptFiles.removeKept(s, AndroidReader.files(context))
             }
             "pluginFileCount" -> AndroidReader.bytes(context).size
+            "pluginFingerprints" -> AndroidReader.files(context).mapValues { fingerprint(readOrNull(it.value)) }
             "readPluginFiles" -> {
                 // Read-only: what the released app left, for the value rule in Dart; from the files on the
                 // phone, or [fromStore]: from the copies the current store keeps (KeptFiles).

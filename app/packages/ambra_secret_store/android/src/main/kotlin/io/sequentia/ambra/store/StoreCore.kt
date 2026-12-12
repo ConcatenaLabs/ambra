@@ -177,7 +177,25 @@ class EnvelopeStore(
         if (!text.contentEquals(CHECK_TEXT)) throw StoreUnavailable("the check value does not open")
         for (f in listOrEmpty(dir)) if (f.contains(".tmp.")) File(dir, f).delete()
         dataKey = dk
-        finishCommit()
+        pending()
+    }
+
+    /**
+     * A journal another opening (or a kill) left is applied, whole, before anything reads or writes, under the
+     * lock: no opening reads half a change or writes over a pending one. One that cannot be applied leaves
+     * this opening closed and the store unavailable, never half-applied.
+     */
+    private fun pending() {
+        if (dataKey == null) return
+        try {
+            finishCommit()
+        } catch (e: StoreUnavailable) {
+            dataKey = null
+            throw e
+        } catch (e: Exception) {
+            dataKey = null
+            throw StoreUnavailable("a commit could not be finished: ${e.javaClass.simpleName}")
+        }
     }
 
     /**
@@ -188,6 +206,7 @@ class EnvelopeStore(
      * is a whole-value write or a delete, so applying one twice changes nothing).
      */
     fun commit(writes: Map<String, ByteArray>, deletes: Collection<String>) = locked(lockFile) {
+        pending()
         val dk = dataKey ?: throw StoreUnavailable("not open")
         for (n in writes.keys + deletes) {
             checkName(n)
@@ -222,7 +241,8 @@ class EnvelopeStore(
             // Committed but not all applied: this opening is closed, so nothing reads a half-applied state;
             // the next opening applies the journal again.
             dataKey = null
-            throw e
+            if (e is StoreUnavailable) throw e
+            throw StoreUnavailable("a commit could not be finished: ${e.javaClass.simpleName}")
         }
     }
 
@@ -260,6 +280,11 @@ class EnvelopeStore(
     val isOpen: Boolean get() = locked(lockFile) { dataKey != null }
 
     fun read(name: String): Read = locked(lockFile) {
+        try {
+            pending()
+        } catch (_: StoreUnavailable) {
+            return@locked Read.Unavailable
+        }
         val dk = dataKey ?: return@locked Read.Unavailable
         val file = fileName(name)
         val bytes = try {
@@ -280,6 +305,7 @@ class EnvelopeStore(
 
     /** Seal; write a uniquely named temporary file; sync it; read it back and compare; rename; sync the directory. */
     fun write(name: String, value: ByteArray) = locked(lockFile) {
+        pending()
         val dk = dataKey ?: throw StoreUnavailable("not open")
         if (name in refused) throw Refused("$name read as damaged or unavailable: it is not written over")
         val file = fileName(name)
@@ -287,6 +313,7 @@ class EnvelopeStore(
     }
 
     fun delete(name: String) = locked(lockFile) {
+        pending()
         if (dataKey == null) throw StoreUnavailable("not open")
         if (name in refused) throw Refused("$name read as damaged or unavailable: it is not deleted")
         deleteIfExists(File(dir, fileName(name)))
@@ -295,6 +322,7 @@ class EnvelopeStore(
 
     /** Every value and every value set aside, each with its name when it opens (a directory read). */
     fun entries(): List<Entry> = locked(lockFile) {
+        pending()
         val dk = dataKey ?: throw StoreUnavailable("not open")
         listOrEmpty(dir).sorted().mapNotNull { f ->
             val aside = ASIDE_FILE.matchEntire(f)
@@ -321,6 +349,7 @@ class EnvelopeStore(
      * the name can then be written again.
      */
     fun setValueAside(name: String, now: Date = Date()): File = locked(lockFile) {
+        pending()
         val f = File(dir, fileName(name))
         check(readOrNull(f) != null) { "no value to set aside" }
         val stamp = SimpleDateFormat("yyyyMMdd'T'HHmmss'Z'", Locale.ROOT).apply { timeZone = TimeZone.getTimeZone("UTC") }.format(now)
@@ -459,7 +488,8 @@ class StoreRoot(
         (secure.dropLast(1).map { Kind.SECURE to it } + dirs(Kind.ASIDE).map { Kind.ASIDE to it }).map { (k, n) ->
             "${k.prefix}$n" to try {
                 EnvelopeStore(dir(k, n), alias(n), keys, syncer, valueStep).also { it.open() }
-            } catch (_: StoreUnavailable) {
+            } catch (_: Exception) {
+                // Any failure to open, a journal that cannot be applied included: that store does not open.
                 null
             }
         }

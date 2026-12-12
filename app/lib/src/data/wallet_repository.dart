@@ -105,6 +105,8 @@ class WalletRepository extends ChangeNotifier {
   /// A wallet is reported created, and the marker set, once the phrase's write has returned (on Android it
   /// is then on the disk).
   Future<void> persistNewWallet(String mnemonic) async {
+    // Restore and Create change the phrase that drives the records: they ask the one gate first.
+    if (Platform.isAndroid) await PhraseActs.gate(PhraseAct.newPhrase, target: mnemonic);
     await AppStore.instance.write(_kMnemonic, mnemonic.trim());
     if (Platform.isAndroid) {
       await WalletMarker.set();

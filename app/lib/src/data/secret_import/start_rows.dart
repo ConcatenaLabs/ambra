@@ -58,7 +58,12 @@ class StartFacts {
     this.unread = false,
     this.marker = false,
     this.job = false,
+    this.oldPhrase = false,
   });
+
+  /// The earlier storage's files (or the copies the store keeps of them) hold a phrase that reads, where the
+  /// store's own does not: Show my recovery phrase is offered.
+  final bool oldPhrase;
 
   /// S: some `staging.*` directory exists.
   final bool staging;
@@ -149,7 +154,7 @@ StartRow startRow(StartFacts f) {
       Act.restore,
       if (f.keptPhraseReads) Act.useKeptPhrase,
       if (f.unread) Act.retryUnread,
-      if (f.plugin != PluginFiles.none && !f.pluginAbsorbed) Act.showPhraseFromOldStorage,
+      if (f.oldPhrase || (f.plugin != PluginFiles.none && !f.pluginAbsorbed)) Act.showPhraseFromOldStorage,
       Act.createBehindWarning,
     });
   }

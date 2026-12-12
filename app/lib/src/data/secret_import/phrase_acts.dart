@@ -27,17 +27,86 @@ class KeptPhrase {
   final DateTime? at;
 }
 
-/// Records with funds are in flight: the phrase that drives them is not exchanged for another.
+/// Records with funds are in flight (or a store that may hold them cannot be read): the phrase that drives
+/// them is not changed, removed or replaced.
 class FundsInFlight implements Exception {
   const FundsInFlight(this.records);
   final List<String> records;
+
+  /// The one sentence every refused act shows.
+  String get sentence => 'Not while trades are in progress. They are driven by the wallet open now; once they are '
+      'finished you can change it.\n\n${records.join('\n')}';
   @override
   String toString() => 'FundsInFlight(${records.length})';
 }
 
+/// Every act that changes, removes or replaces the phrase that drives the records.
+enum PhraseAct { pick, openInstead, useKept, remove, newPhrase, setUpAgain }
+
 abstract final class PhraseActs {
-  /// The records with funds in flight (each store's own rule); a test sets its own.
+  /// The records with funds in flight (each store's own rule); a store that cannot be read is a line too.
+  /// A test sets its own.
   static Future<List<String>> Function() inFlight = funds.fundsInFlight;
+
+  /// The phrase the released app's next start would open on this phone, when it can be told: the choice
+  /// marked used last, else the phrase the earlier storage's files (or the store's copies of them) make live.
+  /// A test sets its own.
+  static Future<String?> Function() releasedPhrase = _releasedPhrase;
+
+  /// Whether the current store opens (Set up again is offered only where it does not). A test sets its own.
+  static Future<bool> Function() storeOpens = _storeOpens;
+
+  /// THE GATE: whether [act] may change the phrase now ([target]: the phrase it would open). Records carry no
+  /// owner, so the wallet that is open drives every record in flight: while any is (or a store that may hold
+  /// one cannot be read: "cannot tell"), the only change allowed is opening the phrase the released start
+  /// would open. Set up again is allowed where the store does not open: nothing in it is driven by any phrase
+  /// then, and it deletes nothing (its records come back found again when it opens). Throws [FundsInFlight].
+  static Future<void> gate(PhraseAct act, {String? target}) async {
+    if (act == PhraseAct.setUpAgain && !await storeOpens()) return;
+    final List<String> f;
+    try {
+      f = await inFlight();
+    } catch (_) {
+      throw const FundsInFlight(['Trades in progress could not be read']);
+    }
+    if (f.isEmpty) return;
+    if (target != null && act != PhraseAct.remove && act != PhraseAct.setUpAgain) {
+      String? p;
+      try {
+        p = await releasedPhrase();
+      } catch (_) {}
+      if (p != null && p.trim() == target.trim()) return;
+    }
+    throw FundsInFlight(f);
+  }
+
+  static Future<bool> _storeOpens() async {
+    try {
+      await SecretStore.open();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<String?> _releasedPhrase() async {
+    for (final n in (await SecretStore.names()).where((n) => n.startsWith(ImportNames.choicePrefix))) {
+      try {
+        final m = jsonDecode((await SecretStore.read(n))!) as Map;
+        if (m['usedLast'] == true) return '${m['phrase']}'.trim();
+      } catch (_) {}
+    }
+    final copies = (await SecretStore.names()).any((n) => n.startsWith(ImportNames.filePrefix));
+    final read = await SecretStore.readPluginFiles(fromStore: copies);
+    if (read['present'] != true) return null;
+    final r = applyValueRule(sourcesFrom(read));
+    final live = r.current[StoreNames.phrase];
+    if (live != null) return live.trim();
+    for (final c in r.phraseChoices) {
+      if (c.usedLast) return c.phrase.trim();
+    }
+    return null;
+  }
 
   static String _stamp() => DateTime.now().toUtc().toIso8601String();
 
@@ -49,12 +118,28 @@ abstract final class PhraseActs {
   /// Every valid phrase kept in the current store, the oldest first.
   static Future<List<KeptPhrase>> kept() async {
     final out = <KeptPhrase>[];
-    for (final n in (await SecretStore.names()).where((n) => n.startsWith(ImportNames.keptPhrasePrefix))) {
-      final raw = await SecretStore.read(n);
+    final names = await SecretStore.names();
+    // A choice is listed only when its partner does not read (no pick can be shown): then it is a phrase
+    // kept on this phone like any other.
+    final choices = names.where((n) => n.startsWith(ImportNames.choicePrefix)).toList();
+    final readable = <String>[];
+    for (final n in choices) {
+      try {
+        if (await SecretStore.read(n) != null) readable.add(n);
+      } catch (_) {}
+    }
+    final lone = readable.length == 1 ? readable : const <String>[];
+    for (final n in [...names.where((n) => n.startsWith(ImportNames.keptPhrasePrefix)), ...lone]) {
+      String? raw;
+      try {
+        raw = await SecretStore.read(n);
+      } catch (_) {
+        continue; // a kept phrase that does not read is not offered, and stays (row 9 says one may be kept)
+      }
       if (raw == null) continue;
       try {
         final m = jsonDecode(raw) as Map;
-        final p = '${m['value']}'.trim();
+        final p = '${m['value'] ?? m['phrase']}'.trim();
         if (!isValidPhrase(p)) continue;
         out.add(KeptPhrase(name: n, phrase: p, from: '${m['from'] ?? ''}', at: DateTime.tryParse('${m['at'] ?? ''}')));
       } catch (_) {}
@@ -67,10 +152,7 @@ abstract final class PhraseActs {
   /// choices gone. While records with funds are in flight only the phrase used last can be chosen: the
   /// released app's next start would open that one and drive every record with it.
   static Future<void> pick(PhraseChoice chosen, List<PhraseChoice> all) async {
-    if (!chosen.usedLast) {
-      final f = await inFlight();
-      if (f.isNotEmpty) throw FundsInFlight(f);
-    }
+    await gate(PhraseAct.pick, target: chosen.usedLast ? chosen.phrase : '');
     final names = await SecretStore.names();
     var i = 0;
     await SecretStore.commit(
@@ -86,8 +168,7 @@ abstract final class PhraseActs {
   /// Open a kept phrase instead of the current one, as one commit: the current phrase becomes a kept one.
   /// Refused while records with funds are in flight ([FundsInFlight] says which).
   static Future<void> openInstead(KeptPhrase k) async {
-    final f = await inFlight();
-    if (f.isNotEmpty) throw FundsInFlight(f);
+    await gate(PhraseAct.openInstead, target: k.phrase);
     final current = await SecretStore.read(StoreNames.phrase);
     await SecretStore.commit(
       writes: {
@@ -101,6 +182,7 @@ abstract final class PhraseActs {
 
   /// No current phrase (row 9): a kept phrase becomes the current one, as one commit.
   static Future<void> useKept(KeptPhrase k) async {
+    await gate(PhraseAct.useKept, target: k.phrase);
     await SecretStore.commit(writes: {StoreNames.phrase: k.phrase}, deletes: [k.name]);
     await WalletMarker.set();
   }
@@ -111,6 +193,7 @@ abstract final class PhraseActs {
   /// Removing the wallet: the current phrase and its lock setting only (the plugin's removeWallet); kept
   /// phrases stay, and the next start shows them.
   static Future<void> removeWallet() async {
+    await gate(PhraseAct.remove);
     await SecretStore.removeWallet();
     await WalletMarker.clear();
   }

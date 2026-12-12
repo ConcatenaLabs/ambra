@@ -43,8 +43,11 @@ class _StorageScreenState extends State<StorageScreen> {
     });
     try {
       await body();
+    } on FundsInFlight catch (f) {
+      if (mounted) setState(() => _note = f.sentence);
     } catch (e) {
-      if (mounted) setState(() => _note = 'That did not work: $e');
+      debugPrint('[store] an act on the storage screen failed: $e');
+      if (mounted) setState(() => _note = 'That did not finish. Nothing was changed; try again.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -58,7 +61,13 @@ class _StorageScreenState extends State<StorageScreen> {
   Future<void> _restore() => _run(() async {
         // Row 4: the earlier storage's files are first kept whole in a new store (as Continue without it
         // does), so restoring loses nothing they hold.
-        if (_row.number == 4) await SecretStart.runSafely(continueWithout: true);
+        if (_row.number == 4) {
+          final o = await SecretStart.runSafely(continueWithout: true);
+          if (o.row.number == 4 || o.row.number == 8) {
+            if (mounted) setState(() => _note = 'Ambra could not set up its storage on this phone yet, so there is nowhere to keep a phrase. Try again.');
+            return;
+          }
+        }
         await _setDamagedAside();
         if (mounted) await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const RecoverScreen()));
       });
@@ -95,7 +104,14 @@ class _StorageScreenState extends State<StorageScreen> {
   /// Shows a phrase from the earlier storage, read the import's own way, behind the device credential.
   Future<void> _showOldPhrase() => _run(() async {
         if (!await _repo.authenticate(reason: 'Show your recovery phrase')) return;
-        final read = await SecretStore.readPluginFiles();
+        // The earlier files on the phone, else the copies of them the store keeps.
+        Map<String, Object?> read;
+        try {
+          read = await SecretStore.readPluginFiles();
+          if (read['present'] != true) throw StateError('no files');
+        } catch (_) {
+          read = await SecretStore.readPluginFiles(fromStore: true);
+        }
         final phrases = <String>{
           for (final v in (read['values'] as List? ?? const []))
             if ((v as Map)['name'] == StoreNames.phrase && isValidPhrase('${v['value']}')) '${v['value']}',
@@ -126,6 +142,7 @@ class _StorageScreenState extends State<StorageScreen> {
     );
     if (ok != true) return;
     await _run(() async {
+      await PhraseActs.gate(PhraseAct.setUpAgain);
       await SecretStore.setStoreAside();
       await _repo.restart();
     });
@@ -148,6 +165,9 @@ class _StorageScreenState extends State<StorageScreen> {
   }
 
   String get _sentence => switch (_row.number) {
+        4 when widget.outcome.newStoreFailed => 'Ambra read its earlier storage but could not set up its new '
+            'storage on this phone. Nothing is lost: the earlier storage stays as it is. Try again, or restore your '
+            'wallet from its recovery phrase.',
         4 => 'Ambra could not read its earlier storage. Whatever it holds stays on this phone: try again, or '
             'restore your wallet from its recovery phrase.',
         8 when _row.acts.contains(Act.setUpAgain) => 'Ambra still cannot open its storage after a phone restart. '
@@ -170,7 +190,7 @@ class _StorageScreenState extends State<StorageScreen> {
         child: SafeArea(
           child: Column(children: [
             Expanded(
-              child: Padding(
+              child: SingleChildScrollView(
                 padding: const EdgeInsets.all(24),
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   const SizedBox(height: 28),
@@ -245,7 +265,8 @@ class _PickScreenState extends State<_PickScreen> {
         backgroundColor: Colors.transparent,
         body: AmbraBackground(
           child: SafeArea(
-            child: Padding(
+            // Scrollable: at the largest font the second wallet's card is below the screen.
+            child: SingleChildScrollView(
               padding: const EdgeInsets.all(24),
               child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                 const SizedBox(height: 28),

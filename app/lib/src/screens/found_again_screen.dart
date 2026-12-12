@@ -1,7 +1,7 @@
 // found_again_screen.dart: what the import brought over from the earlier storage but did not make live
 // (design §5.8). One card per record, every version of it on the card; nothing is acted on until the person
 // does. Resume makes a record live (never over a live one of the same id: an earlier copy of a live record
-// can only be kept); Dismiss hides a card and keeps its bytes until the wallet is removed.
+// can only be kept); Hide hides a card and keeps its bytes in Ambra's storage (Remove keeps them too).
 
 import 'dart:convert';
 import 'dart:io' show Platform;
@@ -27,6 +27,26 @@ class FoundRecord {
 
   /// Records that can hold refund or claim material: the person is told before Dismiss.
   bool get holdsFunds => StoreNames.tradeLists.containsKey(store) || store == StoreNames.crossChain || store == StoreNames.channelMoves || store == StoreNames.placedOrders || store.startsWith('ambra.xchain.reverse');
+}
+
+/// A record's title in words: its kind and a short form of its id; never a storage name.
+String recordTitle(String store, String id) {
+  const kinds = {
+    'ambra.subasset.buys': 'An asset purchase',
+    'ambra.subasset.sells': 'An asset sale',
+    'ambra.xrswaps': 'A bitcoin swap',
+    'ambra.bridges': 'A Lightning transfer',
+    'ambra.ln.takes': 'A Lightning swap',
+    'ambra.subswaps': 'A swap',
+    'ambra.dex.placed': 'A resting order',
+    'ambra.dex.receipts': 'A trade receipt',
+    'ambra.ln.channelMoves': 'A channel move',
+    'ambra.xchain.active': 'A cross-chain swap',
+    'ambra.xchain.reverse.active': 'An earlier reverse swap',
+    'ambra.xchain.reverse.orphaned': 'An earlier reverse swap',
+  };
+  final short = id.length <= 10 ? id : '${id.substring(0, 10)}…';
+  return '${kinds[store] ?? 'A record'} · $short';
 }
 
 /// The cards: found-again records grouped by store and id, without those dismissed.
@@ -190,8 +210,9 @@ class _FoundAgainScreenState extends State<FoundAgainScreen> {
         title: const Text('Hide this record?'),
         content: Text(warn
             ? 'This record may hold what is needed to claim or refund coins. It is hidden, not deleted: it stays '
-                'on this phone until the wallet is removed.'
-            : 'It is hidden, not deleted: it stays on this phone until the wallet is removed.'),
+                'in Ambra\'s storage on this phone, through Remove too, until the app\'s data is cleared.'
+            : 'It is hidden, not deleted: it stays in Ambra\'s storage on this phone, through Remove too, until '
+                'the app\'s data is cleared.'),
         actions: [
           TextButton(onPressed: () => Navigator.of(c).pop(false), child: const Text('Cancel')),
           TextButton(onPressed: () => Navigator.of(c).pop(true), child: const Text('Hide')),
@@ -225,7 +246,7 @@ class _FoundAgainScreenState extends State<FoundAgainScreen> {
               padding: const EdgeInsets.only(bottom: 12),
               child: AmbraCard(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                  Text('${e.key.$1} · ${e.key.$2}', style: AmbraText.body),
+                  Text(recordTitle(e.key.$1, e.key.$2), style: AmbraText.body),
                   const SizedBox(height: 8),
                   Text(
                     e.value.length == 1
@@ -243,10 +264,10 @@ class _FoundAgainScreenState extends State<FoundAgainScreen> {
               padding: const EdgeInsets.only(bottom: 12),
               child: AmbraCard(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                  Text('${e.key.$1} · ${e.key.$2}', style: AmbraText.body),
-                  for (final v in e.value) ...[
+                  Text(recordTitle(e.key.$1, e.key.$2), style: AmbraText.body),
+                  for (final (i, v) in e.value.indexed) ...[
                     const SizedBox(height: 8),
-                    Text(_step(v), style: AmbraText.sub),
+                    Text(_copy(v, i, e.value.length), style: AmbraText.sub),
                     const SizedBox(height: 6),
                     SecondaryButton(label: e.value.length > 1 ? 'Resume this copy' : 'Resume', onPressed: () => _resume(v)),
                   ],
@@ -260,14 +281,14 @@ class _FoundAgainScreenState extends State<FoundAgainScreen> {
     );
   }
 
-  /// A version's step, from the record's own state field.
-  String _step(FoundRecord v) {
+  /// A version, in words: which copy it is, and whether it reads.
+  String _copy(FoundRecord v, int i, int n) {
+    final which = n == 1 ? 'A copy from Ambra\'s earlier storage' : 'Copy ${i + 1} of $n from Ambra\'s earlier storage';
     try {
-      final m = jsonDecode(v.value) as Map;
-      final step = m['step'] ?? m['state'] ?? m['status'];
-      return step == null ? 'a copy from the earlier storage' : 'at step $step';
+      jsonDecode(v.value);
+      return which;
     } catch (_) {
-      return 'a copy that does not decode';
+      return '$which; it cannot be read, so it cannot be resumed';
     }
   }
 }
