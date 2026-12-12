@@ -221,7 +221,7 @@ class StoreCoreTest {
             try {
                 dying.commit(mapOf("ambra.mnemonic" to "P".toByteArray(), "kept.phrase.1" to "Q".toByteArray()), listOf("phrase.choice.1", "phrase.choice.2"))
                 fail("no kill at $cut")
-            } catch (_: RuntimeException) {}
+            } catch (_: Exception) {} // a kill while applying reaches the caller as "unavailable": the opening is closed
             // A cut commit leaves this opening closed: nothing reads a half-applied state in this process.
             if (dying.isOpen) assertTrue("a half state read in the same process at $cut", dying.names().let { it.toSet() == before.keys || it.toSet() == after.keys })
             val next = EnvelopeStore(dir, "a1", keys).apply { open() }

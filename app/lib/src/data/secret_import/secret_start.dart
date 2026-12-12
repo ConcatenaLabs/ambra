@@ -713,7 +713,7 @@ abstract final class SecretStart {
         // A phrase that does not read here may still read in the earlier files (or their kept copies).
         if (store == StoreState.opens && (phrase == PhraseState.damaged || choiceLost || (phrase == PhraseState.absent && kept))) {
           final copies = curNames.any((n) => n.startsWith(ImportNames.filePrefix));
-          oldPhrase = await _oldFilesHoldPhrase(fromStore: copies);
+          oldPhrase = (copies && await _oldFilesHoldPhrase(fromStore: true)) || await _oldFilesHoldPhrase(fromStore: false);
         }
       }
     }

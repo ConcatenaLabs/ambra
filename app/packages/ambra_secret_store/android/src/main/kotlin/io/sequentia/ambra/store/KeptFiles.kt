@@ -18,13 +18,15 @@ object KeptFiles {
     /** The files' bytes as the store keeps them. A copy that does not read is "could not read", never absent. */
     fun read(store: EnvelopeStore): Map<String, ByteArray> {
         val out = LinkedHashMap<String, ByteArray>()
-        if (store.entries().any { it.name == null && it.asideAt == null }) throw StoreUnavailable("a value of the store does not open")
+        val damaged = store.entries().any { it.name == null && it.asideAt == null }
         for (n in store.names().filter { it.startsWith(PREFIX) }) {
             when (val r = store.read(n)) {
                 is Read.Value -> out[n.removePrefix(PREFIX)] = PluginFormat.b64(String(r.bytes, Charsets.UTF_8))
                 else -> throw StoreUnavailable("the kept copy of ${n.removePrefix(PREFIX)} does not read")
             }
         }
+        // A value that does not open may be the data file's copy: without that copy, "could not read".
+        if (damaged && out.keys.none { it.startsWith(PluginFormat.DATA_FILE) }) throw StoreUnavailable("the earlier data file's copy may be the value that does not open")
         return out
     }
 

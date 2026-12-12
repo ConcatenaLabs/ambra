@@ -34,8 +34,8 @@ class FundsInFlight implements Exception {
   final List<String> records;
 
   /// The one sentence every refused act shows.
-  String get sentence => 'Not while trades are in progress. They are driven by the wallet open now; once they are '
-      'finished you can change it.\n\n${records.join('\n')}';
+  String get sentence => 'Not while trades are in progress. They continue with the wallet they were started with, and '
+      'no other wallet is opened, removed or replaced until they are finished.\n\n${records.join('\n')}';
   @override
   String toString() => 'FundsInFlight(${records.length})';
 }
