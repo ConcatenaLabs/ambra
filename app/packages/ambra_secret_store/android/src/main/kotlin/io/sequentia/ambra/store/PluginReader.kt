@@ -82,7 +82,7 @@ object PluginFiles {
      * One preferences document: each `<string>` by name, every other element kept as it is, and every
      * element's name in the document's own order.
      */
-    class Doc(val strings: Map<String, String>, val others: Map<String, String>, val order: List<String> = strings.keys + others.keys)
+    class Doc(val strings: Map<String, String>, val others: Map<String, String>, val order: List<String> = (strings.keys + others.keys).toList())
 
     /** The entries of one preferences document. Null when not a whole document. */
     fun parse(bytes: ByteArray): Doc? = try {
