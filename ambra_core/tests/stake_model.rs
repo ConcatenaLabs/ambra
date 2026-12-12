@@ -618,13 +618,12 @@ fn a_block_taken_back_at_each_step_of_a_membership() {
     }
 }
 
-/// The two reviews' sequences, as cases.
+/// One review's sequence: a restored phone after 65 joins and leaves, its membership a move, the
+/// other phone's leave waiting in the mempool, its pool not on the board.
 #[test]
-fn the_reviews_sequences() {
+fn a_restored_phone_after_65_joins_its_membership_a_move_and_a_leave_waiting() {
     let k = key(1);
     let pools: Vec<Vec<u8>> = (10..18).map(key).collect();
-    // One reading: a restored phone after 65 joins and leaves, its membership a move, the other
-    // phone's leave waiting in the mempool. Its pool is not on the board.
     {
         let chain = Arc::new(Mutex::new(Chain::new()));
         let url = serve(chain.clone());
@@ -645,7 +644,14 @@ fn the_reviews_sequences() {
         let got = check(&chain, &url, &k, &mut None, &pools[..3], "65 joins, a move, a leave waiting, restored");
         assert!(matches!(got, Reading::Stands { live: Some(_), step_waiting: true, .. }), "{got:?}");
     }
-    // The other reading: in force long ago, 30 payouts since, a join of another device waiting.
+}
+
+/// The other review's sequence: in force long ago, 30 payouts at the staking address since, another
+/// device's join waiting.
+#[test]
+fn in_force_long_ago_30_payouts_since_and_a_join_waiting() {
+    let k = key(1);
+    let pools: Vec<Vec<u8>> = (10..18).map(key).collect();
     {
         let chain = Arc::new(Mutex::new(Chain::new()));
         let url = serve(chain.clone());
@@ -662,7 +668,13 @@ fn the_reviews_sequences() {
         let got = check_with(&chain, &url, &k, &mut None, false, &pools[..3], "in force, 30 payouts, a join waiting");
         assert!(matches!(got, Reading::Stands { live: Some(_), joins: 1, .. }), "{got:?}");
     }
-    // A mined record, a join waiting and another device's move waiting: the move first (row 2).
+}
+
+/// A mined record, a join waiting and another device's move waiting: the move first (row 2).
+#[test]
+fn a_record_a_join_and_a_move_waiting_the_move_first() {
+    let k = key(1);
+    let pools: Vec<Vec<u8>> = (10..18).map(key).collect();
     {
         let chain = Arc::new(Mutex::new(Chain::new()));
         let url = serve(chain.clone());
@@ -676,8 +688,14 @@ fn the_reviews_sequences() {
         let got = check(&chain, &url, &k, &mut None, &pools, "a record, a join and a move waiting");
         assert!(matches!(got, Reading::Stands { live: Some(_), step_waiting: true, joins: 1 }), "{got:?}");
     }
-    // A record whose block is taken back, read by a device that remembers it: the record is not in
-    // a block now, and the reading says so.
+}
+
+/// A record whose block is taken back, read by a device that remembers it: not in a block now, and
+/// the reading says so.
+#[test]
+fn a_remembered_record_whose_block_was_taken_back() {
+    let k = key(1);
+    let pools: Vec<Vec<u8>> = (10..18).map(key).collect();
     {
         let chain = Arc::new(Mutex::new(Chain::new()));
         let url = serve(chain.clone());
@@ -689,6 +707,7 @@ fn the_reviews_sequences() {
         assert!(matches!(got, Reading::Stands { live: None, .. }), "{got:?}");
     }
 }
+
 
 
 /// An explorer answer that cannot be read is never "in no pool": a missing `spent`, a list that is

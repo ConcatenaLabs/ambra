@@ -11,8 +11,8 @@
           "payIns": [
             "2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1"
           ],
-          "signer": "0378d88ffdfff7b5f72d0eaa2c670a86260593d84bb888be2766997532f5f5fab5",
-          "txid": "35f6e5a8023813a01068bad35dc7729f2a13e6e38c1df00028f61a841b48e3d7"
+          "signer": "02660bd6771561736836f09288c397a857398abed688d78a8ee06d0fe83b90bb1a",
+          "txid": "2aa436fd5e58fa9a94746e8efb1edd4a22fb8c707a479028367befd98e5b5d46"
         }
       ],
       "inBlock": {
@@ -20,8 +20,11 @@
       },
       "phase": "payment_held",
       "read": {
+        "joins": [],
+        "leaving": null,
         "live": null,
         "records": [],
+        "statementsFrom": 1,
         "tip": 3,
         "waiting": null
       },
@@ -34,7 +37,7 @@
           true,
           false
         ],
-        "35f6e5a8023813a01068bad35dc7729f2a13e6e38c1df00028f61a841b48e3d7": [
+        "2aa436fd5e58fa9a94746e8efb1edd4a22fb8c707a479028367befd98e5b5d46": [
           false,
           false
         ]
@@ -62,8 +65,8 @@
           "payIns": [
             "2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1"
           ],
-          "signer": "0202df922d842567558e2287ba8d8a2dae49c3302b2215618b8bf8cc58db9efd06",
-          "txid": "c55e952428e3c2707fef135897a3a72d1ac2c80d01ca1112834c17ad599222ff"
+          "signer": "03deb5051aac233d6186131f12c89af2a75f300eacd2755a89985cca8da76603d9",
+          "txid": "b332ac05a00d49c6f13aad04fe3891bf1f629d69b0bb891522263d62f3e91202"
         }
       ],
       "inBlock": {
@@ -71,8 +74,11 @@
       },
       "phase": "again_lost",
       "read": {
+        "joins": [],
+        "leaving": null,
         "live": null,
         "records": [],
+        "statementsFrom": 1,
         "tip": 3,
         "waiting": null
       },
@@ -85,11 +91,11 @@
           true,
           false
         ],
-        "35f6e5a8023813a01068bad35dc7729f2a13e6e38c1df00028f61a841b48e3d7": [
+        "2aa436fd5e58fa9a94746e8efb1edd4a22fb8c707a479028367befd98e5b5d46": [
           false,
           false
         ],
-        "c55e952428e3c2707fef135897a3a72d1ac2c80d01ca1112834c17ad599222ff": [
+        "b332ac05a00d49c6f13aad04fe3891bf1f629d69b0bb891522263d62f3e91202": [
           false,
           false
         ]
@@ -111,8 +117,11 @@
       "inBlock": {},
       "phase": "payment_left",
       "read": {
+        "joins": [],
+        "leaving": null,
         "live": null,
         "records": [],
+        "statementsFrom": 1,
         "tip": 3,
         "waiting": null
       },
@@ -125,11 +134,11 @@
           false,
           false
         ],
-        "35f6e5a8023813a01068bad35dc7729f2a13e6e38c1df00028f61a841b48e3d7": [
+        "2aa436fd5e58fa9a94746e8efb1edd4a22fb8c707a479028367befd98e5b5d46": [
           false,
           false
         ],
-        "c55e952428e3c2707fef135897a3a72d1ac2c80d01ca1112834c17ad599222ff": [
+        "b332ac05a00d49c6f13aad04fe3891bf1f629d69b0bb891522263d62f3e91202": [
           false,
           false
         ]
@@ -143,8 +152,11 @@
       },
       "phase": "way_out_mined",
       "read": {
+        "joins": [],
+        "leaving": null,
         "live": null,
         "records": [],
+        "statementsFrom": 1,
         "tip": 4,
         "waiting": null
       },
@@ -157,17 +169,17 @@
           false,
           false
         ],
-        "35f6e5a8023813a01068bad35dc7729f2a13e6e38c1df00028f61a841b48e3d7": [
+        "2aa436fd5e58fa9a94746e8efb1edd4a22fb8c707a479028367befd98e5b5d46": [
+          false,
+          false
+        ],
+        "b332ac05a00d49c6f13aad04fe3891bf1f629d69b0bb891522263d62f3e91202": [
           false,
           false
         ],
         "c1e52c8dad49b40d5a4423e017b1ab5f6211b9a03ba57c27f1aeed0275b361bc": [
           true,
           true
-        ],
-        "c55e952428e3c2707fef135897a3a72d1ac2c80d01ca1112834c17ad599222ff": [
-          false,
-          false
         ]
       },
       "steps": []
@@ -179,8 +191,11 @@
       },
       "phase": "later",
       "read": {
+        "joins": [],
+        "leaving": null,
         "live": null,
         "records": [],
+        "statementsFrom": 1,
         "tip": 7,
         "waiting": null
       },
@@ -193,17 +208,17 @@
           false,
           false
         ],
-        "35f6e5a8023813a01068bad35dc7729f2a13e6e38c1df00028f61a841b48e3d7": [
+        "2aa436fd5e58fa9a94746e8efb1edd4a22fb8c707a479028367befd98e5b5d46": [
+          false,
+          false
+        ],
+        "b332ac05a00d49c6f13aad04fe3891bf1f629d69b0bb891522263d62f3e91202": [
           false,
           false
         ],
         "c1e52c8dad49b40d5a4423e017b1ab5f6211b9a03ba57c27f1aeed0275b361bc": [
           true,
           true
-        ],
-        "c55e952428e3c2707fef135897a3a72d1ac2c80d01ca1112834c17ad599222ff": [
-          false,
-          false
         ]
       },
       "steps": []

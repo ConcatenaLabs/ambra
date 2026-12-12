@@ -7,8 +7,11 @@
       },
       "phase": "found",
       "read": {
+        "joins": [],
+        "leaving": null,
         "live": null,
         "records": [],
+        "statementsFrom": 1,
         "tip": 3,
         "waiting": null
       },
@@ -37,24 +40,27 @@
     {
       "add": [],
       "inBlock": {
-        "90a17a003a966a89803cdff07943dbb4a4337ec5e2c1c359734abe8ba991a3fb|b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af:0": true,
+        "9ad8ec06da9490a284e3ef44cfb3806ca1f5bc225096d4ee3550207143fdb4d4|b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af:0": true,
         "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af|2f5e8f2ab09e243adf9c649ee3da055b5d5741c82d06c1b7333e4cccb26155d5:1": true
       },
       "phase": "record_mined_then_leave",
       "read": {
+        "joins": [],
+        "leaving": null,
         "live": null,
         "records": [
-          "90a17a003a966a89803cdff07943dbb4a4337ec5e2c1c359734abe8ba991a3fb"
+          "9ad8ec06da9490a284e3ef44cfb3806ca1f5bc225096d4ee3550207143fdb4d4"
         ],
+        "statementsFrom": 1,
         "tip": 5,
         "waiting": null
       },
       "spender": {
         "2f5e8f2ab09e243adf9c649ee3da055b5d5741c82d06c1b7333e4cccb26155d5:1": "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af",
-        "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af:0": "90a17a003a966a89803cdff07943dbb4a4337ec5e2c1c359734abe8ba991a3fb"
+        "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af:0": "9ad8ec06da9490a284e3ef44cfb3806ca1f5bc225096d4ee3550207143fdb4d4"
       },
       "status": {
-        "90a17a003a966a89803cdff07943dbb4a4337ec5e2c1c359734abe8ba991a3fb": [
+        "9ad8ec06da9490a284e3ef44cfb3806ca1f5bc225096d4ee3550207143fdb4d4": [
           true,
           true
         ],

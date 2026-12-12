@@ -7,8 +7,11 @@
       },
       "phase": "found",
       "read": {
+        "joins": [],
+        "leaving": null,
         "live": null,
         "records": [],
+        "statementsFrom": 0,
         "tip": 3,
         "waiting": null
       },
@@ -38,25 +41,28 @@
       "add": [],
       "inBlock": {
         "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12|2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1": true,
-        "59b0162ed80881f7bf40a96e6146ebecbfedecafdc45683b126d4cacfe1878c3|068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0": true
+        "45fc35a67bdd36303d4f4a4a005f2a5bd697fe036aa7a252440e20c7003b519d|068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0": true
       },
       "phase": "record_mined",
       "read": {
+        "joins": [],
+        "leaving": null,
         "live": {
           "confirmed": true,
-          "signer": "03cb572fad6d8c11b6491fd2e24dc5c9bfe6cdd8e73c96385c888edd3560cfc354",
-          "txid": "59b0162ed80881f7bf40a96e6146ebecbfedecafdc45683b126d4cacfe1878c3",
+          "signer": "02878104526b123b33b731c1bee3c02f141aa6baef06f8869954bc6dfd886f7255",
+          "txid": "45fc35a67bdd36303d4f4a4a005f2a5bd697fe036aa7a252440e20c7003b519d",
           "value": 100000,
           "vout": 0
         },
         "records": [
-          "59b0162ed80881f7bf40a96e6146ebecbfedecafdc45683b126d4cacfe1878c3"
+          "45fc35a67bdd36303d4f4a4a005f2a5bd697fe036aa7a252440e20c7003b519d"
         ],
+        "statementsFrom": 0,
         "tip": 4,
         "waiting": null
       },
       "spender": {
-        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0": "59b0162ed80881f7bf40a96e6146ebecbfedecafdc45683b126d4cacfe1878c3",
+        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0": "45fc35a67bdd36303d4f4a4a005f2a5bd697fe036aa7a252440e20c7003b519d",
         "2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1": "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12"
       },
       "status": {
@@ -64,7 +70,7 @@
           true,
           true
         ],
-        "59b0162ed80881f7bf40a96e6146ebecbfedecafdc45683b126d4cacfe1878c3": [
+        "45fc35a67bdd36303d4f4a4a005f2a5bd697fe036aa7a252440e20c7003b519d": [
           true,
           true
         ]

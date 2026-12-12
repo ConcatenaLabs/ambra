@@ -3,68 +3,74 @@
     {
       "add": [],
       "inBlock": {
-        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12|2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1": false
+        "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af|2f5e8f2ab09e243adf9c649ee3da055b5d5741c82d06c1b7333e4cccb26155d5:1": false
       },
       "phase": "found",
       "read": {
+        "joins": [],
+        "leaving": null,
         "live": null,
         "records": [],
+        "statementsFrom": 1,
         "tip": 3,
         "waiting": null
       },
       "spender": {
-        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0": null,
-        "2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1": "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12"
+        "2f5e8f2ab09e243adf9c649ee3da055b5d5741c82d06c1b7333e4cccb26155d5:1": "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af",
+        "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af:0": null
       },
       "status": {
-        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12": [
+        "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af": [
           true,
           false
         ]
       },
       "steps": [
         {
-          "coin": "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0",
+          "coin": "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af:0",
           "kind": "payment",
           "payIns": [
-            "2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1"
+            "2f5e8f2ab09e243adf9c649ee3da055b5d5741c82d06c1b7333e4cccb26155d5:1"
           ],
           "signer": null,
-          "txid": "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12"
+          "txid": "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af"
         }
       ]
     },
     {
       "add": [],
       "inBlock": {
-        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12|2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1": true,
-        "d2aa89caee8650f7290d70ff6bb0785f0a49de0876820b574f72b2dad96fedb9|068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0": true
+        "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af|2f5e8f2ab09e243adf9c649ee3da055b5d5741c82d06c1b7333e4cccb26155d5:1": true,
+        "b578dca4865f1f5006051179d975e6ac1527405a1be7ac3ad066808d596ab85a|b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af:0": true
       },
       "phase": "record_mined",
       "read": {
+        "joins": [],
+        "leaving": null,
         "live": {
           "confirmed": true,
-          "signer": "0302a705353e8e0595e2636fa5a9fccf826573232192db5e44623b18cf3e539976",
-          "txid": "d2aa89caee8650f7290d70ff6bb0785f0a49de0876820b574f72b2dad96fedb9",
+          "signer": "03ee0f12a9bccd92909863ec4f223df7ce76940a1e8df0c369102cfed068765bcc",
+          "txid": "b578dca4865f1f5006051179d975e6ac1527405a1be7ac3ad066808d596ab85a",
           "value": 100000,
           "vout": 0
         },
         "records": [
-          "d2aa89caee8650f7290d70ff6bb0785f0a49de0876820b574f72b2dad96fedb9"
+          "b578dca4865f1f5006051179d975e6ac1527405a1be7ac3ad066808d596ab85a"
         ],
+        "statementsFrom": 1,
         "tip": 4,
         "waiting": null
       },
       "spender": {
-        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0": "d2aa89caee8650f7290d70ff6bb0785f0a49de0876820b574f72b2dad96fedb9",
-        "2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1": "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12"
+        "2f5e8f2ab09e243adf9c649ee3da055b5d5741c82d06c1b7333e4cccb26155d5:1": "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af",
+        "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af:0": "b578dca4865f1f5006051179d975e6ac1527405a1be7ac3ad066808d596ab85a"
       },
       "status": {
-        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12": [
+        "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af": [
           true,
           true
         ],
-        "d2aa89caee8650f7290d70ff6bb0785f0a49de0876820b574f72b2dad96fedb9": [
+        "b578dca4865f1f5006051179d975e6ac1527405a1be7ac3ad066808d596ab85a": [
           true,
           true
         ]

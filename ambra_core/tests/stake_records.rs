@@ -753,6 +753,18 @@ fn answer(rpc_port: u16, mut stream: TcpStream) -> std::io::Result<()> {
     }
     let mut body = vec![0u8; length];
     reader.read_exact(&mut body)?;
+    // The wallet's scan (raw transactions, block headers, address histories) is the kit's stand-in's,
+    // passed on byte for byte.
+    if method == "GET" && (path.ends_with("/raw") || path.ends_with("/header") || path.starts_with("/address/")) {
+        if let Some(base) = scan_fallbacks().lock().unwrap().get(&rpc_port).cloned() {
+            let (code, bytes) = match reqwest::blocking::get(format!("{base}{path}")) {
+                Ok(r) => (r.status().as_u16(), r.bytes().map(|b| b.to_vec()).unwrap_or_default()),
+                Err(_) => (502, vec![]),
+            };
+            stream.write_all(format!("HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len()).as_bytes())?;
+            return stream.write_all(&bytes);
+        }
+    }
     let (status, text) = route(rpc_port, &method, &path, &String::from_utf8_lossy(&body));
     let reply = format!(
         "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
