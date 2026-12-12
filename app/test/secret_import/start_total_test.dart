@@ -48,7 +48,9 @@ class FDir {
 class FPlugin {
   St state = St.fine;
   List<(String, bool)> phrases = [(kPhraseA, true)];
-  String token() => jsonEncode({'p': [for (final (p, e) in phrases) [p, e]]});
+  Map<String, String> other = {};
+  String fp = 'h';
+  String token() => jsonEncode({'p': [for (final (p, e) in phrases) [p, e]], 'o': other});
 }
 
 class Phone {
@@ -111,6 +113,7 @@ class Fake {
       'espOpens': true,
       'values': [
         for (final x in t['p'] as List) {'name': StoreNames.phrase, 'esp': x[1], 'value': x[0], 'moved': true},
+        for (final x in ((t['o'] as Map?) ?? const {}).entries) {'name': x.key, 'esp': true, 'value': x.value, 'moved': true},
       ],
       'unread': [],
       'mirrors': {},
@@ -143,7 +146,7 @@ class Fake {
       case 'pluginFileCount':
         return p.plugin == null || p.plugin!.state == St.absent ? 0 : 1;
       case 'pluginFingerprints':
-        return {'FlutterSecureStorage.xml': p.plugin == null || p.plugin!.state == St.absent ? 'absent' : 'h'};
+        return {'FlutterSecureStorage.xml': p.plugin == null || p.plugin!.state == St.absent ? 'absent' : p.plugin!.fp};
       case 'readPluginFiles':
         return _plugin(a['fromStore'] == true);
       case 'importCommit':
@@ -458,6 +461,51 @@ Phone _copyOf(Phone Function() make, List<(String, St)> set) {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   debugPrint = (String? message, {int? wrapWidth}) {};
+
+  group('what is brought in later', () {
+    setUp(() {
+      PhraseActs.inFlight = _inFlight;
+    });
+    test('a part that now reads: its leaf values with no live copy become live', () async {
+      final p = _fallback();
+      p.plugin!.other = {StoreNames.leafPassword: 'pw-late', StoreNames.leafOperator: '{"op":"late"}'};
+      p.current!.v[_copy] = p.plugin!.token();
+      final o = await onPhone(p, () => SecretStart.run());
+      expect(o.row.number, 13);
+      expect(p.current!.v[StoreNames.leafPassword], 'pw-late');
+      expect(p.current!.v[StoreNames.leafOperator], '{"op":"late"}');
+    });
+    test('another store that opens: its live trades are listed as found again', () async {
+      final p = _onePhrase();
+      p.dirs.firstWhere((d) => d.kind == 'aside').v[_trades] = '[{"id":"t9","state":"paying"}]';
+      final o = await onPhone(p, () => SecretStart.run());
+      expect(o.row.number, 13);
+      final found = p.current!.v.entries.where((e) => e.key.startsWith(ImportNames.foundPrefix)).map((e) => jsonDecode(e.value) as Map).toList();
+      expect(found.any((m) => m['store'] == _trades && m['id'] == 't9'), isTrue);
+    });
+    test('another store with a value that does not read: brought in, never marked whole', () async {
+      final p = _onePhrase();
+      final aside = p.dirs.firstWhere((d) => d.kind == 'aside');
+      aside.v['found.7.ambra.subswaps'] = 'x';
+      aside.damaged.add('found.7.ambra.subswaps');
+      await onPhone(p, () => SecretStart.run());
+      final mark = jsonDecode(p.current!.v['${ImportNames.absorbedPrefix}aside.1']!) as Map;
+      expect(mark['complete'], isFalse);
+      expect(p.current!.v.values.any((v) => v.contains(kPhraseC)), isTrue, reason: 'its phrase is kept all the same');
+    });
+    test('the earlier files changed after the import: read again, once', () async {
+      final p = _onePhrase();
+      p.plugin!
+        ..phrases = [(kPhraseA, true), (kPhraseC, false)]
+        ..fp = 'h2';
+      final o = await onPhone(p, () => SecretStart.run());
+      expect(o.row.number, 13);
+      expect(p.current!.v[ImportNames.seen], isNotNull);
+      final before = {...p.current!.v};
+      await onPhone(p, () => SecretStart.run());
+      expect(p.current!.v, before, reason: 'nothing brought in twice');
+    });
+  });
 
   test('every thing the start reads, fine, absent, damaged or unreadable, singly and in pairs, on three phones', () async {
     PhraseActs.inFlight = _inFlight;
