@@ -279,7 +279,7 @@ void main() {
       final start = p.nextStart();
       expect(out.current['ambra.refccy'], 'EUR');
       expect(out.current['ambra.refccy'], start.refCurrency);
-      expect(out.liveIds('ambra.ln.channelMoves'), isEmpty);
+      expect(out.liveIds('ambra.ln.channelMoves'), {'m1'});
       expect(out.liveIds('ambra.ln.channelMoves').isNotEmpty, start.records['ambra.ln.channelMoves']?.isNotEmpty ?? false);
     });
 
