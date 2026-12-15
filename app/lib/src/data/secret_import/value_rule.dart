@@ -431,8 +431,9 @@ void _sortOthers(ImportResult out, String store, Map<String, Map<String, dynamic
 void _tradeList(ImportSources s, ImportResult out, String list, String legacy, Map<String, String> visibleR) {
   final r = visibleR[list], m = s.m[list];
   final rHolds = r != null && r.isNotEmpty;
+  final rUnreadHere = s.rUnread.contains(list) && (!s.espOpens || s.rNotMoved.contains(list));
   final base = rHolds ? r : (_adoptable(m) ? m : null);
-  final baseOk = base == null || _isList(base);
+  final baseOk = base == null ? !rUnreadHere : _isList(base);
   Map<String, dynamic>? leg;
   final lr = visibleR[legacy];
   if (lr != null && lr.isNotEmpty) {

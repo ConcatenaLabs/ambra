@@ -108,8 +108,18 @@ abstract final class PhraseActs {
       } catch (_) {}
     }
     final copies = (await SecretStore.names()).any((n) => n.startsWith(ImportNames.filePrefix));
-    final read = await SecretStore.readPluginFiles(fromStore: copies);
-    if (read['present'] != true) return null;
+    Map<String, Object?>? read;
+    if (copies) {
+      try {
+        final fromStore = await SecretStore.readPluginFiles(fromStore: true);
+        if (fromStore['present'] == true) read = fromStore;
+      } catch (_) {}
+    }
+    if (read == null) {
+      final onPhone = await SecretStore.readPluginFiles(fromStore: false);
+      if (onPhone['present'] == true) read = onPhone;
+    }
+    if (read == null) return null;
     final r = applyValueRule(sourcesFrom(read));
     final live = r.current[StoreNames.phrase];
     if (live != null) return live.trim();

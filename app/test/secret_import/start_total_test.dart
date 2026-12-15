@@ -62,6 +62,8 @@ class Phone {
   St boot = St.fine;
   int bootCount = 1;
   int startNo = 0;
+  bool readOtherThrows = false;
+  bool readPhraseThrows = false;
   final writtenOver = <String>[];
 
   FDir? get current {
@@ -165,6 +167,7 @@ class Fake {
       case 'read':
         final c = _cur();
         final n = a['name'] as String;
+        if (n == StoreNames.phrase && p.readPhraseThrows) throw _e('unavailable');
         if (c.damaged.contains(n)) throw _e('damaged');
         if (p.fails(c.failing[n] ?? St.fine)) throw _e('unavailable');
         return c.v[n];
@@ -215,6 +218,7 @@ class Fake {
         c.kind = 'aside';
         return c.n;
       case 'readOtherStore':
+        if (p.readOtherThrows) throw _e('unavailable');
         final d = p.dirs.where((d) => d.name == a['dir']).firstOrNull;
         if (d == null || !_opens(d)) return null;
         return {
@@ -517,6 +521,31 @@ void main() {
       final before = {...p.current!.v};
       await onPhone(p, () => SecretStart.run());
       expect(p.current!.v, before, reason: 'nothing brought in twice');
+    });
+    test('bringing another store in that throws mid-read does not fail the start', () async {
+      final p = _onePhrase()..readOtherThrows = true;
+      final o = await onPhone(p, () => SecretStart.run());
+      expect(o.row.number, 13);
+    });
+    test('choices whose values do not decode as phrases still count among the kept things, never plain Create', () async {
+      final p = _twoPhrases();
+      p.current!.v['${ImportNames.choicePrefix}1'] = '{"phrase":"not words"}';
+      p.current!.v['${ImportNames.choicePrefix}2'] = 'not json';
+      final o = await onPhone(p, () => SecretStart.run());
+      expect(o.row.number, 9);
+      expect(o.row.acts, contains(Act.showPhraseFromOldStorage));
+      expect(o.row.acts, isNot(contains(Act.create)));
+    });
+    test('a phrase whose read fails after the store listed its names is row 8, never absent', () async {
+      final p = Phone()
+        ..plugin = FPlugin()
+        ..readPhraseThrows = true;
+      p.dirs.add(FDir('secure', 1, {
+        StoreNames.phrase: kPhraseA,
+        ImportNames.done: '{"files":{"FlutterSecureStorage.xml":"h"}}',
+      }));
+      final o = await onPhone(p, () => SecretStart.run());
+      expect(o.row.number, 8);
     });
   });
 

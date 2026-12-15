@@ -322,6 +322,18 @@ void main() {
       expect(await TradeSlots.refusalIfFull(), isNull, reason: 'once the stores read, the slot is free again');
     });
 
+    test('a subswap list alone that failed to read during prime refuses a new trade until it reads', () async {
+      fake.data['ambra.subswaps'] = '{not a json array';
+      await SubswapStore.primeInFlight();
+      expect(SubswapStore.primed, isTrue);
+      expect(SubswapStore.primeErrored, isTrue);
+      final msg = await TradeSlots.refusalIfFull();
+      expect(msg, isNotNull);
+      expect(msg, contains('could not all be read'));
+      fake.data.remove('ambra.subswaps');
+      expect(await TradeSlots.refusalIfFull(), isNull);
+    });
+
     test('a list of Lightning takes that cannot be read throws: never "no takes"', () async {
       fake.throwOnRead = true;
       await expectLater(LnTakeStore.loadAll(), throwsA(anything));

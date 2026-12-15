@@ -214,14 +214,15 @@ class ReleasedPhone {
         ...badUnread,
       ]);
     }
-    final reached = _reached().toSet();
+    final order = _moveOrder();
+    final stop = order.indexWhere(r.bad.contains);
     return ImportSources(
       e: {...e},
       r: readable,
       m: {...m},
       unread: badUnread,
       rUnread: {...r.bad},
-      rNotMoved: {for (final n in r.keys) if (!reached.contains(n)) n},
+      rNotMoved: stop < 0 ? const {} : order.sublist(stop).toSet(),
     );
   }
 
@@ -291,10 +292,10 @@ class ReleasedPhone {
         } else {
           final mm = m[list];
           final d = mm == null || mm.isEmpty ? null : jsonDecode(mm);
-          arr = d is List && d.isNotEmpty ? d : [];
+          arr = d is List && d.isNotEmpty ? d : (rThrew ? null : []);
         }
       } catch (_) {
-        arr = !rThrew && rl != null && rl.isNotEmpty ? null : [];
+        arr = rThrew || (rl != null && rl.isNotEmpty) ? null : [];
       }
       if (arr == null) continue;
       String? lr;

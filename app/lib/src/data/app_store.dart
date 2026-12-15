@@ -65,10 +65,11 @@ class SecretStoreAppStore implements AppStore {
   @override
   Future<void> setAside(String name) async {
     try {
-      await SecretStore.setValueAside(name);
-    } on SecretStoreException catch (e) {
-      if (e.error != SecretStoreError.failed) rethrow; // "failed": nothing there to set aside
+      if (await SecretStore.read(name) == null) return;
+    } on SecretStoreException {
+      // Damaged or unavailable: the value exists on disk and is renamed aside below.
     }
+    await _guard(name, () => SecretStore.setValueAside(name));
   }
 }
 

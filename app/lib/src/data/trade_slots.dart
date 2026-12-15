@@ -480,7 +480,7 @@ class TradeSlots {
       unread = true;
     }
     try {
-      n += SubswapStore.primed
+      n += SubswapStore.primed && !SubswapStore.primeErrored
           ? SubswapStore.activeCount
           : (await SubswapStore.loadAll()).where((r) => !r.terminal).length;
     } catch (_) {

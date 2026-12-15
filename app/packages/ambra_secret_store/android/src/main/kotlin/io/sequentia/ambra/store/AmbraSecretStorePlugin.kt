@@ -199,7 +199,7 @@ class AmbraSecretStorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                         val held = s?.let {
                             try {
                                 holds(it)
-                            } catch (_: StoreUnavailable) {
+                            } catch (_: Exception) {
                                 null
                             }
                         }

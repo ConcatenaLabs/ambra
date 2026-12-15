@@ -277,8 +277,22 @@ void main() {
       final out = _import(p);
       _holds(p, out);
       final start = p.nextStart();
+      expect(out.current['ambra.refccy'], 'EUR');
       expect(out.current['ambra.refccy'], start.refCurrency);
+      expect(out.liveIds('ambra.ln.channelMoves'), isEmpty);
       expect(out.liveIds('ambra.ln.channelMoves').isNotEmpty, start.records['ambra.ln.channelMoves']?.isNotEmpty ?? false);
+    });
+
+    test('a readable trade list that does not decrypt without a plain-file rescue does not adopt an older single record', () {
+      final p = ReleasedPhone()
+        ..legacyWrite(_subswaps, 'c')
+        ..upsert(_subswaps, 'a', kill: 'between')
+        ..corruptR(_subswaps)
+        ..loseMasterKey();
+      final out = _import(p);
+      _holds(p, out);
+      expect(out.liveIds(_subswaps), isEmpty);
+      expect(out.foundAgain.map((k) => k.id), contains('c'));
     });
 
     test('placed orders, channel moves, the cross-chain record: the released start shows none; all found again', () {

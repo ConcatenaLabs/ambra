@@ -240,4 +240,28 @@ class ImportReaderTest {
         // No cipher at all: nothing moves.
         assertEquals(emptySet<String>(), ReleasedMove.moved(PluginFiles.Doc(f.entries, emptyMap()), null))
     }
+
+    @Test fun an_unparseable_data_file_fails_the_import_and_an_unparseable_key_file_marks_readable_entries_unread() {
+        try {
+            AndroidReader.read("io.sequentia.ambra", mapOf("FlutterSecureStorage.xml" to "<map><string".toByteArray()))
+            fail("an unparseable data file returned as empty")
+        } catch (_: ImportFailed) {}
+        val f = fixture(emptyMap(), mapOf("ambra.node.origin" to "https://own.example"))
+        val xml = buildString {
+            append("<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n")
+            for ((k, v) in f.entries) if (k.startsWith(prefix)) append("    <string name=\"$k\">$v</string>\n")
+            append("</map>\n")
+        }
+        val read = AndroidReader.read(
+            "io.sequentia.ambra",
+            mapOf(
+                "FlutterSecureStorage.xml" to xml.toByteArray(),
+                "FlutterSecureKeyStorage.xml" to "<map><broken".toByteArray(),
+            ),
+        )
+        assertTrue(read.present)
+        val u = read.found.single() as Found.Unread
+        assertEquals("ambra.node.origin", u.name)
+        assertEquals("the key file does not parse", u.why)
+    }
 }

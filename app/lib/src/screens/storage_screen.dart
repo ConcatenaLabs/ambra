@@ -55,7 +55,9 @@ class _StorageScreenState extends State<StorageScreen> {
 
   /// A damaged phrase is renamed aside (kept, never deleted) before another phrase is written over its name.
   Future<void> _setDamagedAside() async {
-    if (_facts.phrase == PhraseState.damaged) await SecretStore.setValueAside(StoreNames.phrase);
+    if (_facts.phrase == PhraseState.damaged && (await StoreRead.of(StoreNames.phrase)).state != ReadState.absent) {
+      await SecretStore.setValueAside(StoreNames.phrase);
+    }
   }
 
   Future<void> _restore() => _run(() async {
