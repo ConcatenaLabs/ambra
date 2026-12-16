@@ -403,33 +403,54 @@ bool busyFrom(PoolState s) {
 
 /// [readIdle] from the node: the pool board, the stakes (read afresh), where this wallet stands
 /// with pools. The parts a test replaces: the HTTP [client], how the stakes are read again
-/// ([refreshHoldings]), and the pool state.
+/// ([refreshHoldings]), and the pool state. When [expectedGen] is given and no longer matches
+/// [StakeHoldings.generation], bails with [IdleUnread] without reading or mutating [StakeHoldings].
 Future<IdleReading> readIdleLive(
   String mnemonic, {
   http.Client? client,
   Future<void> Function()? refreshHoldings,
   Future<PoolState> Function(List<String> probes)? poolState,
-}) {
+  int? expectedGen,
+}) async {
   final h = StakeHoldings.instance;
+  void checkGen() {
+    if (expectedGen != null && h.generation != expectedGen) {
+      throw IdleUnread('your stakes');
+    }
+  }
+  checkGen();
   Future<http.Response> get(Uri u, [Map<String, String>? headers]) =>
       (client == null ? http.get(u, headers: headers) : client.get(u, headers: headers));
-  return readIdle(
-    board: () async => boardFrom(await get(Uri.parse(Backend.pools)).timeout(const Duration(seconds: 20))),
+  final reading = await readIdle(
+    board: () async {
+      checkGen();
+      return boardFrom(await get(Uri.parse(Backend.pools)).timeout(const Duration(seconds: 20)));
+    },
     holdings: () async {
-      await (refreshHoldings ?? () => h.refresh(mnemonic, force: true, readDelegation: false))();
+      checkGen();
+      await (refreshHoldings ??
+          () => h.refresh(mnemonic, force: true, readDelegation: false, expectedGen: expectedGen))();
+      checkGen();
       return holdingsFrom(h);
     },
     hints: () async {
+      checkGen();
       final p = await SharedPreferences.getInstance();
       return p.getStringList(StakeHoldings.hintKey) ?? const <String>[];
     },
-    poolState: (probes) async => busyFrom(await (poolState ?? (probes) => readPoolStateLive(mnemonic, probes))(probes)),
+    poolState: (probes) async {
+      checkGen();
+      return busyFrom(await (poolState ?? (probes) => readPoolStateLive(mnemonic, probes))(probes));
+    },
     tip: () async {
+      checkGen();
       final r = await get(Uri.parse('${Backend.esplora}/blocks/tip/height'), Backend.authHeaders)
           .timeout(const Duration(seconds: 15));
       return r.statusCode == 200 ? int.tryParse(r.body.trim()) : null;
     },
   );
+  checkGen();
+  return reading;
 }
 
 /// [readPoolState] from the node and this device's note.
@@ -515,6 +536,7 @@ class IdleFlow {
     } catch (_) {
       return IdleOutcome.unread;
     }
+    if (!canAsk()) return IdleOutcome.notAsked;
     final idle = idleStakes(r.stakes,
         delegated: r.delegated, answered: already != null ? const [] : store.read());
     if (idle.isEmpty) {
@@ -528,10 +550,12 @@ class IdleFlow {
         await ask(idle,
             offeredPools(r.pools, networkWeight: r.networkWeight, minStake: r.minStake, stake: r.stakeWeight), r);
     if (c == null) return IdleOutcome.dismissed;
+    if (!canAsk()) return IdleOutcome.notAsked;
     switch (c.answer) {
       case IdleAnswer.join:
         final pool = c.pool;
         if (pool == null || !await join(pool)) return IdleOutcome.notDone;
+        if (!canAsk()) return IdleOutcome.notAsked;
         await markAnswered(store, idle);
         return IdleOutcome.joined;
       case IdleAnswer.takeBack:
@@ -540,6 +564,7 @@ class IdleFlow {
         final now = idle.firstWhere((x) => stakeId(x) == stakeId(s));
         if (now.state != 'unbondable') return IdleOutcome.stale;
         if (!await takeBack(now)) return IdleOutcome.notDone;
+        if (!canAsk()) return IdleOutcome.notAsked;
         await markAnswered(store, [now]);
         return IdleOutcome.tookBack;
       case IdleAnswer.takeBackLater:

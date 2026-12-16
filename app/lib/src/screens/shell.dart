@@ -299,25 +299,29 @@ class _BalanceTabState extends State<BalanceTab> {
     h.idleAsked = true;
     try {
       final reminders = await PrefsIdleAnswers.reminders();
+      if (h.generation != gen) return;
+      final store = await PrefsIdleAnswers.open();
+      if (h.generation != gen) return;
       final flow = IdleFlow(
-        read: () => readIdleLive(m),
-        store: await PrefsIdleAnswers.open(),
-        canAsk: idleCanAskIn(this, active: () => widget.isActive),
+        read: () => readIdleLive(m, expectedGen: gen),
+        store: store,
+        canAsk: idleCanAskIn(this, active: () => widget.isActive, expectedGen: gen),
         ask: (idle, offered, r) => askAboutIdleStake(context, idle: idle, offered: offered, reading: r),
-        join: (pool) => _carryOut(IdleChoice.join(pool)),
-        takeBack: (stake) => _carryOut(IdleChoice.takeBack(stake)),
+        join: (pool) => h.generation == gen ? _carryOut(IdleChoice.join(pool)) : Future.value(false),
+        takeBack: (stake) => h.generation == gen ? _carryOut(IdleChoice.takeBack(stake)) : Future.value(false),
         reminders: reminders,
-        remind: (step) => _carryOutReminder(step),
+        remind: (step) => h.generation == gen ? _carryOutReminder(step) : Future.value(false),
       );
       debugIdleFlowMade?.call(flow);
       final outcome = await flow.run();
       debugPrint('[balance] the question about a stake in no pool at start-up: ${outcome.name}');
-      if (outcome == IdleOutcome.remindLater && mounted && h.generation == gen) {
+      if (h.generation != gen) return;
+      if (outcome == IdleOutcome.remindLater && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(ambraSnack(StakeWords.idleSet));
       }
       // Not asked (locked, or another screen in front): it may be asked again later this run. A
       // reading that failed is not retried until the next opening.
-      if (outcome == IdleOutcome.notAsked && h.generation == gen) h.idleAsked = false;
+      if (outcome == IdleOutcome.notAsked) h.idleAsked = false;
     } catch (_) {
       if (h.generation == gen) h.idleAsked = false;
     }
@@ -471,7 +475,7 @@ class _BalanceTabState extends State<BalanceTab> {
       // as on an origin whose explorer does not answer, must not hide what the wallet holds in
       // Lightning). Non-blocking so the balance render never waits on the LSP.
       final lnBalances = _sync?.balances ?? _cachedBalances ?? const <core.AssetBalance>[];
-      unawaited(_refreshLn(m, lnBalances));
+      unawaited(_refreshLn(m, lnBalances, gen: gen));
       final from = DateTime.now();
       final s = await core.syncWallet(mnemonic: m, esploraUrl: Backend.esplora);
       final btc = await btcF;
@@ -483,7 +487,7 @@ class _BalanceTabState extends State<BalanceTab> {
       BtcState.instance.observe(btc: btc, seqNext: s.nextIndex);
       // Read again only when the sync found an asset the read above did not name a node for.
       final named = {for (final b in lnBalances) b.assetId};
-      if (s.balances.any((b) => !named.contains(b.assetId))) unawaited(_refreshLn(m, s.balances));
+      if (s.balances.any((b) => !named.contains(b.assetId))) unawaited(_refreshLn(m, s.balances, gen: gen));
       // What is staked is the holder's Sequence token and counts in its figure; read
       // from the explorer at most every few minutes (the stake screen reads it at once).
       unawaited(StakeHoldings.instance.refresh(m, expectedGen: gen).then((_) {
@@ -527,19 +531,22 @@ class _BalanceTabState extends State<BalanceTab> {
   /// status includes channels this wallet opened even across restarts. OWN-only (node_key present):
   /// a shared/demo channel is never counted as this wallet's funds. Best-effort + fully gated on
   /// [LightningService.configured] — a no-op when Lightning is dormant.
-  Future<void> _refreshLn(String mnemonic, List<core.AssetBalance> balances) async {
+  Future<void> _refreshLn(String mnemonic, List<core.AssetBalance> balances, {int? gen}) async {
     if (!LightningService.instance.configured) return;
+    final expectedGen = gen ?? StakeHoldings.instance.generation;
+    if (StakeHoldings.instance.generation != expectedGen) return;
     try {
       // Every registry-known asset, not just assets with an on-chain balance: an asset held ONLY inside
       // a channel (0 on-chain) still has a node/channel this view must show its Lightning split + close
       // affordance for. Keying off balances alone hid those channels. Set-dedup; union the balance ids.
       final nodes = lnkeys.ownNodeKeysFor(mnemonic, [...SeqAssets.resolvedIds, for (final b in balances) b.assetId]);
       final st = await LightningService.instance.getStatus(nodes: nodes);
+      if (StakeHoldings.instance.generation != expectedGen) return;
       final own = ((st.raw['channels'] as List?) ?? const [])
           .whereType<Map>()
           .where((c) => '${c['node_key'] ?? ''}'.isNotEmpty)
           .toList();
-      if (mounted) setState(() => _lnChannels = own);
+      if (mounted && StakeHoldings.instance.generation == expectedGen) setState(() => _lnChannels = own);
     } catch (_) {/* LN status best-effort; the balance rows still render on-chain amounts */}
   }
 

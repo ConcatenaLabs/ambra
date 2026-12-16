@@ -107,26 +107,35 @@ class _StakeScreenState extends State<StakeScreen> {
   /// which asks for its own one confirmation. Once per opening of this screen.
   Future<void> _maybeAskIdle({String? words}) async {
     if (_idleAsking || _idleDone || !mounted) return;
+    final gen = StakeHoldings.instance.generation;
     final m = words ?? await WalletRepository.instance.readMnemonic();
-    if (m == null || !mounted) return;
+    if (m == null || !mounted || StakeHoldings.instance.generation != gen) return;
     _idleAsking = true;
     try {
       final reminders = await PrefsIdleAnswers.reminders();
+      if (StakeHoldings.instance.generation != gen) return;
+      final store = await PrefsIdleAnswers.open();
+      if (StakeHoldings.instance.generation != gen) return;
       final flow = IdleFlow(
-        read: () => readIdleLive(m),
-        store: await PrefsIdleAnswers.open(),
-        canAsk: idleCanAskIn(this),
+        read: () => readIdleLive(m, expectedGen: gen),
+        store: store,
+        canAsk: idleCanAskIn(this, expectedGen: gen),
         ask: (idle, offered, r) => askAboutIdleStake(context, idle: idle, offered: offered, reading: r),
-        join: (pool) async => await _poolKey.currentState?.joinPool(pool) ?? false,
-        takeBack: (stake) async => await _stakesKey.currentState?.takeBack(stake) ?? false,
+        join: (pool) async =>
+            StakeHoldings.instance.generation == gen && (await _poolKey.currentState?.joinPool(pool) ?? false),
+        takeBack: (stake) async =>
+            StakeHoldings.instance.generation == gen && (await _stakesKey.currentState?.takeBack(stake) ?? false),
         reminders: reminders,
-        remind: (step) async => await _stakesKey.currentState?.remindStep(step) ?? false,
+        remind: (step) async =>
+            StakeHoldings.instance.generation == gen && (await _stakesKey.currentState?.remindStep(step) ?? false),
       );
       debugIdleFlowMade?.call(flow);
       final outcome = await flow.run(already: widget.then);
       debugPrint('[stake] the question about a stake in no pool: ${outcome.name}');
+      if (StakeHoldings.instance.generation != gen) return;
       if (outcome == IdleOutcome.remindLater && mounted) _snack(StakeWords.idleSet);
       await _stakesKey.currentState?.reloadFlags();
+      if (StakeHoldings.instance.generation != gen) return;
       // A choice made at start-up that could not be carried out is said, never dropped.
       final said = widget.then == null ? null : choiceNotCarriedOut(outcome);
       if (said != null && mounted) {
@@ -138,7 +147,7 @@ class _StakeScreenState extends State<StakeScreen> {
       }
     } finally {
       _idleAsking = false;
-      _idleDone = true;
+      if (StakeHoldings.instance.generation == gen) _idleDone = true;
     }
   }
 
@@ -560,18 +569,21 @@ class _StakesSectionState extends State<StakesSection> {
   Future<void> _load() async {
     final gen = _h.generation;
     if (mounted) setState(() => _loading = true);
-    await reloadFlags();
-    final m = await WalletRepository.instance.readMnemonic();
-    if (m != null && _h.generation == gen) {
-      try {
-        final r = await http
-            .get(Uri.parse('${Backend.esplora}/blocks/tip/height'), headers: Backend.authHeaders)
-            .timeout(const Duration(seconds: 15));
-        if (r.statusCode == 200 && _h.generation == gen) _tip = int.tryParse(r.body.trim());
-      } catch (_) {}
-      await _h.refresh(m, force: true, readDelegation: false, expectedGen: gen);
+    try {
+      await reloadFlags();
+      final m = await WalletRepository.instance.readMnemonic();
+      if (m != null && _h.generation == gen) {
+        try {
+          final r = await http
+              .get(Uri.parse('${Backend.esplora}/blocks/tip/height'), headers: Backend.authHeaders)
+              .timeout(const Duration(seconds: 15));
+          if (r.statusCode == 200 && _h.generation == gen) _tip = int.tryParse(r.body.trim());
+        } catch (_) {}
+        await _h.refresh(m, force: true, readDelegation: false, expectedGen: gen);
+      }
+    } finally {
+      if (mounted && _h.generation == gen) setState(() => _loading = false);
     }
-    if (mounted) setState(() => _loading = false);
   }
 
   Future<bool> _confirm(String title, String body, String action) async {
@@ -1758,7 +1770,7 @@ class _PoolSectionState extends State<PoolSection> {
         setState(() => _state = const PoolState(PoolRow.couldNotRead));
       }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && StakeHoldings.instance.generation == gen) setState(() => _loading = false);
     }
   }
 
@@ -2533,9 +2545,10 @@ String? reminderLine(core.StakeEntry s, Iterable<String> flagged) {
 /// it runs. Null outside tests.
 void Function(IdleFlow flow)? debugIdleFlowMade;
 
-bool Function() idleCanAskIn(State state, {bool Function()? active}) => () =>
+bool Function() idleCanAskIn(State state, {bool Function()? active, int? expectedGen}) => () =>
     state.mounted &&
     WalletRepository.instance.unlocked &&
+    (expectedGen == null || StakeHoldings.instance.generation == expectedGen) &&
     (ModalRoute.of(state.context)?.isCurrent ?? false) &&
     (active?.call() ?? true);
 

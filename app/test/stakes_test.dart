@@ -1,14 +1,22 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:ambra/src/data/app_store.dart';
+import 'package:ambra/src/data/config.dart';
+import 'package:ambra/src/data/idle_stake.dart';
 import 'package:ambra/src/data/leaf_service.dart';
+import 'package:ambra/src/data/pool_state.dart';
+import 'package:ambra/src/data/stake_words.dart';
 import 'package:ambra/src/data/stakes.dart';
 import 'package:ambra/src/data/wallet_cache.dart';
+import 'package:ambra/src/data/wallet_repository.dart';
 import 'package:ambra/src/data/wallet_switch.dart';
 import 'package:ambra/src/rust/api.dart' as core;
 import 'package:ambra/src/screens/stake_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 core.StakeEntry entry({
@@ -355,6 +363,114 @@ void main() {
       expect(listCalls, isEmpty, reason: 'stale StakesSection._load must not refresh for the replaced wallet');
       expect(h.stakes, isEmpty);
       expect(h.readAt, isNull);
+      expect(find.text(StakeWords.looking), findsOneWidget,
+          reason: 'stale StakesSection._load must not clear _loading after generation changed');
+    });
+
+    test('readIdleLive with stale expectedGen after clear() does not refresh into new generation or suppress new wallet refresh',
+        () async {
+      final h = StakeHoldings.instance;
+      final t0 = DateTime.utc(2026, 12, 16, 15, 0);
+      StakeHoldings.clock = () => t0;
+
+      final listCalls = <String>[];
+      StakeHoldings.debugListStakes = (mnemonic) async {
+        listCalls.add(mnemonic);
+        return [entry(txid: (mnemonic == 'phrase-a' ? 'aa' : 'bb') * 32)];
+      };
+      StakeHoldings.debugFindDelegation = (mnemonic) async => null;
+
+      final boardBody = jsonEncode({
+        'pools': const [],
+        'network_weight': '100000000000000',
+        'min_stake': '4000000000000',
+        'block_seconds': 60,
+      });
+
+      // Case 1: readIdleLive called after clear() with oldGen must bail without reading or mutating StakeHoldings.
+      final oldGen = h.generation;
+      h.clear();
+
+      var notifications = 0;
+      void listener() => notifications++;
+      h.addListener(listener);
+      addTearDown(() => h.removeListener(listener));
+
+      var boardCalls = 0;
+      final immediateClient = MockClient((r) async {
+        boardCalls++;
+        if (r.url.toString() == Backend.pools) return http.Response(boardBody, 200);
+        return http.Response('100', 200);
+      });
+
+      await expectLater(
+        readIdleLive(
+          'phrase-a',
+          expectedGen: oldGen,
+          client: immediateClient,
+          poolState: (_) async => const PoolState(PoolRow.notInPool),
+        ),
+        throwsA(isA<IdleUnread>()),
+      );
+
+      expect(boardCalls, 0, reason: 'stale expectedGen must bail before fetching the pool board');
+      expect(listCalls, isEmpty, reason: 'stale expectedGen must not refresh into the new generation');
+      expect(h.stakes, isEmpty);
+      expect(h.readAt, isNull);
+      expect(notifications, 0);
+
+      // Case 2: clear() runs mid-flight while readIdleLive is awaiting the pool board HTTP response.
+      final midGen = h.generation;
+      final boardStarted = Completer<void>();
+      final boardGate = Completer<http.Response>();
+      final delayedClient = MockClient((r) {
+        if (r.url.toString() == Backend.pools) {
+          boardStarted.complete();
+          return boardGate.future;
+        }
+        return Future.value(http.Response('100', 200));
+      });
+
+      final inFlight = readIdleLive(
+        'phrase-a',
+        expectedGen: midGen,
+        client: delayedClient,
+        poolState: (_) async => const PoolState(PoolRow.notInPool),
+      );
+      await boardStarted.future;
+      h.clear();
+      notifications = 0;
+      boardGate.complete(http.Response(boardBody, 200));
+      await expectLater(inFlight, throwsA(isA<IdleUnread>()));
+
+      expect(listCalls, isEmpty, reason: 'mid-flight wallet switch must prevent stale refresh');
+      expect(h.stakes, isEmpty);
+      expect(h.readAt, isNull);
+      expect(notifications, 0);
+
+      // The new wallet's non-forced refresh inside minInterval must still run and populate holdings.
+      StakeHoldings.clock = () => t0.add(const Duration(seconds: 5));
+      await h.refresh('phrase-b');
+      expect(listCalls, ['phrase-b'], reason: 'new wallet non-forced refresh must not be suppressed');
+      expect(h.stakes.map((s) => s.txid), ['bb' * 32]);
+      expect(h.readAt, t0.add(const Duration(seconds: 5)));
+      expect(notifications, 1);
+    });
+
+    testWidgets('idleCanAskIn returns false once clear() advances generation', (tester) async {
+      final h = StakeHoldings.instance;
+      final prevUnlocked = WalletRepository.instance.unlocked;
+      WalletRepository.instance.unlocked = true;
+      addTearDown(() => WalletRepository.instance.unlocked = prevUnlocked);
+
+      final key = GlobalKey();
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: _GenProbe(key: key))));
+      final gen = h.generation;
+      final canAsk = idleCanAskIn(key.currentState!, expectedGen: gen);
+      expect(canAsk(), isTrue);
+
+      h.clear();
+      expect(canAsk(), isFalse, reason: 'wallet switch must immediately prevent idle prompts for the old generation');
     });
 
     test('forgetOpenWallet() still clears StakeHoldings and WalletCache when LeafService.forget() throws', () async {
@@ -390,6 +506,17 @@ void main() {
       expect(await WalletCache.loadBtc(), isNull, reason: 'WalletCache must still clear after an earlier step throws');
     });
   });
+}
+
+class _GenProbe extends StatefulWidget {
+  const _GenProbe({super.key});
+  @override
+  State<_GenProbe> createState() => _GenProbeState();
+}
+
+class _GenProbeState extends State<_GenProbe> {
+  @override
+  Widget build(BuildContext context) => const SizedBox.shrink();
 }
 
 class _DelayedReadStore implements AppStore {
