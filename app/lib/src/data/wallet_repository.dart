@@ -86,8 +86,9 @@ class WalletRepository extends ChangeNotifier {
       final two = await FailureLedger.failed('store');
       start = StartOutcome(
         StartRow(8, {Act.restart, if (two) Act.setUpAgain}),
-        const StartFacts(secure: true, store: StoreState.unavailable),
+        StartFacts(secure: true, store: two ? StoreState.unavailableTwoBoots : StoreState.unavailable),
         importError: '$e',
+        storeUnusable: true,
       );
       hasWallet = false;
       lockEnabled = false;
@@ -111,8 +112,9 @@ class WalletRepository extends ChangeNotifier {
       final two = await FailureLedger.failed('store');
       start = StartOutcome(
         StartRow(8, {Act.restart, if (two) Act.setUpAgain}),
-        const StartFacts(secure: true, store: StoreState.unavailable),
+        StartFacts(secure: true, store: two ? StoreState.unavailableTwoBoots : StoreState.unavailable),
         importError: '$e',
+        storeUnusable: true,
       );
       hasWallet = false;
       lockEnabled = false;
@@ -142,7 +144,11 @@ class WalletRepository extends ChangeNotifier {
     if (gateNewPhrase) await PhraseActs.gate(PhraseAct.newPhrase, target: mnemonic);
     await AppStore.instance.write(_kMnemonic, mnemonic.trim());
     if (useSecretStart) {
-      await WalletMarker.set();
+      try {
+        await WalletMarker.set();
+      } catch (_) {
+        // The phrase write has returned on disk; a marker failure does not undo it.
+      }
       start = StartOutcome(const StartRow(13, {Act.openWallet}), start?.facts ?? const StartFacts());
     }
     hasWallet = true;

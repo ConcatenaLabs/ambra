@@ -16,9 +16,14 @@ import 'xr_swap_service.dart';
 
 String _short(String id) => id.length <= 10 ? id : id.substring(0, 10);
 
+/// Wall-clock milliseconds used to judge whether a persisted pure-LN take can still be racing a live
+/// LSP POST (within [kLnLspTimeoutMs]). Tests may override this or pass `nowMs` directly.
+int Function() fundsInFlightNowMs = () => DateTime.now().millisecondsSinceEpoch;
+
 /// One line per record with funds in flight. A store that cannot be read is a line too: what it holds is
 /// not known, so it is never taken as nothing.
-Future<List<String>> fundsInFlight() async {
+Future<List<String>> fundsInFlight({int Function()? nowMs}) async {
+  final clockMs = (nowMs ?? fundsInFlightNowMs)();
   final out = <String>[];
   Future<void> each(String what, Future<Iterable<String>> Function() read) async {
     try {
@@ -33,7 +38,14 @@ Future<List<String>> fundsInFlight() async {
   await each('Swaps', () async => [for (final r in await SubswapStore.loadAll()) if (!r.terminal) 'A swap (${_short(r.id)})']);
   await each('Bitcoin swaps', () async => [for (final r in await XrSwapStore.inFlightWithFunds()) 'A bitcoin swap (${_short(r.id)})']);
   await each('Lightning transfers', () async => [for (final r in await LspBridgeStore.inFlightWithFunds()) 'A Lightning transfer (${_short(r.id)})']);
-  await each('Lightning swaps', () async => [for (final r in await LnTakeStore.loadAll()) if (!r.failed) 'A Lightning swap (${_short(r.id)})']);
+  await each(
+    'Lightning swaps',
+    () async => [
+      for (final r in await LnTakeStore.loadAll())
+        if (!r.failed && (r.startedMs <= 0 || (clockMs - r.startedMs) < kLnLspTimeoutMs))
+          'A Lightning swap (${_short(r.id)})',
+    ],
+  );
   await each('Channel moves', () async => [for (final r in await ChannelMoveStore.list()) 'A channel move (${_short(r.id)})']);
   await each('Resting orders', () async => [for (final r in await PlacedOrders.list()) 'A resting order (${_short(r.covTxid)})']);
   await each('The cross-chain swap', () async {

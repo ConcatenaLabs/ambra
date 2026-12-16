@@ -604,6 +604,101 @@ void main() {
       expect(o.row.number, 9);
       expect(o.row.acts, contains(Act.showPhraseFromOldStorage));
     });
+    test('malformed readPluginFiles values fail closed so row 9 keeps Show my recovery phrase offered', () async {
+      final malformedResponses = <String, Map<String, Object?>>{
+        'missing values': {'present': true, 'espOpens': true},
+        'non-List values': {'present': true, 'espOpens': true, 'values': 'not-a-list'},
+        'non-Map element in values': {
+          'present': true,
+          'espOpens': true,
+          'values': ['not-a-map'],
+        },
+        'non-String name/value in values': {
+          'present': true,
+          'espOpens': true,
+          'values': [
+            {'name': StoreNames.phrase, 'value': 123},
+          ],
+        },
+      };
+      for (final entry in malformedResponses.entries) {
+        SharedPreferences.setMockInitialValues({});
+        final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(const MethodChannel('ambra/secret_store'), (call) async {
+          switch (call.method) {
+            case 'recoverAtStart':
+              return null;
+            case 'startFacts':
+              return {
+                'staging': false,
+                'secure': true,
+                'aside': false,
+                'importing': false,
+                'current': {
+                  'opens': true,
+                  'names': [ImportNames.done, _copy],
+                  'asides': const <String>[],
+                  'damaged': ['f_phrase'],
+                },
+                'others': const <Object>[],
+              };
+            case 'pluginFingerprints':
+              return const <String, String>{};
+            case 'read':
+              final name = (call.arguments as Map)['name'] as String;
+              if (name == StoreNames.phrase) throw PlatformException(code: 'damaged', message: 'damaged');
+              if (name == ImportNames.done) return '{"files":{"FlutterSecureStorage.xml":"h"}}';
+              return null;
+            case 'readPluginFiles':
+              return entry.value;
+            default:
+              return null;
+          }
+        });
+        addTearDown(() => messenger.setMockMethodCallHandler(const MethodChannel('ambra/secret_store'), null));
+
+        final o = await SecretStart.run();
+        expect(o.row.number, 9, reason: entry.key);
+        expect(o.row.acts, contains(Act.showPhraseFromOldStorage), reason: '${entry.key} must fail closed');
+      }
+
+      // Control: a valid empty values list returns false (does not offer Show my recovery phrase).
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(const MethodChannel('ambra/secret_store'), (call) async {
+        switch (call.method) {
+          case 'recoverAtStart':
+            return null;
+          case 'startFacts':
+            return {
+              'staging': false,
+              'secure': true,
+              'aside': false,
+              'importing': false,
+              'current': {
+                'opens': true,
+                'names': [ImportNames.done, _copy],
+                'asides': const <String>[],
+                'damaged': ['f_phrase'],
+              },
+              'others': const <Object>[],
+            };
+          case 'pluginFingerprints':
+            return const <String, String>{};
+          case 'read':
+            final name = (call.arguments as Map)['name'] as String;
+            if (name == StoreNames.phrase) throw PlatformException(code: 'damaged', message: 'damaged');
+            if (name == ImportNames.done) return '{"files":{"FlutterSecureStorage.xml":"h"}}';
+            return null;
+          case 'readPluginFiles':
+            return const {'present': true, 'espOpens': true, 'values': <Object>[], 'unread': <Object>[], 'mirrors': <String, String>{}, 'files': <String, String>{}};
+          default:
+            return null;
+        }
+      });
+      final control = await SecretStart.run();
+      expect(control.row.number, 9);
+      expect(control.row.acts, isNot(contains(Act.showPhraseFromOldStorage)));
+    });
     test('non-string readable phrase entry from PluginReader strips prefix and opens row 9 instead of older ESP phrase', () {
       final s = sourcesFrom({
         'present': true,

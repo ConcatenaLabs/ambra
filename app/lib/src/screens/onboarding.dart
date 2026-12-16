@@ -3,7 +3,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 
 import '../rust/api.dart' as core;
-import '../data/secret_import/phrase_acts.dart' show FundsInFlight;
+import '../data/secret_import/phrase_acts.dart' show FundsInFlight, PhraseActs;
 import '../data/wallet_repository.dart';
 import '../theme/theme.dart';
 import '../widgets/widgets.dart';
@@ -389,10 +389,12 @@ class _SecuritySetupScreenState extends State<SecuritySetupScreen> {
         );
       }
       return;
-    } catch (_) {
+    } catch (e) {
       if (mounted) {
         setState(() => _busy = false);
-        ScaffoldMessenger.of(context).showSnackBar(ambraSnack('Your wallet could not be saved on this phone. Nothing was changed; try again.'));
+        ScaffoldMessenger.of(context).showSnackBar(
+          ambraSnack(PhraseActs.actErrorMessage(e, prefix: 'Your wallet could not be saved on this phone.')),
+        );
       }
       return;
     }
@@ -419,15 +421,18 @@ class _SecuritySetupScreenState extends State<SecuritySetupScreen> {
                   ),
                   const SizedBox(height: 18),
                   AmbraCard(
-                    child: SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      activeThumbColor: AmbraColors.amber,
-                      value: _enableLock,
-                      onChanged: _busy ? null : (v) => setState(() => _enableLock = v),
-                      title: const Text('App lock', style: AmbraText.body),
-                      subtitle: const Text(
-                          'Require biometrics or your device PIN to open Ambra. You can change this later in More.',
-                          style: AmbraText.sub),
+                    child: Material(
+                      type: MaterialType.transparency,
+                      child: SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        activeThumbColor: AmbraColors.amber,
+                        value: _enableLock,
+                        onChanged: _busy ? null : (v) => setState(() => _enableLock = v),
+                        title: const Text('App lock', style: AmbraText.body),
+                        subtitle: const Text(
+                            'Require biometrics or your device PIN to open Ambra. You can change this later in More.',
+                            style: AmbraText.sub),
+                      ),
                     ),
                   ),
                   const SizedBox(height: 16),

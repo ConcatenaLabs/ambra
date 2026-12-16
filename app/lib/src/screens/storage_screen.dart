@@ -144,7 +144,7 @@ class _StorageScreenState extends State<StorageScreen> {
     );
     if (ok != true) return;
     await _run(() async {
-      await PhraseActs.gate(PhraseAct.setUpAgain);
+      await PhraseActs.gate(PhraseAct.setUpAgain, storeUnusable: widget.outcome.storeUnusable);
       await SecretStore.setStoreAside();
       await _repo.restart();
     });
@@ -172,7 +172,7 @@ class _StorageScreenState extends State<StorageScreen> {
             'wallet from its recovery phrase.',
         4 => 'Ambra could not read its earlier storage. Whatever it holds stays on this phone: try again, or '
             'restore your wallet from its recovery phrase.',
-        8 when _row.acts.contains(Act.setUpAgain) => 'Ambra still cannot open its storage after a phone restart. '
+        8 when _row.acts.contains(Act.setUpAgain) => 'Ambra still cannot open its storage on this phone. '
             'Set up again keeps that unreadable storage aside, untouched, and starts a new one; you then restore '
             'your wallet from the recovery phrase you wrote down.',
         8 => 'Ambra cannot open its storage on this phone. Restart Ambra. If it still cannot open after you '

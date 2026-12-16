@@ -120,10 +120,21 @@ abstract final class FailureLedger {
 
 /// What the start found and decided.
 class StartOutcome {
-  StartOutcome(this.row, this.facts, {this.choices = const [], this.importError, this.newStoreFailed = false});
+  StartOutcome(
+    this.row,
+    this.facts, {
+    this.choices = const [],
+    this.importError,
+    this.newStoreFailed = false,
+    this.storeUnusable = false,
+  });
 
   /// Row 4: the new store could not be written (the earlier storage was read).
   final bool newStoreFailed;
+
+  /// Row 8 reached via a start or post-start load failure where the store cannot open a wallet even if
+  /// `SecretStore.open()` succeeds: `Set up again` is allowed so row 8 never dead-ends.
+  final bool storeUnusable;
   final StartRow row;
   final StartFacts facts;
 
@@ -255,8 +266,9 @@ abstract final class SecretStart {
       final two = await FailureLedger.failed('store');
       return StartOutcome(
         StartRow(8, {Act.restart, if (two) Act.setUpAgain}),
-        const StartFacts(secure: true, store: StoreState.unavailable),
+        StartFacts(secure: true, store: two ? StoreState.unavailableTwoBoots : StoreState.unavailable),
         importError: '$e',
+        storeUnusable: true,
       );
     }
   }
@@ -642,7 +654,16 @@ abstract final class SecretStart {
   static Future<bool> _oldFilesHoldPhrase({required bool fromStore}) async {
     try {
       final read = await SecretStore.readPluginFiles(fromStore: fromStore);
-      return (read['values'] as List? ?? const []).any((v) => v is Map && v['name'] == StoreNames.phrase && isValidPhrase('${v['value']}'));
+      final rawValues = read['values'];
+      if (rawValues is! List) return true;
+      var found = false;
+      for (final v in rawValues) {
+        if (v is! Map) return true;
+        final name = v['name'], value = v['value'];
+        if (name is! String || value is! String) return true;
+        if (name == StoreNames.phrase && isValidPhrase(value)) found = true;
+      }
+      return found;
     } on SecretStoreException catch (e) {
       return e.error != SecretStoreError.importFailed;
     } catch (_) {

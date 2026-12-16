@@ -240,6 +240,10 @@ class TradeListStore {
     Object? secureErr;
     try {
       s = await AppStore.instance.read(listKey);
+    } on StoreUnreadable catch (e) {
+      if (e.importUnread) rethrow;
+      secureErr = e;
+      storeLog('secure-storage read THREW for "$listKey": $e - consulting the mirror');
     } catch (e) {
       secureErr = e;
       storeLog('secure-storage read THREW for "$listKey": $e - consulting the mirror');

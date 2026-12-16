@@ -20,12 +20,17 @@ import 'secret_import/value_rule.dart' show StoreNames;
 
 /// Why a value could not be read. Never "no value".
 class StoreUnreadable implements Exception {
-  const StoreUnreadable(this.name, this.why, {this.notReady = false});
+  const StoreUnreadable(this.name, this.why, {this.notReady = false, this.importUnread = false});
   final String name;
   final String why;
 
   /// The import is running: try again later (the background job does; it is never "no wallet").
   final bool notReady;
+
+  /// An unresolved `import.unread` entry (or an unreadable/malformed `import.unread` list) blocks
+  /// reading this record store: mirror recovery must never bypass it.
+  final bool importUnread;
+
   @override
   String toString() => 'StoreUnreadable($name): $why';
 }
@@ -58,20 +63,20 @@ abstract class AppStore {
     try {
       rawUnread = await rawRead(ImportNames.unread);
     } on StoreUnreadable {
-      throw StoreUnreadable(name, 'the unread import list could not be read');
+      throw StoreUnreadable(name, 'the unread import list could not be read', importUnread: true);
     }
     if (rawUnread == null || rawUnread.isEmpty) return;
     final Object? decoded;
     try {
       decoded = jsonDecode(rawUnread);
     } catch (_) {
-      throw StoreUnreadable(name, 'the unread import list does not decode');
+      throw StoreUnreadable(name, 'the unread import list does not decode', importUnread: true);
     }
-    if (decoded is! List) throw StoreUnreadable(name, 'the unread import list is malformed');
+    if (decoded is! List) throw StoreUnreadable(name, 'the unread import list is malformed', importUnread: true);
     for (final item in decoded) {
-      if (item is! Map) throw StoreUnreadable(name, 'an unread import entry is malformed');
+      if (item is! Map) throw StoreUnreadable(name, 'an unread import entry is malformed', importUnread: true);
       if (item.containsKey('store')) {
-        if (item['store'] == name) throw StoreUnreadable(name, 'the import could not read it');
+        if (item['store'] == name) throw StoreUnreadable(name, 'the import could not read it', importUnread: true);
         continue;
       }
       if (item['esp'] == true || item['moved'] == true) continue;
@@ -84,7 +89,7 @@ abstract class AppStore {
       final key = stored.startsWith(StoreNames.readablePrefix) ? stored.substring(StoreNames.readablePrefix.length) : stored;
       final target = StoreNames.recordStoreForKey(key);
       if (target == name && (key != name || !hasLiveValue)) {
-        throw StoreUnreadable(name, 'the import could not read it');
+        throw StoreUnreadable(name, 'the import could not read it', importUnread: true);
       }
     }
   }

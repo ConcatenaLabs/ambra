@@ -60,10 +60,12 @@ abstract final class PhraseActs {
   /// THE GATE: whether [act] may change the phrase now ([target]: the phrase it would open). Records carry no
   /// owner, so the wallet that is open drives every record in flight: while any is (or a store that may hold
   /// one cannot be read: "cannot tell"), the only change allowed is opening the phrase the released start
-  /// would open. Set up again is allowed where the store does not open: nothing in it is driven by any phrase
-  /// then, and it deletes nothing (its records come back found again when it opens). Throws [FundsInFlight].
-  static Future<void> gate(PhraseAct act, {String? target}) async {
+  /// would open. Set up again is allowed where the store does not open or cannot load a wallet ([storeUnusable]):
+  /// nothing in it is driven by any phrase then, and it deletes nothing (its records come back found again when
+  /// it opens). Throws [FundsInFlight].
+  static Future<void> gate(PhraseAct act, {String? target, bool storeUnusable = false}) async {
     if (act == PhraseAct.setUpAgain && !await storeOpens()) return;
+    if (act == PhraseAct.setUpAgain && storeUnusable) return;
     final List<String> f;
     try {
       f = await inFlight();
@@ -95,7 +97,7 @@ abstract final class PhraseActs {
   static Future<bool> _storeOpens() async {
     try {
       await SecretStore.open();
-      return true;
+      return (await StoreRead.of(StoreNames.phrase)).state != ReadState.unreadable;
     } catch (_) {
       return false;
     }
