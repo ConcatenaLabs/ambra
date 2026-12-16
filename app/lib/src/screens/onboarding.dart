@@ -404,7 +404,7 @@ class _SecuritySetupScreenState extends State<SecuritySetupScreen> {
       } catch (_) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            ambraSnack('Your wallet was saved, but the app lock could not be turned on. Turn it on in Settings.'),
+            ambraSnack('Your wallet was saved, but the app lock could not be turned on. Turn it on in More.'),
           );
         }
       }

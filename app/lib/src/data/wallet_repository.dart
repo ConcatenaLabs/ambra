@@ -132,10 +132,12 @@ class WalletRepository extends ChangeNotifier {
 
   /// Enable/disable the app lock. Disabling opens the wallet immediately.
   Future<void> setLockEnabled(bool on) async {
-    if (lockUnreadable) await AppStore.instance.setAside(_kLockEnabled);
-    lockUnreadable = false;
-    lockEnabled = on;
+    if (lockUnreadable) {
+      await AppStore.instance.setAside(_kLockEnabled);
+      lockUnreadable = false;
+    }
     await AppStore.instance.write(_kLockEnabled, on ? '1' : '0');
+    lockEnabled = on;
     if (!on) unlocked = true;
     notifyListeners();
   }

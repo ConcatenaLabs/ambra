@@ -22,7 +22,7 @@ class AmbraSecretStorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         const val CHANNEL = "ambra/secret_store"
 
         /** The store opened in this process, shared by every engine. */
-        private var opened: EnvelopeStore? = null
+        internal var opened: EnvelopeStore? = null
 
         fun root(context: Context) = File(context.filesDir, "secret_store")
 
@@ -30,16 +30,17 @@ class AmbraSecretStorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     }
 
     private lateinit var channel: MethodChannel
-    private lateinit var stores: StoreRoot
+    internal lateinit var stores: StoreRoot
     private lateinit var worker: ExecutorService
     private lateinit var context: Context
-    private val main = Handler(Looper.getMainLooper())
+    private lateinit var main: Handler
 
     /** Set by the engine that declares itself read-only; it then cannot change the store. */
     @Volatile private var readOnly = false
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         context = binding.applicationContext
+        main = Handler(Looper.getMainLooper())
         BuildHooks.attach(context)
         stores = StoreRoot(root(context), KeystoreKeys, OsSyncer, step = BuildHooks::step)
         worker = Executors.newSingleThreadExecutor()
@@ -79,7 +80,7 @@ class AmbraSecretStorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     }
 
     private class Damaged(name: String) : Exception("$name is damaged")
-    private class NoStore : Exception("no store has been built")
+    internal class NoStore : Exception("no store has been built")
 
     /** The current store: opened once per process, and answered not ready while the import runs. */
     private fun current(): EnvelopeStore = locked(File(stores.root, "lock")) {
@@ -89,7 +90,7 @@ class AmbraSecretStorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
 
     private fun name(call: MethodCall): String = call.argument<String>("name") ?: throw IllegalArgumentException("no name")
 
-    private fun handle(call: MethodCall): Any? {
+    internal fun handle(call: MethodCall): Any? {
         if (readOnly && call.method in WRITES) throw Refused("this engine is read-only")
         return when (call.method) {
             "declareReadOnly" -> {
@@ -165,9 +166,11 @@ class AmbraSecretStorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                 null
             }
             "setStoreAside" -> locked(File(stores.root, "lock")) {
-                val n = stores.setCurrentAside()
-                opened = null
-                n
+                try {
+                    stores.setCurrentAside()
+                } finally {
+                    opened = null
+                }
             }
             "startFacts" -> locked(File(stores.root, "lock")) {
                 // What the start reads from the store's own directories, every one opened when it can be.

@@ -47,10 +47,11 @@ class _MemTradeMirror implements TradeMirrorTarget {
 }
 
 class _CustomAppStore implements AppStore {
-  _CustomAppStore(this._inner, {this.onRead, this.onWrite});
+  _CustomAppStore(this._inner, {this.onRead, this.onWrite, this.onSetAside});
   final AppStore _inner;
   final Future<String?> Function(String name, AppStore inner)? onRead;
   final Future<void> Function(String name, String value, AppStore inner)? onWrite;
+  final Future<void> Function(String name, AppStore inner)? onSetAside;
 
   @override
   Future<String?> read(String name) => onRead != null ? onRead!(name, _inner) : _inner.read(name);
@@ -59,7 +60,7 @@ class _CustomAppStore implements AppStore {
   @override
   Future<void> delete(String name) => _inner.delete(name);
   @override
-  Future<void> setAside(String name) => _inner.setAside(name);
+  Future<void> setAside(String name) => onSetAside != null ? onSetAside!(name, _inner) : _inner.setAside(name);
 }
 
 void main() {
@@ -776,12 +777,16 @@ void main() {
       navKey.currentState!.push(MaterialPageRoute<void>(builder: (_) => const SecuritySetupScreen(mnemonic: kPhraseA)));
       await tester.pumpAndSettle();
 
+      WalletRepository.instance
+        ..lockEnabled = false
+        ..lockUnreadable = false;
       await tester.tap(find.text('Finish'));
       await tester.pumpAndSettle();
 
       expect(storeMem[StoreNames.phrase], kPhraseA);
       expect(WalletRepository.instance.hasWallet, isTrue);
-      expect(find.text('Your wallet was saved, but the app lock could not be turned on. Turn it on in Settings.'), findsOneWidget);
+      expect(WalletRepository.instance.lockEnabled, isFalse, reason: 'failed lock write must not enable lock in memory');
+      expect(find.text('Your wallet was saved, but the app lock could not be turned on. Turn it on in More.'), findsOneWidget);
       expect(find.textContaining('Nothing was changed'), findsNothing);
       expect(find.text('Wallet home'), findsOneWidget, reason: 'screen popped cleanly back to wallet root');
 
@@ -789,8 +794,77 @@ void main() {
       await tester.pumpWidget(MaterialApp(key: UniqueKey(), home: const SecuritySetupScreen(mnemonic: kPhraseA)));
       await tester.tap(find.text('Finish'));
       await tester.pumpAndSettle();
-      expect(find.text('Your wallet was saved, but the app lock could not be turned on. Turn it on in Settings.'), findsOneWidget);
+      expect(WalletRepository.instance.lockEnabled, isFalse);
+      expect(find.text('Your wallet was saved, but the app lock could not be turned on. Turn it on in More.'), findsOneWidget);
       expect(find.byType(CircularProgressIndicator), findsNothing, reason: '_busy must be reset');
+    });
+
+    test('WalletRepository.setLockEnabled leaves lockEnabled unchanged when write fails', () async {
+      final repo = WalletRepository.instance;
+      repo
+        ..hasWallet = true
+        ..unlocked = true
+        ..lockEnabled = false
+        ..lockUnreadable = false;
+
+      var failWrite = true;
+      var failSetAside = false;
+      var writeCalls = 0;
+      var setAsideCalls = 0;
+      AppStore.instance = _CustomAppStore(
+        SecretStoreAppStore(),
+        onSetAside: (name, inner) async {
+          setAsideCalls++;
+          if (failSetAside) throw const StoreUnreadable(StoreNames.lock, 'setAside failed');
+        },
+        onWrite: (name, value, inner) async {
+          writeCalls++;
+          if (failWrite) throw const StoreUnreadable(StoreNames.lock, 'write failed');
+          return inner.write(name, value);
+        },
+      );
+
+      // Failed setLockEnabled(true) must leave lockEnabled false so app pause does not lock the wallet.
+      var notifications = 0;
+      void listener() => notifications++;
+      repo.addListener(listener);
+      addTearDown(() => repo.removeListener(listener));
+
+      await expectLater(repo.setLockEnabled(true), throwsA(isA<StoreUnreadable>()));
+      expect(repo.lockEnabled, isFalse);
+      expect(notifications, 0);
+      repo.lock();
+      expect(repo.unlocked, isTrue, reason: 'app pause must not lock wallet after a failed setLockEnabled(true)');
+
+      // When lockUnreadable is true and setAside fails, lockUnreadable stays true and write is not called.
+      repo
+        ..lockEnabled = true
+        ..unlocked = false
+        ..lockUnreadable = true;
+      failSetAside = true;
+      writeCalls = 0;
+      await expectLater(repo.setLockEnabled(false), throwsA(isA<StoreUnreadable>()));
+      expect(setAsideCalls, 1);
+      expect(writeCalls, 0);
+      expect(repo.lockUnreadable, isTrue);
+      expect(repo.lockEnabled, isTrue);
+      expect(repo.unlocked, isFalse);
+
+      // When setAside succeeds but write fails, lockUnreadable is cleared while lockEnabled stays true.
+      failSetAside = false;
+      await expectLater(repo.setLockEnabled(false), throwsA(isA<StoreUnreadable>()));
+      expect(setAsideCalls, 2);
+      expect(writeCalls, 1);
+      expect(repo.lockUnreadable, isFalse);
+      expect(repo.lockEnabled, isTrue);
+      expect(repo.unlocked, isFalse);
+
+      // Once write succeeds, lockEnabled and unlocked update and listeners are notified.
+      failWrite = false;
+      await repo.setLockEnabled(false);
+      expect(repo.lockEnabled, isFalse);
+      expect(repo.unlocked, isTrue);
+      expect(notifications, 1);
     });
 
     testWidgets('StorageScreen _showOldPhrase ignores malformed values entries without throwing a cast error', (tester) async {

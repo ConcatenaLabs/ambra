@@ -791,4 +791,46 @@ class StoreCoreTest {
         assertEquals(listOf(1), reopenedRoot.dirs(Kind.ASIDE))
         assertEquals("words", reopenedRoot.others().single().second!!.read("ambra.mnemonic").text())
     }
+
+    @Test fun setStoreAside_clears_cached_opened_when_syncDir_throws_CommitPending() {
+        val rootDir = newRoot()
+        val keys = MemKeys()
+        var failSync = false
+        val root = StoreRoot(rootDir, keys, syncer = Syncer { d ->
+            if (failSync) throw java.io.IOException("fsync failed after setCurrentAside")
+            ChannelSyncer.syncDir(d)
+        })
+        val plugin = AmbraSecretStorePlugin().apply { stores = root }
+        AmbraSecretStorePlugin.opened = null
+        try {
+            plugin.handle(io.flutter.plugin.common.MethodCall("build", null))
+            plugin.handle(io.flutter.plugin.common.MethodCall("write", mapOf("name" to "ambra.mnemonic", "value" to "words")))
+            assertEquals("words", plugin.handle(io.flutter.plugin.common.MethodCall("read", mapOf("name" to "ambra.mnemonic"))))
+            assertTrue(AmbraSecretStorePlugin.opened != null)
+
+            failSync = true
+            try {
+                plugin.handle(io.flutter.plugin.common.MethodCall("setStoreAside", null))
+                fail("setStoreAside did not throw CommitPending when syncDir failed after rename")
+            } catch (_: CommitPending) {}
+
+            // The cached store handle must be cleared even when syncDir throws CommitPending.
+            assertNull("opened stayed non-null after setStoreAside threw CommitPending", AmbraSecretStorePlugin.opened)
+            assertEquals(emptyList<Int>(), root.dirs(Kind.SECURE))
+            assertEquals(listOf(1), root.dirs(Kind.ASIDE))
+
+            // Next call must reopen via openCurrent() (throwing NoStore), never serve the renamed-away directory.
+            failSync = false
+            try {
+                plugin.handle(io.flutter.plugin.common.MethodCall("read", mapOf("name" to "ambra.mnemonic")))
+                fail("read served the renamed-away store instead of throwing NoStore")
+            } catch (_: AmbraSecretStorePlugin.NoStore) {}
+            try {
+                plugin.handle(io.flutter.plugin.common.MethodCall("entries", null))
+                fail("entries served the renamed-away store instead of throwing NoStore")
+            } catch (_: AmbraSecretStorePlugin.NoStore) {}
+        } finally {
+            AmbraSecretStorePlugin.opened = null
+        }
+    }
 }
