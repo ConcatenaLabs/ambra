@@ -13,6 +13,7 @@ import 'package:ambra/src/data/secret_import/phrase_acts.dart';
 import 'package:ambra/src/data/secret_import/secret_start.dart';
 import 'package:ambra/src/data/secret_import/start_rows.dart';
 import 'package:ambra/src/data/secret_import/value_rule.dart';
+import 'package:ambra/src/data/stakes.dart';
 import 'package:ambra/src/data/subasset_buy_service.dart';
 import 'package:ambra/src/data/subasset_sell_service.dart';
 import 'package:ambra/src/data/subswap_service.dart';
@@ -74,6 +75,8 @@ void main() {
   final origOpens = PhraseActs.storeOpens;
   final origGateNew = WalletRepository.gateNewPhrase;
   final origUseSecretStart = WalletRepository.useSecretStart;
+  final origStakerKeyOf = WalletRepository.stakerKeyOf;
+  final origOpenNotes = WalletRepository.openNotes;
   final origNowMs = fundsInFlightNowMs;
 
   final mem = <String, String>{};
@@ -92,6 +95,8 @@ void main() {
     PhraseActs.storeOpens = () async => true;
     WalletRepository.gateNewPhrase = true;
     WalletRepository.useSecretStart = false;
+    WalletRepository.stakerKeyOf = null;
+    WalletRepository.openNotes = PrefsNoteStore.open;
     fundsInFlightNowMs = () => 1000000;
 
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -162,6 +167,8 @@ void main() {
     PhraseActs.storeOpens = origOpens;
     WalletRepository.gateNewPhrase = origGateNew;
     WalletRepository.useSecretStart = origUseSecretStart;
+    WalletRepository.stakerKeyOf = origStakerKeyOf;
+    WalletRepository.openNotes = origOpenNotes;
     fundsInFlightNowMs = origNowMs;
     StartPrefs.get = SharedPreferences.getInstance;
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -686,19 +693,36 @@ void main() {
       expect(WalletRepository.instance.hasWallet, isFalse);
     });
 
-    test('WalletRepository.removeWallet preserves pool notes when refused by FundsInFlight and clears them once removal succeeds', () async {
+    test('WalletRepository.removeWallet scopes pool-note clearing to the removed wallet strictly after store removal', () async {
+      final keyA = '02${'aa' * 32}';
+      final keyB = '02${'bb' * 32}';
       WalletRepository.useSecretStart = true;
-      storeMem[StoreNames.phrase] = kPhraseA;
+      AppStore.instance = SecretStoreAppStore();
+      WalletRepository.stakerKeyOf = (m) async => m == kPhraseA ? keyA : (m == kPhraseB ? keyB : null);
+
+      storeMem[StoreNames.phrase] = kPhraseB;
+      storeMem['kept.phrase.1'] = jsonEncode({'store': StoreNames.phrase, 'value': kPhraseA, 'from': 'opened before'});
+
       var removeCalled = false;
+      var failRemove = false;
+      var sawBNotesInsideRemove = false;
+      var startFactsCalls = 0;
+
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(_storeCh, (call) async {
         switch (call.method) {
           case 'removeWallet':
             removeCalled = true;
+            // Strictly before store removal returns, wallet B's notes must STILL exist on disk.
+            final during = await PrefsNoteStore.open();
+            final listDuring = (jsonDecode(during.get(kPoolNotesKey) ?? '[]') as List).cast<Map>();
+            sawBNotesInsideRemove = listDuring.any((n) => n['key'] == keyB);
+            if (failRemove) throw PlatformException(code: 'failed', message: 'removeWallet failed');
             storeMem.remove(StoreNames.phrase);
             return null;
           case 'recoverAtStart':
             return null;
           case 'startFacts':
+            startFactsCalls++;
             return {
               'staging': false,
               'secure': true,
@@ -713,39 +737,133 @@ void main() {
             return {'present': false, 'espOpens': true, 'values': <Object>[], 'unread': <Object>[], 'mirrors': <String, String>{}, 'files': <String, String>{}};
           case 'read':
             return storeMem[(call.arguments as Map)['name'] as String];
+          case 'names':
+            return storeMem.keys.toList()..sort();
           default:
             return null;
         }
       });
 
-      final noteJson = jsonEncode([
-        {'key': '02' 'ab' * 32, 'txid': 'cc' * 32, 'kind': 'join', 'signer': '02' 'cd' * 32, 'at': 100},
-      ]);
+      final walletANote = {
+        'key': keyA,
+        'txid': '11' * 32,
+        'expiry': 500,
+        'kind': 'join',
+        'signer': '02${'cc' * 32}',
+        'coin': 'p1:0',
+        'at': 100,
+        'pay': 'p1',
+        'payIns': ['in1:0', 'in2:1'],
+      };
+      final walletBNote = {
+        'key': keyB,
+        'txid': '22' * 32,
+        'expiry': 600,
+        'kind': 'join',
+        'signer': '02${'dd' * 32}',
+        'coin': 'p2:0',
+        'at': 120,
+      };
+      final seededNotes = jsonEncode([walletANote, walletBNote]);
+      final legacyB = jsonEncode({'key': keyB, 'txid': '33' * 32, 'kind': 'move', 'signer': '02${'dd' * 32}'});
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(kPoolNotesKey, noteJson);
-      await prefs.setString(kLastRecordKey, jsonEncode({'txid': 'dd' * 32}));
-      await prefs.setString(kPoolNoticeKey, 'ended');
+      await prefs.setString(kPoolNotesKey, seededNotes);
+      await prefs.setString(kLastRecordKey, legacyB);
+      await prefs.setString(kPoolNoticeKey, keyB);
 
-      // (a) Refused by FundsInFlight: phrase stays and pool notes are NOT wiped.
+      // (a) Refused by FundsInFlight: phrase stays and ALL pool notes are untouched.
       PhraseActs.inFlight = () async => ['A swap (sub-01)'];
       await expectLater(WalletRepository.instance.removeWallet(), throwsA(isA<FundsInFlight>()));
       expect(removeCalled, isFalse);
-      expect(storeMem[StoreNames.phrase], kPhraseA);
-      final notesAfterRefusal = await PrefsNoteStore.open();
-      expect(notesAfterRefusal.get(kPoolNotesKey), noteJson);
-      expect(notesAfterRefusal.get(kLastRecordKey), isNotNull);
-      expect(notesAfterRefusal.get(kPoolNoticeKey), 'ended');
+      expect(storeMem[StoreNames.phrase], kPhraseB);
+      final afterRefusal = await PrefsNoteStore.open();
+      expect(afterRefusal.get(kPoolNotesKey), seededNotes);
+      expect(afterRefusal.get(kLastRecordKey), legacyB);
+      expect(afterRefusal.get(kPoolNoticeKey), keyB);
 
-      // (b) Removal succeeds: phrase is removed and pool notes ARE cleared.
+      // (b) Store removal failure preserves ALL notes (both wallet A and wallet B).
       PhraseActs.inFlight = () async => [];
+      failRemove = true;
+      await expectLater(WalletRepository.instance.removeWallet(), throwsA(isA<SecretStoreException>()));
+      expect(removeCalled, isTrue);
+      expect(sawBNotesInsideRemove, isTrue, reason: 'notes must still exist while store removeWallet runs');
+      expect(storeMem[StoreNames.phrase], kPhraseB);
+      final afterStoreErr = await PrefsNoteStore.open();
+      expect(afterStoreErr.get(kPoolNotesKey), seededNotes);
+      expect(afterStoreErr.get(kLastRecordKey), legacyB);
+      expect(afterStoreErr.get(kPoolNoticeKey), keyB);
+
+      // (c) Removal succeeds: B's notes exist during removeWallet, then ONLY B's notes and legacy entries
+      // are removed while wallet A's live join-family notes remain completely intact.
+      removeCalled = false;
+      sawBNotesInsideRemove = false;
+      failRemove = false;
       await WalletRepository.instance.removeWallet();
       expect(removeCalled, isTrue);
+      expect(sawBNotesInsideRemove, isTrue, reason: 'wallet B notes must still exist before store removal returns');
       expect(storeMem.containsKey(StoreNames.phrase), isFalse);
       expect(WalletRepository.instance.hasWallet, isFalse);
-      final notesAfterSuccess = await PrefsNoteStore.open();
-      expect(notesAfterSuccess.get(kPoolNotesKey), isNull);
-      expect(notesAfterSuccess.get(kLastRecordKey), isNull);
-      expect(notesAfterSuccess.get(kPoolNoticeKey), isNull);
+      final afterSuccess = await PrefsNoteStore.open();
+      final remaining = (jsonDecode(afterSuccess.get(kPoolNotesKey)!) as List).cast<Map<String, dynamic>>();
+      expect(remaining, [walletANote], reason: 'wallet A live join-family notes must remain intact');
+      expect(afterSuccess.get(kLastRecordKey), isNull);
+      expect(afterSuccess.get(kPoolNoticeKey), isNull);
+
+      // (d) Legacy entries belonging to wallet A are preserved when wallet B is removed.
+      storeMem[StoreNames.phrase] = kPhraseB;
+      final legacyA = jsonEncode({'key': keyA, 'txid': '44' * 32, 'kind': 'join', 'signer': '02${'cc' * 32}'});
+      await prefs.setString(kPoolNotesKey, seededNotes);
+      await prefs.setString(kLastRecordKey, legacyA);
+      await prefs.setString(kPoolNoticeKey, keyA);
+      await WalletRepository.instance.removeWallet();
+      final afterLegacyA = await PrefsNoteStore.open();
+      expect(afterLegacyA.get(kLastRecordKey), legacyA);
+      expect(afterLegacyA.get(kPoolNoticeKey), keyA);
+      expect((jsonDecode(afterLegacyA.get(kPoolNotesKey)!) as List).cast<Map<String, dynamic>>(), [walletANote]);
+
+      // (e) A prefs failure inside clearNotesForKey still finishes hasWallet = false and restart() cleanly.
+      storeMem[StoreNames.phrase] = kPhraseB;
+      WalletRepository.instance.hasWallet = true;
+      final failingNotes = MapNoteStore()
+        ..v[kPoolNotesKey] = seededNotes
+        ..failWrites = true;
+      WalletRepository.openNotes = () async => failingNotes;
+      final beforeRestartCount = startFactsCalls;
+      await WalletRepository.instance.removeWallet();
+      expect(storeMem.containsKey(StoreNames.phrase), isFalse);
+      expect(WalletRepository.instance.hasWallet, isFalse);
+      expect(startFactsCalls, greaterThan(beforeRestartCount), reason: 'restart() still ran after clearNotesForKey threw');
+      WalletRepository.openNotes = PrefsNoteStore.open;
+
+      // (f) Single-phrase path (useSecretStart = false): deletes phrase + lock strictly before clearNotes().
+      WalletRepository.useSecretStart = false;
+      AppStore.instance = PluginAppStore();
+      mem[StoreNames.phrase] = kPhraseB;
+      mem[StoreNames.lock] = '1';
+      await prefs.setString(kPoolNotesKey, seededNotes);
+      await prefs.setString(kLastRecordKey, legacyB);
+      await prefs.setString(kPoolNoticeKey, keyB);
+      final deletedBeforeClear = <String>[];
+      var notesExistedDuringDelete = true;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(_secureCh, (call) async {
+        final args = (call.arguments as Map?)?.cast<String, dynamic>() ?? const {};
+        final key = args['key'] as String?;
+        if (call.method == 'delete' && key != null) {
+          final current = await PrefsNoteStore.open();
+          if (current.get(kPoolNotesKey) == null) notesExistedDuringDelete = false;
+          deletedBeforeClear.add(key);
+          mem.remove(key);
+          return null;
+        }
+        return null;
+      });
+      await WalletRepository.instance.removeWallet();
+      expect(deletedBeforeClear, [StoreNames.phrase, StoreNames.lock]);
+      expect(notesExistedDuringDelete, isTrue, reason: 'notes must still exist until both deletes succeed');
+      final afterSingle = await PrefsNoteStore.open();
+      expect(afterSingle.get(kPoolNotesKey), isNull);
+      expect(afterSingle.get(kLastRecordKey), isNull);
+      expect(afterSingle.get(kPoolNoticeKey), isNull);
     });
 
     testWidgets('commit_pending errors tell the user the action may have completed and to restart to check', (tester) async {
@@ -1313,6 +1431,122 @@ void main() {
       expect(kept.map((k) => k.phrase), contains(kPhraseB));
       await PhraseActs.useKept(kept.firstWhere((k) => k.phrase == kPhraseB));
       expect(dirs[currentDir()]![StoreNames.phrase], kPhraseB);
+    });
+
+    testWidgets('wallet-switch screens (useKept, pick, setUpAgain, persistNewWallet) forget open-wallet StakeHoldings', (tester) async {
+      WalletRepository.useSecretStart = true;
+      WalletRepository.gateNewPhrase = false;
+      PhraseActs.inFlight = () async => [];
+      PhraseActs.storeOpens = () async => false;
+      AppStore.instance = SecretStoreAppStore();
+
+      final holdings = StakeHoldings.instance;
+      addTearDown(holdings.clear);
+
+      void seedHoldings() {
+        holdings.debugSet(const []);
+        holdings.idleAsked = true;
+      }
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(_storeCh, (call) async {
+        final a = (call.arguments as Map?)?.cast<String, Object?>() ?? const {};
+        switch (call.method) {
+          case 'names':
+            return storeMem.keys.toList()..sort();
+          case 'read':
+            return storeMem[a['name'] as String];
+          case 'write':
+            storeMem[a['name'] as String] = a['value'] as String;
+            return null;
+          case 'commit':
+            storeMem.addAll((a['writes'] as Map).cast<String, String>());
+            for (final d in (a['deletes'] as List).cast<String>()) {
+              storeMem.remove(d);
+            }
+            return null;
+          case 'setStoreAside':
+            storeMem.clear();
+            return 1;
+          case 'recoverAtStart':
+            return null;
+          case 'startFacts':
+            return {
+              'staging': false,
+              'secure': true,
+              'aside': false,
+              'importing': false,
+              'current': {'opens': true, 'names': storeMem.keys.toList(), 'asides': <String>[], 'damaged': <String>[]},
+              'others': <Object>[],
+            };
+          case 'pluginFileCount':
+            return 0;
+          case 'readPluginFiles':
+            return {'present': false, 'espOpens': true, 'values': <Object>[], 'unread': <Object>[], 'mirrors': <String, String>{}, 'files': <String, String>{}};
+          default:
+            return null;
+        }
+      });
+
+      // (1) KeptPhrasesScreen useKept (walletOpen: false) clears StakeHoldings + idleAsked.
+      storeMem['kept.phrase.1'] = jsonEncode({'store': StoreNames.phrase, 'value': kPhraseA, 'from': 'encrypted'});
+      seedHoldings();
+      final genBeforeUseKept = holdings.generation;
+      await tester.pumpWidget(const MaterialApp(home: KeptPhrasesScreen(walletOpen: false)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open this wallet'));
+      await tester.pumpAndSettle();
+      expect(holdings.readAt, isNull);
+      expect(holdings.idleAsked, isFalse);
+      expect(holdings.generation, greaterThan(genBeforeUseKept));
+
+      // (2) StorageScreen row 12 pick clears StakeHoldings + idleAsked.
+      seedHoldings();
+      final genBeforePick = holdings.generation;
+      const choiceA = PhraseChoice(kPhraseA, Source.encrypted, usedLast: true);
+      const choiceB = PhraseChoice(kPhraseB, Source.readable, usedLast: false);
+      await tester.pumpWidget(MaterialApp(
+        home: StorageScreen(
+          outcome: StartOutcome(
+            const StartRow(12, {Act.pickPhrase}),
+            const StartFacts(secure: true),
+            choices: const [choiceA, choiceB],
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open this wallet').first);
+      await tester.pumpAndSettle();
+      expect(holdings.readAt, isNull);
+      expect(holdings.idleAsked, isFalse);
+      expect(holdings.generation, greaterThan(genBeforePick));
+
+      // (3) StorageScreen setUpAgain clears StakeHoldings + idleAsked.
+      seedHoldings();
+      final genBeforeSetUp = holdings.generation;
+      await tester.pumpWidget(MaterialApp(
+        home: StorageScreen(
+          outcome: StartOutcome(
+            const StartRow(8, {Act.restart, Act.setUpAgain}),
+            const StartFacts(secure: true, store: StoreState.unavailableTwoBoots),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Set up again'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.descendant(of: find.byType(AlertDialog), matching: find.text('Set up again')));
+      await tester.pumpAndSettle();
+      expect(holdings.readAt, isNull);
+      expect(holdings.idleAsked, isFalse);
+      expect(holdings.generation, greaterThan(genBeforeSetUp));
+
+      // (4) WalletRepository.persistNewWallet (restore/create path) clears StakeHoldings + idleAsked.
+      seedHoldings();
+      final genBeforePersist = holdings.generation;
+      await WalletRepository.instance.persistNewWallet(kPhraseB);
+      expect(holdings.readAt, isNull);
+      expect(holdings.idleAsked, isFalse);
+      expect(holdings.generation, greaterThan(genBeforePersist));
     });
   });
 }

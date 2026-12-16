@@ -1,10 +1,12 @@
 import 'dart:async';
 
 import 'package:ambra/src/data/stakes.dart';
+import 'package:ambra/src/data/wallet_switch.dart';
 import 'package:ambra/src/rust/api.dart' as core;
 import 'package:ambra/src/screens/stake_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 core.StakeEntry entry({
   String txid = '',
@@ -130,6 +132,133 @@ void main() {
     await tester.pumpAndSettle();
     expect(reviews, ['unbond', 'unbond', 'return']);
     StakeHoldings.instance.clear();
+  });
+
+  group('StakeHoldings wallet-switch race protection', () {
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+      StakeHoldings.clock = DateTime.now;
+      StakeHoldings.debugListStakes = null;
+      StakeHoldings.debugFindDelegation = null;
+      StakeHoldings.instance.clear();
+    });
+
+    tearDown(() {
+      StakeHoldings.clock = DateTime.now;
+      StakeHoldings.debugListStakes = null;
+      StakeHoldings.debugFindDelegation = null;
+      StakeHoldings.instance.clear();
+    });
+
+    test('in-flight refresh for wallet A finishing after clear() does not populate wallet B or suppress wallet B refresh', () async {
+      final h = StakeHoldings.instance;
+      final t0 = DateTime.utc(2026, 12, 16, 12, 0);
+      StakeHoldings.clock = () => t0;
+
+      final walletAList = Completer<List<core.StakeEntry>>();
+      final walletBList = Completer<List<core.StakeEntry>>();
+      final calls = <String>[];
+
+      StakeHoldings.debugListStakes = (mnemonic) {
+        calls.add(mnemonic);
+        if (mnemonic == 'phrase-a') return walletAList.future;
+        return walletBList.future;
+      };
+      StakeHoldings.debugFindDelegation = (mnemonic) async => core.DelegationRecord(
+            txid: (mnemonic == 'phrase-a' ? 'aa' : 'bb') * 32,
+            vout: 0,
+            value: BigInt.from(mnemonic == 'phrase-a' ? 100000 : 250000),
+            signer: '02${'11' * 32}',
+            confirmed: true,
+          );
+
+      // Start wallet A refresh, then switch wallets (clear()) mid-flight.
+      final refreshA = h.refresh('phrase-a');
+      expect(calls, ['phrase-a']);
+
+      h.clear();
+
+      var notificationsAfterClear = 0;
+      void listener() => notificationsAfterClear++;
+      h.addListener(listener);
+      addTearDown(() => h.removeListener(listener));
+
+      // Wallet A's stale refresh finishes AFTER clear().
+      walletAList.complete([entry(txid: 'aa' * 32)]);
+      await refreshA;
+
+      expect(h.stakes, isEmpty, reason: 'stale wallet A stakes must not populate after clear()');
+      expect(h.delegation, isNull, reason: 'stale wallet A delegation must not populate after clear()');
+      expect(h.readAt, isNull, reason: 'stale wallet A readAt must not suppress wallet B inside minInterval');
+      expect(h.stakedAtoms, BigInt.zero);
+      expect(notificationsAfterClear, 0, reason: 'stale completion must not notify listeners');
+
+      // Wallet B's non-forced refresh inside minInterval MUST run and populate wallet B's holdings.
+      StakeHoldings.clock = () => t0.add(const Duration(seconds: 5));
+      final refreshB = h.refresh('phrase-b');
+      expect(calls, ['phrase-a', 'phrase-b'], reason: 'wallet B refresh must not be suppressed by minInterval');
+      walletBList.complete([entry(txid: 'bb' * 32)]);
+      await refreshB;
+
+      expect(h.stakes.map((s) => s.txid), ['bb' * 32]);
+      expect(h.delegation?.txid, 'bb' * 32);
+      expect(h.delegation?.value, BigInt.from(250000));
+      expect(h.readAt, t0.add(const Duration(seconds: 5)));
+      expect(notificationsAfterClear, 1);
+
+      // Concurrent race: wallet A2 starts, clear() runs, wallet B2 starts while A2 is still in flight,
+      // then A2 finishes/fails — A2 must NOT clobber B2's in-flight future or error/holdings.
+      final a2 = Completer<List<core.StakeEntry>>();
+      final b2 = Completer<List<core.StakeEntry>>();
+      StakeHoldings.debugListStakes = (mnemonic) {
+        calls.add(mnemonic);
+        return mnemonic == 'phrase-a2' ? a2.future : b2.future;
+      };
+      h.clear();
+      final fA2 = h.refresh('phrase-a2');
+      h.clear();
+      final fB2 = h.refresh('phrase-b2');
+      a2.completeError(StateError('explorer 503'));
+      await fA2;
+      expect(h.error, isNull, reason: 'stale error from wallet A2 must not overwrite wallet B2');
+      // Calling refresh again while B2 is still in flight must reuse B2's in-flight future (not clobbered by A2).
+      final fB2Dup = h.refresh('phrase-b2');
+      expect(identical(fB2, fB2Dup), isTrue, reason: 'stale A2 completion must not clear B2 _inFlight');
+      b2.complete([entry(txid: 'cc' * 32)]);
+      await fB2;
+      expect(h.stakes.map((s) => s.txid), ['cc' * 32]);
+    });
+
+    test('forgetOpenWallet() clears StakeHoldings and resets idleAsked cleanly', () async {
+      final h = StakeHoldings.instance;
+      h.debugSet(
+        [entry(txid: 'dd' * 32)],
+        delegation: core.DelegationRecord(
+          txid: 'ee' * 32,
+          vout: 0,
+          value: BigInt.from(100000),
+          signer: '02${'22' * 32}',
+          confirmed: true,
+        ),
+      );
+      h.idleAsked = true;
+      final genBefore = h.generation;
+      expect(h.stakes, isNotEmpty);
+      expect(h.delegation, isNotNull);
+      expect(h.readAt, isNotNull);
+      expect(h.idleAsked, isTrue);
+
+      await forgetOpenWallet();
+
+      expect(h.stakes, isEmpty);
+      expect(h.delegation, isNull);
+      expect(h.delegationAt, isNull);
+      expect(h.readAt, isNull);
+      expect(h.error, isNull);
+      expect(h.stakedAtoms, BigInt.zero);
+      expect(h.idleAsked, isFalse);
+      expect(h.generation, greaterThan(genBefore));
+    });
   });
 }
 

@@ -2248,6 +2248,7 @@ class LeafService extends ChangeNotifier {
   }
 
   Future<void> _foreground(bool on) async {
+    if (!Platform.isAndroid) return;
     try {
       await _channel.invokeMethod(on ? 'startService' : 'stopService');
     } catch (_) {/* host tests: no platform */}

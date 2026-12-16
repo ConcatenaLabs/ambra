@@ -279,26 +279,24 @@ class BalanceTab extends StatefulWidget {
 }
 
 class _BalanceTabState extends State<BalanceTab> {
-  /// Whether the question about a stake in no pool has had its one chance this run.
-  static bool _idleAskedThisRun = false;
-
-  /// Once per run, after the stakes are first read: a stake in no pool whose question has never
-  /// been answered is asked about here (Sequentia #446), by the same [IdleFlow] as the Stake screen,
-  /// from a fresh reading in which every lookup answered, and only while the wallet is unlocked and
-  /// Balance is in front. Joining or taking back opens the Stake screen, which carries the choice
-  /// out with its own confirmation and remembers it only once done; "Not now" is remembered here; a
-  /// dismissed question is not, and is asked at the next opening.
+  /// Once per open wallet, after the stakes are first read: a stake in no pool whose question has
+  /// never been answered is asked about here (Sequentia #446), by the same [IdleFlow] as the Stake
+  /// screen, from a fresh reading in which every lookup answered, and only while the wallet is
+  /// unlocked and Balance is in front. Joining or taking back opens the Stake screen, which carries
+  /// the choice out with its own confirmation and remembers it only once done; "Not now" is
+  /// remembered here; a dismissed question is not, and is asked at the next opening.
   /// [_askIdleAtStartup] as a test starts it, once more this run.
   @visibleForTesting
   Future<void> debugAskIdleAtStartup(String m) {
-    _idleAskedThisRun = false;
+    StakeHoldings.instance.idleAsked = false;
     return _askIdleAtStartup(m);
   }
 
   Future<void> _askIdleAtStartup(String m) async {
     final h = StakeHoldings.instance;
-    if (_idleAskedThisRun || h.readAt == null || h.error != null || h.stakes.isEmpty) return;
-    _idleAskedThisRun = true;
+    if (h.idleAsked || h.readAt == null || h.error != null || h.stakes.isEmpty) return;
+    final gen = h.generation;
+    h.idleAsked = true;
     try {
       final reminders = await PrefsIdleAnswers.reminders();
       final flow = IdleFlow(
@@ -314,14 +312,14 @@ class _BalanceTabState extends State<BalanceTab> {
       debugIdleFlowMade?.call(flow);
       final outcome = await flow.run();
       debugPrint('[balance] the question about a stake in no pool at start-up: ${outcome.name}');
-      if (outcome == IdleOutcome.remindLater && mounted) {
+      if (outcome == IdleOutcome.remindLater && mounted && h.generation == gen) {
         ScaffoldMessenger.of(context).showSnackBar(ambraSnack(StakeWords.idleSet));
       }
       // Not asked (locked, or another screen in front): it may be asked again later this run. A
       // reading that failed is not retried until the next opening.
-      if (outcome == IdleOutcome.notAsked) _idleAskedThisRun = false;
+      if (outcome == IdleOutcome.notAsked && h.generation == gen) h.idleAsked = false;
     } catch (_) {
-      _idleAskedThisRun = false;
+      if (h.generation == gen) h.idleAsked = false;
     }
   }
 

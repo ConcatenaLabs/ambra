@@ -13,6 +13,7 @@ import '../data/secret_import/secret_start.dart';
 import '../data/secret_import/start_rows.dart';
 import '../data/secret_import/value_rule.dart';
 import '../data/wallet_repository.dart';
+import '../data/wallet_switch.dart';
 import '../rust/api.dart' as core;
 import '../theme/theme.dart';
 import '../widgets/widgets.dart';
@@ -148,6 +149,9 @@ class _StorageScreenState extends State<StorageScreen> {
     await _run(() async {
       await PhraseActs.gate(PhraseAct.setUpAgain);
       await SecretStore.setStoreAside();
+      try {
+        await forgetOpenWallet();
+      } catch (_) {}
       await _repo.restart();
     });
   }
@@ -245,7 +249,7 @@ class _PickScreenState extends State<_PickScreen> {
       if (mounted) setState(() => _inFlight = const ['Trades that could not be read']);
     });
     for (final c in widget.choices) {
-      core.receiveAddress(mnemonic: c.phrase).then((a) {
+      Future.sync(() => core.receiveAddress(mnemonic: c.phrase)).then((a) {
         if (mounted) setState(() => _address[c.phrase] = a);
       }, onError: (_) {});
     }
@@ -256,6 +260,9 @@ class _PickScreenState extends State<_PickScreen> {
     try {
       // One commit: the chosen phrase current, every other kept on this phone, the choices gone.
       await PhraseActs.pick(chosen, widget.choices);
+      try {
+        await forgetOpenWallet();
+      } catch (_) {}
       await WalletRepository.instance.restart();
     } on FundsInFlight catch (f) {
       if (mounted) setState(() => _inFlight = f.records);

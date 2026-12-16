@@ -160,8 +160,9 @@ class PoolState {
 }
 
 /// The notes: the steps (joins, moves, leaves) this wallet sent, and those of this key it found in
-/// the mempool (R7). Each belongs to one staking key: another wallet's are ignored, and all are
-/// cleared when the wallet is removed ([clearNotes]). A note is kept until a block ends it.
+/// the mempool (R7). Each belongs to one staking key: another wallet's are ignored, and a removed
+/// wallet's notes are cleared ([clearNotesForKey], or [clearNotes] on a single-wallet store). A note
+/// is kept until a block ends it.
 const kPoolNotesKey = 'seq.staking.poolNotes';
 const kPoolNoticeKey = 'seq.staking.poolNotice';
 
@@ -423,11 +424,43 @@ bool _noticeWaits(NoteStore notes, String key) {
   }
 }
 
-/// The wallet was removed: nothing of its pool steps stays.
+/// The wallet was removed: nothing of its pool steps stays. Legacy keys are removed before
+/// [kPoolNotesKey] so a partial failure cannot leave [kPoolNotesKey] absent beside a stale
+/// [kLastRecordKey].
 Future<void> clearNotes(NoteStore notes) async {
-  await notes.set(kPoolNotesKey, null);
   await notes.set(kLastRecordKey, null);
   await notes.set(kPoolNoticeKey, null);
+  await notes.set(kPoolNotesKey, null);
+}
+
+/// One wallet was removed while other phrases may remain kept on this phone: drop only the notes
+/// and legacy entries belonging to staking key [key], leaving every other wallet's notes intact.
+Future<void> clearNotesForKey(NoteStore notes, String key) async {
+  final lastRaw = notes.get(kLastRecordKey);
+  if (lastRaw != null) {
+    Object? decoded;
+    try {
+      decoded = jsonDecode(lastRaw);
+    } catch (_) {}
+    if (decoded is Map && decoded['key'] == key) {
+      await notes.set(kLastRecordKey, null);
+    }
+  }
+  if (notes.get(kPoolNoticeKey) == key) {
+    await notes.set(kPoolNoticeKey, null);
+  }
+  final raw = notes.get(kPoolNotesKey);
+  if (raw == null) return;
+  final List<Map<String, dynamic>> list;
+  try {
+    list = [for (final n in jsonDecode(raw) as List) Map<String, dynamic>.from(n as Map)];
+  } catch (_) {
+    throw const NotesUnreadable();
+  }
+  final kept = [for (final n in list) if (n['key'] != key) n];
+  if (kept.length != list.length) {
+    await notes.set(kPoolNotesKey, kept.isEmpty ? null : jsonEncode(kept));
+  }
 }
 
 /// What one note's reading found.

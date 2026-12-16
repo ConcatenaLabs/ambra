@@ -231,6 +231,67 @@ void main() {
       expect(notes.v, isEmpty);
     });
 
+    test('clearNotes removes legacy kLastRecordKey before kPoolNotesKey so a partial failure never resurrects it', () async {
+      final notes = _OrderedFailNoteStore(failOnKey: kPoolNotesKey);
+      final legacy = jsonEncode({'key': kKey, 'txid': 'old', 'expiry': 500, 'kind': 'join', 'signer': sig('aa'), 'coin': 'c0:0'});
+      notes.v[kPoolNotesKey] = jsonEncode([
+        {'key': kKey, 'txid': 'j1', 'expiry': 500, 'kind': 'join', 'signer': sig('aa'), 'coin': 'p1:0'},
+      ]);
+      notes.v[kLastRecordKey] = legacy;
+      notes.v[kPoolNoticeKey] = kKey;
+
+      await expectLater(clearNotes(notes), throwsStateError);
+      expect(notes.writeOrder.indexOf(kLastRecordKey), lessThan(notes.writeOrder.indexOf(kPoolNotesKey)));
+      expect(notes.writeOrder.indexOf(kPoolNoticeKey), lessThan(notes.writeOrder.indexOf(kPoolNotesKey)));
+      expect(notes.get(kLastRecordKey), isNull, reason: 'legacy note must be gone before kPoolNotesKey is touched');
+      expect(notes.get(kPoolNoticeKey), isNull);
+      expect(notes.get(kPoolNotesKey), isNotNull, reason: 'simulated failure left kPoolNotesKey untouched rather than resurrecting legacy');
+
+      // Even if a subsequent removal clears kPoolNotesKey, no legacy note can resurrect.
+      notes.failOnKey = null;
+      await clearNotes(notes);
+      expect(notes.v, isEmpty);
+    });
+
+    test('clearNotesForKey drops only the removed key and keeps other keys and their legacy entries intact', () async {
+      final otherKey = sig('77');
+      final notes = _OrderedFailNoteStore();
+      await noteSent(notes, key: otherKey, txid: 'a1', expiry: 500, kind: 'join', signer: sig('aa'), coin: 'pa:0', pay: 'pa', payIns: ['ia:0']);
+      await noteSent(notes, key: kKey, txid: 'b1', expiry: 600, kind: 'join', signer: sig('bb'), coin: 'pb:0');
+      notes.v[kLastRecordKey] = jsonEncode({'key': kKey, 'txid': 'legacy-b', 'kind': 'join', 'signer': sig('bb'), 'coin': 'pb:0'});
+      notes.v[kPoolNoticeKey] = kKey;
+      notes.writeOrder.clear();
+
+      await clearNotesForKey(notes, kKey);
+      expect(notes.writeOrder.indexOf(kLastRecordKey), lessThan(notes.writeOrder.indexOf(kPoolNotesKey)));
+      expect(notes.get(kLastRecordKey), isNull);
+      expect(notes.get(kPoolNoticeKey), isNull);
+      final left = (jsonDecode(notes.get(kPoolNotesKey)!) as List).cast<Map<String, dynamic>>();
+      expect(left.map((n) => n['key']), [otherKey]);
+      expect(left.single['txid'], 'a1');
+      expect(left.single['payIns'], ['ia:0']);
+
+      // Removing a key whose legacy entries belong to another key preserves the other key's entries.
+      await noteSent(notes, key: kKey, txid: 'b2', expiry: 700, kind: 'join', signer: sig('bb'), coin: 'pb2:0');
+      final legacyOther = jsonEncode({'key': otherKey, 'txid': 'legacy-a', 'kind': 'move', 'signer': sig('aa')});
+      notes.v[kLastRecordKey] = legacyOther;
+      notes.v[kPoolNoticeKey] = otherKey;
+      notes.writeOrder.clear();
+      await clearNotesForKey(notes, kKey);
+      expect(notes.get(kLastRecordKey), legacyOther);
+      expect(notes.get(kPoolNoticeKey), otherKey);
+
+      // Removing the last remaining key clears kLastRecordKey before setting kPoolNotesKey to null.
+      notes.writeOrder.clear();
+      notes.failOnKey = kPoolNotesKey;
+      await expectLater(clearNotesForKey(notes, otherKey), throwsStateError);
+      expect(notes.get(kLastRecordKey), isNull);
+      expect(notes.get(kPoolNoticeKey), isNull);
+      notes.failOnKey = null;
+      await clearNotesForKey(notes, otherKey);
+      expect(notes.get(kPoolNotesKey), isNull);
+    });
+
     test('a leave held while the lookups still show the membership: leaving, no step', () async {
       final notes = MapNoteStore();
       await noteSent(notes, key: kKey, txid: 'l1', kind: 'leave', signer: sig('aa'), at: 90, coin: '${'r1' * 32}:0');
@@ -377,4 +438,19 @@ void main() {
       expect(noPoolOffered([choice('aa', 100, rel: 0)]), StakeWords.idleNoPool);
     });
   });
+}
+
+class _OrderedFailNoteStore extends MapNoteStore {
+  _OrderedFailNoteStore({this.failOnKey});
+  String? failOnKey;
+  final List<String> writeOrder = [];
+
+  @override
+  Future<void> set(String key, String? value) async {
+    writeOrder.add(key);
+    if (failOnKey == key) {
+      throw StateError('simulated write failure on $key');
+    }
+    await super.set(key, value);
+  }
 }

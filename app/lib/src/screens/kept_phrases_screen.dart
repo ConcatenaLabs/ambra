@@ -108,6 +108,9 @@ class _KeptPhrasesScreenState extends State<KeptPhrasesScreen> {
       } else {
         await PhraseActs.useKept(k);
       }
+      try {
+        await forgetOpenWallet();
+      } catch (_) {}
       if (!mounted) return;
       Navigator.of(context).popUntil((r) => r.isFirst);
       await WalletRepository.instance.restart();

@@ -1,13 +1,16 @@
 import 'dart:io' show Platform;
 
+import 'package:ambra_secret_store/ambra_secret_store.dart';
 import 'package:flutter/foundation.dart';
 import 'package:local_auth/local_auth.dart';
 
+import '../rust/api.dart' as core;
 import 'app_store.dart';
 import 'pool_state.dart';
 import 'secret_import/phrase_acts.dart';
 import 'secret_import/secret_start.dart';
 import 'secret_import/start_rows.dart';
+import 'wallet_switch.dart';
 
 /// Owns the non-custodial secret and the app-lock state.
 ///
@@ -36,6 +39,23 @@ class WalletRepository extends ChangeNotifier {
 
   /// Whether the store's Android start and commit lifecycle runs (a test sets it on the host).
   static bool useSecretStart = Platform.isAndroid;
+
+  /// Derives the staking public key for a mnemonic when clearing a removed wallet's pool notes.
+  /// Defaults to [core.stakerPublicKey]; a test sets its own to avoid loading the native library.
+  static Future<String?> Function(String mnemonic)? stakerKeyOf;
+
+  /// Opens the pool-note store when clearing a removed wallet's notes (a test sets its own).
+  @visibleForTesting
+  static Future<NoteStore> Function() openNotes = PrefsNoteStore.open;
+
+  static Future<String?> _stakerKey(String mnemonic) async {
+    try {
+      final fn = stakerKeyOf;
+      return fn != null ? await fn(mnemonic) : await core.stakerPublicKey(mnemonic: mnemonic);
+    } catch (_) {
+      return null;
+    }
+  }
 
   /// Android: what the store's start found and decided (design §6). Null elsewhere.
   StartOutcome? start;
@@ -160,6 +180,9 @@ class WalletRepository extends ChangeNotifier {
       }
       start = StartOutcome(const StartRow(13, {Act.openWallet}), start?.facts ?? const StartFacts());
     }
+    try {
+      await forgetOpenWallet();
+    } catch (_) {}
     hasWallet = true;
     unlocked = true;
     notifyListeners();
@@ -169,17 +192,35 @@ class WalletRepository extends ChangeNotifier {
   /// stays (the screen says how many), and the next start shows them.
   Future<void> removeWallet() async {
     if (useSecretStart) {
+      String? removedKey;
+      try {
+        final phrase = (await readMnemonic()) ??
+            (AppStore.instance is SecretStoreAppStore ? null : await SecretStore.read(_kMnemonic));
+        if (phrase != null && phrase.trim().isNotEmpty) {
+          removedKey = await _stakerKey(phrase.trim());
+        }
+      } catch (_) {}
       await PhraseActs.removeWallet();
+      if (removedKey != null && removedKey.isNotEmpty) {
+        try {
+          await clearNotesForKey(await openNotes(), removedKey);
+        } catch (_) {
+          // The phrase removal has committed; a note-clear failure does not undo it.
+        }
+      }
     } else {
       await AppStore.instance.delete(_kMnemonic);
       await AppStore.instance.delete(_kLockEnabled);
+      // Nothing of the removed wallet's pool steps stays for the next one.
+      try {
+        await clearNotes(await openNotes());
+      } catch (_) {
+        // The phrase removal has committed; a note-clear failure does not undo it.
+      }
     }
-    // Nothing of the removed wallet's pool steps stays for the next one.
     try {
-      await clearNotes(await PrefsNoteStore.open());
-    } catch (_) {
-      // The phrase removal has committed; a note-clear failure does not undo it.
-    }
+      await forgetOpenWallet();
+    } catch (_) {}
     hasWallet = false;
     lockEnabled = false;
     unlocked = false;

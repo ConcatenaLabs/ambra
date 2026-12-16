@@ -42,9 +42,22 @@ class StakeHoldings extends ChangeNotifier {
   @visibleForTesting
   static DateTime Function() clock = DateTime.now;
 
+  /// Test hooks for [refresh] without loading the native library or reaching the explorer.
+  @visibleForTesting
+  static Future<List<core.StakeEntry>> Function(String mnemonic)? debugListStakes;
+  @visibleForTesting
+  static Future<core.DelegationRecord?> Function(String mnemonic)? debugFindDelegation;
+
   DateTime? _readAt;
   String? _error;
   Future<void>? _inFlight;
+  int _gen = 0;
+
+  /// Whether the start-up question about an idle stake has had its chance for the open wallet.
+  /// Reset in [clear] when the wallet is removed or switched.
+  bool idleAsked = false;
+
+  int get generation => _gen;
 
   List<core.StakeEntry> get stakes => _stakes;
   core.DelegationRecord? get delegation => _delegation;
@@ -68,31 +81,57 @@ class StakeHoldings extends ChangeNotifier {
   /// hands it to [setDelegation]).
   Future<void> refresh(String mnemonic, {bool force = false, bool readDelegation = true}) {
     final last = _readAt;
-    if (!force && last != null && DateTime.now().difference(last) < minInterval) return Future.value();
-    return _inFlight ??= _read(mnemonic, readDelegation).whenComplete(() => _inFlight = null);
+    if (!force && last != null && clock().difference(last) < minInterval) return Future.value();
+    final existing = _inFlight;
+    if (existing != null) return existing;
+    final gen = _gen;
+    late final Future<void> run;
+    run = _read(mnemonic, readDelegation, gen).whenComplete(() {
+      if (identical(_inFlight, run)) _inFlight = null;
+    });
+    _inFlight = run;
+    return run;
   }
 
-  Future<void> _read(String mnemonic, bool readDelegation) async {
+  Future<void> _read(String mnemonic, bool readDelegation, int gen) async {
     try {
-      final s = await core.listStakes(
-          mnemonic: mnemonic, esploraUrl: Backend.esplora, anchorUrl: Backend.anchorBase);
+      final s = debugListStakes != null
+          ? await debugListStakes!(mnemonic)
+          : await core.listStakes(
+              mnemonic: mnemonic, esploraUrl: Backend.esplora, anchorUrl: Backend.anchorBase);
+      if (gen != _gen) return;
+      core.DelegationRecord? d;
+      DateTime? dAt;
+      if (readDelegation) {
+        if (debugFindDelegation != null) {
+          d = await debugFindDelegation!(mnemonic);
+        } else {
+          final key = await core.stakerPublicKey(mnemonic: mnemonic);
+          if (gen != _gen) return;
+          d = await core.findDelegation(
+              mnemonic: mnemonic,
+              esploraUrl: Backend.esplora,
+              probeSigners: await _hints(),
+              knownRecord: knownRecordOf(await PrefsNoteStore.open(), key));
+        }
+        if (gen != _gen) return;
+        dAt = clock();
+      }
+      if (gen != _gen) return;
       _stakes = s;
       if (readDelegation) {
-        final key = await core.stakerPublicKey(mnemonic: mnemonic);
-        _delegation = await core.findDelegation(
-            mnemonic: mnemonic,
-            esploraUrl: Backend.esplora,
-            probeSigners: await _hints(),
-            knownRecord: knownRecordOf(await PrefsNoteStore.open(), key));
-        _delegationAt = clock();
+        _delegation = d;
+        _delegationAt = dAt;
       }
-      _readAt = DateTime.now();
+      _readAt = clock();
       _error = null;
     } catch (e) {
+      if (gen != _gen) return;
       // The last reading stays: an explorer that is briefly away must not make the
       // stake disappear from the balance.
       _error = plainErr(e);
     }
+    if (gen != _gen) return;
     notifyListeners();
   }
 
@@ -107,7 +146,7 @@ class StakeHoldings extends ChangeNotifier {
     _stakes = stakes;
     _delegation = delegation;
     _delegationAt = delegationAt ?? clock();
-    _readAt = DateTime.now();
+    _readAt = clock();
     _error = null;
     notifyListeners();
   }
@@ -121,6 +160,9 @@ class StakeHoldings extends ChangeNotifier {
 
   /// A different wallet opened on this phone: nothing of the last one's stays.
   void clear() {
+    _gen++;
+    _inFlight = null;
+    idleAsked = false;
     _stakes = const [];
     _delegation = null;
     _delegationAt = null;
