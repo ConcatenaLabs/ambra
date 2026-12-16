@@ -565,6 +565,19 @@ void main() {
         expect(p.current!.v.values.any((v) => v.contains(kPhraseC)), isTrue);
         expect(p.current!.v.values.any((v) => v.contains('{undecodable-trade-bytes')), isTrue,
             reason: 'undecodable record bytes from aside.1 are kept whole, never dropped');
+
+        // Even when _absorbOthers fails mid-read, _facts itself must treat the malformed mark as incomplete
+        // (otherHolds = phraseOrMaybe -> row 9, never plain Create row 11).
+        final p2 = Phone()
+          ..plugin = (FPlugin()..state = St.absent)
+          ..readOtherThrows = true;
+        p2.dirs.add(FDir('aside', 1, {StoreNames.phrase: kPhraseC}));
+        p2.dirs.add(FDir('secure', 2, {
+          ImportNames.done: '{"files":{"FlutterSecureStorage.xml":"h"}}',
+          '${ImportNames.absorbedPrefix}aside.1': badMark,
+        }));
+        final o2 = await onPhone(p2, () => SecretStart.run());
+        expect(o2.row.number, 9, reason: 'bad mark "$badMark" with failing readOtherStore must still hold K (row 9)');
       }
     });
     test('sourcesFrom rejects missing or malformed fields instead of turning them into an empty import', () async {
