@@ -216,13 +216,22 @@ class StoreCoreTest {
             val keys = MemKeys()
             EnvelopeStore(dir, "a1", keys).apply { create(); before.forEach { (n, v) -> write(n, v.toByteArray()) } }
             var k = 0
-            val dying = EnvelopeStore(dir, "a1", keys, step = { if (++k == cut) throw RuntimeException("killed at step $cut ($it)") })
+            var afterJournal = false
+            var cutInApply = false
+            val dying = EnvelopeStore(dir, "a1", keys, step = {
+                if (++k == cut) {
+                    cutInApply = afterJournal
+                    throw RuntimeException("killed at step $cut ($it)")
+                }
+                if (it == "journal written") afterJournal = true
+            })
             dying.open()
             try {
                 dying.commit(mapOf("ambra.mnemonic" to "P".toByteArray(), "kept.phrase.1" to "Q".toByteArray()), listOf("phrase.choice.1", "phrase.choice.2"))
                 fail("no kill at $cut")
             } catch (_: Exception) {} // a kill while applying reaches the caller as "unavailable": the opening is closed
             // A cut commit leaves this opening closed: nothing reads a half-applied state in this process.
+            if (cutInApply) assertFalse("a commit that failed while applying left the opening open at $cut", dying.isOpen)
             if (dying.isOpen) assertTrue("a half state read in the same process at $cut", dying.names().let { it.toSet() == before.keys || it.toSet() == after.keys })
             val next = EnvelopeStore(dir, "a1", keys).apply { open() }
             val now = next.names().associateWith { next.read(it).text() }
