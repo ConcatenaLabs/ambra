@@ -303,4 +303,49 @@ class ImportReaderTest {
             }
         }
     }
+
+    @Test fun empty_or_malformed_keysets_map_to_KeysetsUnread() {
+        val f = fixture(esp = mapOf("ambra.mnemonic" to "p"), readable = emptyMap())
+        for (key in listOf(PluginFormat.KEY_KEYSET, PluginFormat.VALUE_KEYSET)) {
+            try {
+                EspDecoder(f.entries + (key to ""), f.master)
+                fail("accepted empty keyset hex for $key")
+            } catch (_: KeysetsUnread) {}
+        }
+        // A master-key-sealed protobuf whose inner keyset has no valid keys or triggers IllegalStateException.
+        val emptyPlain = f.master.encrypt(ByteArray(0), ByteArray(0))
+        // Tink EncryptedKeyset protobuf field 2 (bytes encrypted_keyset) = tag 0x12 + varint length + bytes.
+        fun protoField2(bytes: ByteArray): ByteArray {
+            val out = java.io.ByteArrayOutputStream()
+            out.write(0x12)
+            var n = bytes.size
+            while (n >= 0x80) {
+                out.write((n and 0x7f) or 0x80)
+                n = n ushr 7
+            }
+            out.write(n)
+            out.write(bytes)
+            return out.toByteArray()
+        }
+        val emptyInnerHex = hex(protoField2(emptyPlain))
+        for (key in listOf(PluginFormat.KEY_KEYSET, PluginFormat.VALUE_KEYSET)) {
+            try {
+                EspDecoder(f.entries + (key to emptyInnerHex), f.master)
+                fail("accepted empty inner keyset for $key")
+            } catch (_: KeysetsUnread) {}
+        }
+        // A master-key-sealed Keyset protobuf with two keys sharing the same primary key id (duplicate primary -> IllegalStateException in Tink).
+        // Build a valid serialized Keyset, duplicate its key entry (field 2, tag 0x12) so Tink sees duplicate primary key_id.
+        val h = KeysetHandle.generateNew(KeyTemplates.get("AES256_SIV"))
+        val rawOut = java.io.ByteArrayOutputStream()
+        com.google.crypto.tink.CleartextKeysetHandle.write(h, com.google.crypto.tink.BinaryKeysetWriter.withOutputStream(rawOut))
+        val rawKeyset = rawOut.toByteArray()
+        // Append the keyset bytes to itself: field 1 (primary_key_id) repeats with same id, field 2 (key) duplicates the primary key -> IllegalStateException.
+        val dupSealed = f.master.encrypt(rawKeyset + rawKeyset, ByteArray(0))
+        val dupHex = hex(protoField2(dupSealed))
+        try {
+            EspDecoder(f.entries + (PluginFormat.KEY_KEYSET to dupHex), f.master)
+            fail("accepted duplicate-primary keyset")
+        } catch (_: KeysetsUnread) {}
+    }
 }

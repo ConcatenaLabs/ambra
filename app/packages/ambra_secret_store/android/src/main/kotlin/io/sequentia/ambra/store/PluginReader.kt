@@ -188,6 +188,8 @@ class EspDecoder(entries: Map<String, String>, masterKey: Aead) {
             throw KeysetsUnread("the keysets do not parse: ${e.javaClass.simpleName}")
         } catch (e: IllegalArgumentException) {
             throw KeysetsUnread("the keysets do not parse: ${e.javaClass.simpleName}")
+        } catch (e: IllegalStateException) {
+            throw KeysetsUnread("the keysets do not parse: ${e.javaClass.simpleName}")
         }
     }
 
@@ -212,6 +214,7 @@ class EspDecoder(entries: Map<String, String>, masterKey: Aead) {
 
     companion object {
         fun hex(s: String): ByteArray {
+            if (s.isEmpty()) throw IllegalArgumentException("empty hex")
             if (s.length % 2 != 0) throw IllegalArgumentException("odd-length hex")
             return ByteArray(s.length / 2) { i ->
                 val hi = Character.digit(s[2 * i], 16)

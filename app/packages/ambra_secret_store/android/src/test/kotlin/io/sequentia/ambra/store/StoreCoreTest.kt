@@ -622,4 +622,117 @@ class StoreCoreTest {
         val reopened = EnvelopeStore(dir, "a1", keys).apply { open() }
         assertEquals("2", reopened.read("a").text())
     }
+
+    @Test fun a_write_failing_in_dir_sync_after_rename_throws_CommitPending() {
+        val dir = newDir()
+        val keys = MemKeys()
+        EnvelopeStore(dir, "a1", keys).apply { create(); write("a", "old".toByteArray()) }
+
+        var failSync = false
+        val syncer = Syncer { d ->
+            if (failSync) throw java.io.IOException("fsync failed after rename")
+            ChannelSyncer.syncDir(d)
+        }
+        val store = EnvelopeStore(dir, "a1", keys, syncer = syncer).apply { open() }
+        failSync = true
+        try {
+            store.write("a", "new".toByteArray())
+            fail("write did not throw when syncDir failed after rename")
+        } catch (e: CommitPending) {
+            assertTrue(e.cause is java.io.IOException)
+        }
+        // The value was already renamed into place on disk.
+        val reopened = EnvelopeStore(dir, "a1", keys).apply { open() }
+        assertEquals("new", reopened.read("a").text())
+    }
+
+    @Test fun a_second_open_failing_to_apply_an_unsealed_journal_throws_CommitPending_while_corrupt_journal_stays_StoreUnavailable() {
+        // Case A: valid unsealed write journal failing on second open() -> CommitPending & closed.
+        val dir1 = newDir()
+        val keys1 = MemKeys()
+        EnvelopeStore(dir1, "a1", keys1).apply { create(); write("a", "1".toByteArray()) }
+        val cut1 = EnvelopeStore(dir1, "a1", keys1, step = {
+            if (it == "journal written") throw RuntimeException("killed after journal")
+        }).apply { open() }
+        try {
+            cut1.commit(mapOf("a" to "2".toByteArray()), emptyList())
+        } catch (_: RuntimeException) {}
+        assertTrue(File(dir1, EnvelopeStore.JOURNAL_FILE).exists())
+
+        val secondOpen = EnvelopeStore(dir1, "a1", keys1, step = {
+            if (it == "written") throw java.io.IOException("apply write failed on retry")
+        })
+        try {
+            secondOpen.open()
+            fail("second open did not throw when journal apply failed")
+        } catch (_: CommitPending) {}
+        assertFalse(secondOpen.isOpen)
+        assertTrue(File(dir1, EnvelopeStore.JOURNAL_FILE).exists())
+
+        // Case B: valid unsealed delete journal failing on second open() (deleteIfExists throws StoreUnavailable) -> CommitPending.
+        val dirDel = newDir()
+        val keysDel = MemKeys()
+        EnvelopeStore(dirDel, "a1", keysDel).apply { create(); write("a", "1".toByteArray()) }
+        val cutDel = EnvelopeStore(dirDel, "a1", keysDel, step = {
+            if (it == "journal written") throw RuntimeException("killed after delete journal")
+        }).apply { open() }
+        try {
+            cutDel.commit(emptyMap(), listOf("a"))
+        } catch (_: RuntimeException) {}
+        dirDel.setWritable(false)
+        try {
+            val secondDel = EnvelopeStore(dirDel, "a1", keysDel)
+            try {
+                secondDel.open()
+                fail("second open did not throw when delete journal apply failed")
+            } catch (_: CommitPending) {}
+            assertFalse(secondDel.isOpen)
+        } finally {
+            dirDel.setWritable(true)
+        }
+
+        // Clean third open finishes both journals.
+        assertEquals("2", EnvelopeStore(dir1, "a1", keys1).apply { open() }.read("a").text())
+        assertEquals(Read.NoSuchValue, EnvelopeStore(dirDel, "a1", keysDel).apply { open() }.read("a"))
+
+        // Case C: corrupt/unsealable journal still throws plain StoreUnavailable (NOT CommitPending).
+        val dir2 = newDir()
+        val keys2 = MemKeys()
+        EnvelopeStore(dir2, "a1", keys2).apply { create(); write("a", "1".toByteArray()) }
+        File(dir2, EnvelopeStore.JOURNAL_FILE).writeBytes(ByteArray(32) { 7 })
+        val corruptOpen = EnvelopeStore(dir2, "a1", keys2)
+        try {
+            corruptOpen.open()
+            fail("opened with a corrupt journal")
+        } catch (e: StoreUnavailable) {
+            assertFalse("corrupt journal must stay plain StoreUnavailable, not CommitPending", e is CommitPending)
+        }
+        assertFalse(corruptOpen.isOpen)
+    }
+
+    @Test fun read_propagates_CommitPending_when_applying_a_journal_fails() {
+        val dir = newDir()
+        val keys = MemKeys()
+        EnvelopeStore(dir, "a1", keys).apply { create(); write("a", "1".toByteArray()) }
+        val reader = EnvelopeStore(dir, "a1", keys).apply { open() }
+        val cut = EnvelopeStore(dir, "a1", keys, step = {
+            if (it == "journal written") throw RuntimeException("killed after journal")
+        }).apply { open() }
+        try {
+            cut.commit(mapOf("a" to "2".toByteArray()), emptyList())
+        } catch (_: RuntimeException) {}
+
+        dir.setWritable(false)
+        try {
+            try {
+                reader.read("a")
+                fail("read() swallowed CommitPending instead of propagating")
+            } catch (_: CommitPending) {}
+            assertFalse(reader.isOpen)
+        } finally {
+            dir.setWritable(true)
+        }
+        // Clean reopen applies the journal and reads the committed value.
+        assertEquals("2", EnvelopeStore(dir, "a1", keys).apply { open() }.read("a").text())
+    }
 }

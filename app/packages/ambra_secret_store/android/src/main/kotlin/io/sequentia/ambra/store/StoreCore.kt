@@ -48,10 +48,10 @@ sealed class Read {
 }
 
 /** The store cannot be used: no key, the unwrap fails, the check value does not open, or a file or a listing does not read. */
-open class StoreUnavailable(message: String) : Exception(message)
+open class StoreUnavailable(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /** A journal commit is on disk, and applying its changes did not finish: the next open applies it whole. */
-class CommitPending(message: String) : StoreUnavailable(message)
+class CommitPending(message: String, cause: Throwable? = null) : StoreUnavailable(message, cause)
 
 /** A write or a delete over a value that read as damaged or unavailable in this process. */
 class Refused(message: String) : Exception(message)
@@ -263,28 +263,34 @@ class EnvelopeStore(
         val plain = try {
             unsealRaw(dk, JOURNAL_FILE, raw)
         } catch (e: Exception) {
-            throw StoreUnavailable("the commit journal does not open")
+            throw StoreUnavailable("the commit journal does not open", e)
         }
-        val data = java.io.DataInputStream(java.io.ByteArrayInputStream(plain))
-        val count = data.readInt()
-        repeat(count) {
-            val op = data.readByte().toInt()
-            val vlen = data.readInt()
-            val nb = ByteArray(data.readInt()).also { data.readFully(it) }
-            val name = String(nb, Charsets.UTF_8)
-            val file = fileName(name)
-            if (op == 1) {
-                val v = ByteArray(vlen).also { data.readFully(it) }
-                writeFile(file, seal(dk, file, frame(name, v)))
-            } else {
-                deleteIfExists(File(dir, file))
-                syncer.syncDir(dir)
+        try {
+            val data = java.io.DataInputStream(java.io.ByteArrayInputStream(plain))
+            val count = data.readInt()
+            repeat(count) {
+                val op = data.readByte().toInt()
+                val vlen = data.readInt()
+                val nb = ByteArray(data.readInt()).also { data.readFully(it) }
+                val name = String(nb, Charsets.UTF_8)
+                val file = fileName(name)
+                if (op == 1) {
+                    val v = ByteArray(vlen).also { data.readFully(it) }
+                    writeFile(file, seal(dk, file, frame(name, v)))
+                } else {
+                    deleteIfExists(File(dir, file))
+                    syncer.syncDir(dir)
+                }
+                step("change applied")
             }
-            step("change applied")
+            deleteIfExists(File(dir, JOURNAL_FILE))
+            syncer.syncDir(dir)
+            step("journal removed")
+        } catch (e: CommitPending) {
+            throw e
+        } catch (e: Exception) {
+            throw CommitPending("a commit could not be finished: ${e.javaClass.simpleName}", e)
         }
-        deleteIfExists(File(dir, JOURNAL_FILE))
-        syncer.syncDir(dir)
-        step("journal removed")
     }
 
     val isOpen: Boolean get() = locked(lockFile) { dataKey != null }
@@ -292,6 +298,8 @@ class EnvelopeStore(
     fun read(name: String): Read = locked(lockFile) {
         try {
             pending()
+        } catch (e: CommitPending) {
+            throw e
         } catch (_: StoreUnavailable) {
             return@locked Read.Unavailable
         }
@@ -387,7 +395,11 @@ class EnvelopeStore(
         step("read back")
         if (!tmp.renameTo(File(dir, fileName))) throw IOException("the rename failed")
         step("renamed")
-        syncer.syncDir(dir)
+        try {
+            syncer.syncDir(dir)
+        } catch (e: Exception) {
+            throw CommitPending("the directory sync failed after rename: ${e.javaClass.simpleName}", e)
+        }
         step("dir synced")
     }
 
