@@ -219,8 +219,22 @@ void main() {
           UnreadEntry('${StoreNames.readablePrefix}ambra.xchain.active', 'enc:xc', mayBePhrase: false, reason: 'BadPaddingException'),
         ],
       );
-      storeMem.addAll(importValues(applyValueRule(sources)));
+      final result = applyValueRule(sources);
+      expect(result.unreadStores, containsAll(['ambra.subswaps', 'ambra.dex.placed', 'ambra.xchain.active']));
+      storeMem.addAll(importValues(result));
       AppStore.instance = SecretStoreAppStore();
+
+      // A trade list rescued by its plain file is not marked unread.
+      final rescued = applyValueRule(ImportSources(
+        espOpens: false,
+        r: {StoreNames.phrase: kPhraseB},
+        m: {'ambra.subswaps': '[{"id":"s1","state":"settled"}]'},
+        rUnread: {'ambra.subswaps'},
+        unread: const [
+          UnreadEntry('${StoreNames.readablePrefix}ambra.subswaps', 'enc:sub', mayBePhrase: false, reason: 'BadPaddingException'),
+        ],
+      ));
+      expect(rescued.unreadStores, isNot(contains('ambra.subswaps')));
 
       final active = await fundsInFlight();
       expect(active, containsAll([
