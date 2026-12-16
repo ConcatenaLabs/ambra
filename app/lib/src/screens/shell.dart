@@ -3229,9 +3229,21 @@ class MoreTab extends StatelessWidget {
     await LightningService.instance.reapplyPaymentLimit();
   }
 
+  static String removeWalletDialogText({required bool android, required int kept}) => android
+      ? 'Ambra stops keeping this wallet\'s recovery phrase. Have it written down: you can only restore '
+          'this wallet with it. (If it came from Ambra\'s earlier storage, a sealed copy of that storage '
+          'stays inside Ambra\'s storage on this phone until the app\'s data is cleared.)${switch (kept) {
+          0 => '',
+          1 => '\n\nThe one other recovery phrase kept on this phone stays; Ambra shows it when it opens.',
+          -1 => '\n\nThe list of other recovery phrases kept on this phone could not be read; any that are there stay untouched.',
+          _ => '\n\nThe $kept other recovery phrases kept on this phone stay; Ambra shows them when it opens.',
+        }}'
+      : 'This deletes the recovery phrase from this device. You can only restore '
+          'it if you have your 12 words backed up.';
+
   Future<void> _remove(BuildContext context) async {
     var kept = 0;
-    if (Platform.isAndroid) {
+    if (WalletRepository.useSecretStart) {
       // The one gate first: never while trades are in flight (the open wallet drives them).
       try {
         await PhraseActs.gate(PhraseAct.remove);
@@ -3260,17 +3272,7 @@ class MoreTab extends StatelessWidget {
         backgroundColor: AmbraColors.panel,
         title: const Text('Remove wallet?', style: AmbraText.title),
         content: Text(
-          Platform.isAndroid
-              ? 'Ambra stops keeping this wallet\'s recovery phrase. Have it written down: you can only restore '
-                  'this wallet with it. (If it came from Ambra\'s earlier storage, a sealed copy of that storage '
-                  'stays inside Ambra\'s storage on this phone until the app\'s data is cleared.)${switch (kept) {
-                  0 => '',
-                  1 => '\n\nThe one other recovery phrase kept on this phone stays; Ambra shows it when it opens.',
-                  -1 => '\n\nThe other recovery phrases kept on this phone stay.',
-                  _ => '\n\nThe $kept other recovery phrases kept on this phone stay; Ambra shows them when it opens.',
-                }}'
-              : 'This deletes the recovery phrase from this device. You can only restore '
-                  'it if you have your 12 words backed up.',
+          removeWalletDialogText(android: WalletRepository.useSecretStart, kept: kept),
           style: AmbraText.muted,
         ),
         actions: [
@@ -3288,12 +3290,20 @@ class MoreTab extends StatelessWidget {
       // its own.
       try {
         await WalletRepository.instance.removeWallet(); // asks the gate again, at the moment of removing
-        await forgetOpenWallet();
       } on FundsInFlight catch (f) {
         if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(ambraSnack(f.sentence));
-      } catch (_) {
-        if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(ambraSnack('The wallet could not be removed. Nothing was changed; try again.'));
+        return;
+      } catch (e) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            ambraSnack(PhraseActs.actErrorMessage(e, prefix: 'Removing the wallet did not finish.')),
+          );
+        }
+        return;
       }
+      try {
+        await forgetOpenWallet();
+      } catch (_) {}
     }
   }
 

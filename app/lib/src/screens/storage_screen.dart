@@ -47,7 +47,7 @@ class _StorageScreenState extends State<StorageScreen> {
       if (mounted) setState(() => _note = f.sentence);
     } catch (e) {
       debugPrint('[store] an act on the storage screen failed: $e');
-      if (mounted) setState(() => _note = 'That did not finish. Nothing was changed; try again.');
+      if (mounted) setState(() => _note = PhraseActs.actErrorMessage(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -81,8 +81,8 @@ class _StorageScreenState extends State<StorageScreen> {
         title: const Text('Create a new wallet?'),
         content: Text(_row.number == 10
             ? 'The wallet that was on this phone is no longer in its storage. A new wallet has a new recovery phrase.'
-            : 'Your earlier wallet\'s phrase stays kept on this phone. A new wallet has a new recovery phrase; '
-                'restore the earlier one any time with its own phrase.'),
+            : 'An earlier recovery phrase may still remain on this phone, untouched. A new wallet has a new '
+                'recovery phrase; restore an earlier wallet any time with its own phrase.'),
         actions: [
           TextButton(onPressed: () => Navigator.of(c).pop(false), child: const Text('Cancel')),
           TextButton(onPressed: () => Navigator.of(c).pop(true), child: const Text('Create')),
@@ -173,8 +173,8 @@ class _StorageScreenState extends State<StorageScreen> {
         4 => 'Ambra could not read its earlier storage. Whatever it holds stays on this phone: try again, or '
             'restore your wallet from its recovery phrase.',
         8 when _row.acts.contains(Act.setUpAgain) => 'Ambra still cannot open its storage after a phone restart. '
-            'Set up again keeps that storage aside, untouched, and starts a new one; you then restore your wallet '
-            'from its recovery phrase, or open a phrase still kept on this phone.',
+            'Set up again keeps that unreadable storage aside, untouched, and starts a new one; you then restore '
+            'your wallet from the recovery phrase you wrote down.',
         8 => 'Ambra cannot open its storage on this phone. Restart Ambra. If it still cannot open after you '
             'restart your phone, Set up again appears here. If this phone received Ambra from another phone, '
             'its storage cannot be read here: restart the phone, then Set up again.',
@@ -256,7 +256,7 @@ class _PickScreenState extends State<_PickScreen> {
     } on FundsInFlight catch (f) {
       if (mounted) setState(() => _inFlight = f.records);
     } catch (e) {
-      if (mounted) setState(() => _error = 'That did not finish. Nothing was changed; try again.');
+      if (mounted) setState(() => _error = PhraseActs.actErrorMessage(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }

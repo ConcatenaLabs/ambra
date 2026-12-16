@@ -134,6 +134,23 @@ class StartOutcome {
   final String? importError;
 }
 
+String? _unreadStoreField(String storedName, Set<String> unreadStores) {
+  final st = StoreNames.recordStoreForStoredName(storedName);
+  return st != null && unreadStores.contains(st) ? st : null;
+}
+
+List<Map<String, dynamic>>? _tryDecodeRecords(String raw, {bool rejectNonObjects = false}) {
+  try {
+    final d = jsonDecode(raw);
+    if (d is List) {
+      if (rejectNonObjects && d.any((x) => x is! Map)) return null;
+      return [for (final x in d) if (x is Map) x.cast<String, dynamic>()];
+    }
+    if (d is Map) return [d.cast<String, dynamic>()];
+  } catch (_) {}
+  return null;
+}
+
 /// The values the import writes, from the rule's result.
 Map<String, String> importValues(ImportResult r) {
   final out = <String, String>{...r.current};
@@ -147,7 +164,14 @@ Map<String, String> importValues(ImportResult r) {
   }
   if (r.unread.isNotEmpty) {
     out[ImportNames.unread] = jsonEncode([
-      for (final u in r.unread) {'stored': u.storedName, 'raw': u.raw, 'mayBePhrase': u.mayBePhrase, 'why': u.reason},
+      for (final u in r.unread)
+        {
+          'stored': u.storedName,
+          'raw': u.raw,
+          'mayBePhrase': u.mayBePhrase,
+          'why': u.reason,
+          'store': _unreadStoreField(u.storedName, r.unreadStores),
+        },
     ]);
   }
   return out;
@@ -155,18 +179,38 @@ Map<String, String> importValues(ImportResult r) {
 
 /// The rule's sources from what the plugin's reader returned.
 ImportSources sourcesFrom(Map<String, Object?> read) {
+  final rawValues = read['values'];
+  final rawUnread = read['unread'];
+  final rawMirrors = read['mirrors'];
+  if (rawValues is! List || rawUnread is! List || rawMirrors is! Map) {
+    throw const FormatException('incomplete plugin read');
+  }
   final e = <String, String>{}, r = <String, String>{};
   final notMoved = <String>{}, rUnread = <String>{};
-  for (final v in (read['values'] as List? ?? const [])) {
-    final m = (v as Map).cast<String, Object?>();
-    ((m['esp'] == true) ? e : r)['${m['name']}'] = '${m['value']}';
-    if (m['esp'] != true && m['moved'] == false) notMoved.add('${m['name']}');
+  for (final v in rawValues) {
+    if (v is! Map) throw const FormatException('invalid plugin value');
+    final name = v['name'], value = v['value'];
+    if (name is! String || value is! String) throw const FormatException('invalid plugin value');
+    ((v['esp'] == true) ? e : r)[name] = value;
+    if (v['esp'] != true && v['moved'] == false) notMoved.add(name);
   }
-  for (final u in (read['unread'] as List? ?? const [])) {
-    final m = (u as Map).cast<String, Object?>();
-    if (m['esp'] == true) continue;
-    rUnread.add('${m['name']}');
-    if (m['moved'] == false) notMoved.add('${m['name']}');
+  final unreadEntries = <UnreadEntry>[];
+  for (final u in rawUnread) {
+    if (u is! Map) throw const FormatException('invalid unread entry');
+    final stored = u['stored'], raw = u['raw'], why = u['why'];
+    if (stored is! String || raw is! String || why is! String) throw const FormatException('invalid unread entry');
+    if (u['esp'] != true) {
+      final name = u['name'];
+      if (name is! String) throw const FormatException('invalid unread entry');
+      rUnread.add(name);
+      if (u['moved'] == false) notMoved.add(name);
+    }
+    unreadEntries.add(UnreadEntry(stored, raw, mayBePhrase: u['mayBePhrase'] == true, reason: why));
+  }
+  final mirrors = <String, String>{};
+  for (final x in rawMirrors.entries) {
+    if (x.key is! String || x.value is! String) throw const FormatException('invalid mirror entry');
+    mirrors[x.key as String] = x.value as String;
   }
   return ImportSources(
     rNotMoved: notMoved,
@@ -174,11 +218,8 @@ ImportSources sourcesFrom(Map<String, Object?> read) {
     espOpens: read['espOpens'] != false,
     e: e,
     r: r,
-    m: {for (final x in ((read['mirrors'] as Map?) ?? const {}).entries) '${x.key}': '${x.value}'},
-    unread: [
-      for (final u in (read['unread'] as List? ?? const []))
-        UnreadEntry('${(u as Map)['stored']}', '${u['raw']}', mayBePhrase: u['mayBePhrase'] == true, reason: '${u['why']}'),
-    ],
+    m: mirrors,
+    unread: unreadEntries,
   );
 }
 
@@ -206,9 +247,9 @@ enum ReadState { fine, absent, damaged, unreadable }
 abstract final class SecretStart {
   /// The screen's start, never throwing: a start that throws is row 8, counted in the failure ledger like a
   /// store that does not open, so a failure that repeats after a phone restart offers Set up again.
-  static Future<StartOutcome> runSafely({bool continueWithout = false}) async {
+  static Future<StartOutcome> runSafely({bool continueWithout = false, bool clearStoreLedger = true}) async {
     try {
-      return await run(continueWithout: continueWithout);
+      return await run(continueWithout: continueWithout, clearStoreLedger: clearStoreLedger);
     } catch (e) {
       debugPrint('[store] the start failed: $e');
       final two = await FailureLedger.failed('store');
@@ -225,7 +266,7 @@ abstract final class SecretStart {
   /// Total: whatever it reads may be fine, absent, damaged or unreadable, and it returns a row with a way on.
   /// The failure ledger is cleared only when it returns a row other than 8; what brings other stores and the
   /// earlier files in is best-effort and never decides the row by throwing.
-  static Future<StartOutcome> run({bool continueWithout = false}) async {
+  static Future<StartOutcome> run({bool continueWithout = false, bool clearStoreLedger = true}) async {
     await SecretStore.recoverAtStart();
     String? importError;
     var importFailed = false;
@@ -290,11 +331,11 @@ abstract final class SecretStart {
           row4Noted = true;
           two = await FailureLedger.failed('import') || two;
         }
-        await FailureLedger.cleared('store');
+        if (clearStoreLedger) await FailureLedger.cleared('store');
         final f = two ? _with(read.facts, failedTwoBoots: true) : read.facts;
         return StartOutcome(startRow(f), f, importError: importError ?? 'the earlier storage does not parse', newStoreFailed: newStoreFailed);
       }
-      await FailureLedger.cleared('store');
+      if (clearStoreLedger) await FailureLedger.cleared('store');
       return StartOutcome(row, read.facts, choices: read.choices, importError: importError);
     }
     throw StateError('the start did not settle');
@@ -425,8 +466,9 @@ abstract final class SecretStart {
       final r = await StoreRead.of(store);
       // A live list that does not read is not known to lack a record: what the files hold of it is kept
       // beside, never found again as if nothing were live.
-      liveNow[store] = r.fine
-          ? {for (final x in decodeRecords(r.value!)) recordId(store, x): jsonEncode(x)}
+      final decoded = r.fine ? _tryDecodeRecords(r.value!) : null;
+      liveNow[store] = decoded != null
+          ? {for (final x in decoded) recordId(store, x): jsonEncode(x)}
           : (r.state == ReadState.absent ? const {} : null);
     }
     for (final (store, rec, from) in records) {
@@ -458,7 +500,14 @@ abstract final class SecretStart {
         if (names.contains(ImportNames.unread)) deletes.add(ImportNames.unread);
       } else {
         final v = jsonEncode([
-          for (final u in result.unread) {'stored': u.storedName, 'raw': u.raw, 'mayBePhrase': u.mayBePhrase, 'why': u.reason},
+          for (final u in result.unread)
+            {
+              'stored': u.storedName,
+              'raw': u.raw,
+              'mayBePhrase': u.mayBePhrase,
+              'why': u.reason,
+              'store': _unreadStoreField(u.storedName, result.unreadStores),
+            },
         ]);
         final cur = await StoreRead.of(ImportNames.unread);
         if (cur.state == ReadState.absent || (cur.fine && cur.value != v)) writes[ImportNames.unread] = v;
@@ -488,14 +537,13 @@ abstract final class SecretStart {
       final dir = '${o['dir']}';
       final mark = '${ImportNames.absorbedPrefix}$dir';
       final markRead = await StoreRead.of(mark);
-      Map<String, Object?> prior = const {};
       if (markRead.fine) {
         try {
-          prior = (jsonDecode(markRead.value!) as Map).cast<String, Object?>();
+          final decoded = jsonDecode(markRead.value!);
+          if (decoded is Map && decoded['complete'] == true) continue;
         } catch (_) {
-          prior = const {'complete': true}; // an earlier version's mark: a time
+          // Malformed mark: never taken as complete; bring the other store in again and rewrite the mark.
         }
-        if (prior['complete'] == true) continue;
       }
       final got = await SecretStore.readOtherStore(dir);
       if (got == null) continue;
@@ -544,11 +592,17 @@ abstract final class SecretStart {
           continue;
         }
         if (StoreNames.tradeLists.containsKey(n) || StoreNames.unseenRecordStores.contains(n)) {
+          final otherRecs = _tryDecodeRecords(v, rejectNonObjects: true);
+          if (otherRecs == null) {
+            keep('kept', n, {'from': dir, 'value': v});
+            continue;
+          }
           final now = await StoreRead.of(n);
-          final liveIds = now.fine
-              ? {for (final x in decodeRecords(now.value!)) recordId(n, x): jsonEncode(x)}
+          final nowRecs = now.fine ? _tryDecodeRecords(now.value!) : null;
+          final liveIds = nowRecs != null
+              ? {for (final x in nowRecs) recordId(n, x): jsonEncode(x)}
               : (now.state == ReadState.absent ? <String, String>{} : null);
-          for (final rec in decodeRecords(v)) {
+          for (final rec in otherRecs) {
             final id = recordId(n, rec), j = jsonEncode(rec);
             if (liveIds != null && liveIds[id] == j) continue;
             keep(liveIds == null || liveIds[id] != null ? 'kept' : 'found', n, {'id': id, 'from': dir, 'value': j});
@@ -588,9 +642,11 @@ abstract final class SecretStart {
   static Future<bool> _oldFilesHoldPhrase({required bool fromStore}) async {
     try {
       final read = await SecretStore.readPluginFiles(fromStore: fromStore);
-      return (read['values'] as List? ?? const []).any((v) => (v as Map)['name'] == StoreNames.phrase && isValidPhrase('${v['value']}'));
+      return (read['values'] as List? ?? const []).any((v) => v is Map && v['name'] == StoreNames.phrase && isValidPhrase('${v['value']}'));
+    } on SecretStoreException catch (e) {
+      return e.error != SecretStoreError.importFailed;
     } catch (_) {
-      return false;
+      return true;
     }
   }
 
@@ -620,9 +676,10 @@ abstract final class SecretStart {
       final r = await StoreRead.of(mark);
       if (!r.fine) continue;
       try {
-        if ((jsonDecode(r.value!) as Map)['complete'] == true) brought.add('${o['dir']}');
+        final decoded = jsonDecode(r.value!);
+        if (decoded is Map && decoded['complete'] == true) brought.add('${o['dir']}');
       } catch (_) {
-        brought.add('${o['dir']}'); // an earlier version's mark: written only after a whole read
+        // Malformed mark: never complete; the store still counts in K and is retried.
       }
     }
 

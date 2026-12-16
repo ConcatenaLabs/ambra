@@ -73,8 +73,42 @@ abstract final class StoreNames {
   /// Single values read by an ESP-mode store after the move: R's where R has one, else E's.
   static const afterMoveValues = [lock, leafOperator, leafPassword];
 
+  /// The plugin's readable-name prefix (`FlutterSecureStorage.java:30`).
+  static const readablePrefix = 'VGhpcyBpcyB0aGUgcHJlZml4IGZvciBhIHNlY3VyZSBzdG9yYWdlCg_';
+
   /// Stores read after the move with no plain file to adopt: the released start shows none of them.
   static const unseenRecordStores = [placedOrders, channelMoves, receipts, crossChain, reverseActive, reverseOrphaned];
+
+  /// Every record store key in the app's storage.
+  static const recordStoreKeys = <String>{
+    'ambra.subasset.buys',
+    'ambra.subasset.sells',
+    'ambra.xrswaps',
+    'ambra.bridges',
+    'ambra.ln.takes',
+    'ambra.subswaps',
+    placedOrders,
+    channelMoves,
+    receipts,
+    crossChain,
+    reverseActive,
+    reverseOrphaned,
+  };
+
+  /// Maps a record store key or legacy single-slot trade key to its owning record store key.
+  static String? recordStoreForKey(String key) {
+    if (recordStoreKeys.contains(key)) return key;
+    for (final e in tradeLists.entries) {
+      if (e.value == key) return e.key;
+    }
+    return null;
+  }
+
+  /// Maps a stored plugin entry name (prefixed readable name or plain key) to its owning record store key.
+  static String? recordStoreForStoredName(String stored) {
+    final plain = stored.startsWith(readablePrefix) ? stored.substring(readablePrefix.length) : stored;
+    return recordStoreForKey(plain);
+  }
 }
 
 /// An entry the import could not read: kept, encrypted, with the name it was stored under.
@@ -160,6 +194,10 @@ class ImportResult {
   final List<UnreadEntry> unread = [];
   final List<PhraseChoice> phraseChoices = [];
   final Set<Notice> notices = {};
+
+  /// Record stores whose readable entry would have been read by the released start and failed decryption
+  /// (with no plain-file rescue): never read as empty.
+  final Set<String> unreadStores = {};
   int _next = 1;
 
   /// The wallet marker is set when a phrase is brought in as live.
@@ -195,14 +233,13 @@ class ImportResult {
   }
 }
 
-/// The records a stored value holds: a JSON list of objects, or one object. Non-objects are ignored here.
+/// The records a stored value holds: a JSON list of objects, or one object. Non-object elements inside a
+/// JSON list are skipped; a value that does not decode as a JSON list or object throws [FormatException].
 List<Map<String, dynamic>> decodeRecords(String raw) {
-  try {
-    final d = jsonDecode(raw);
-    if (d is List) return [for (final x in d) if (x is Map) x.cast<String, dynamic>()];
-    if (d is Map) return [d.cast<String, dynamic>()];
-  } catch (_) {}
-  return const [];
+  final d = jsonDecode(raw);
+  if (d is List) return [for (final x in d) if (x is Map) x.cast<String, dynamic>()];
+  if (d is Map) return [d.cast<String, dynamic>()];
+  throw const FormatException('not a JSON record or list');
 }
 
 bool _decodes(String raw) {
@@ -298,6 +335,9 @@ ImportResult applyValueRule(ImportSources s) {
   // The other record stores: plain reads of what the move did not reach, live when they decode; every other
   // record found again or kept beside.
   for (final name in StoreNames.unseenRecordStores) {
+    if (s.rUnread.contains(name) && (fallback || s.rNotMoved.contains(name))) {
+      out.unreadStores.add(name);
+    }
     final r = visibleR[name];
     final live = <String, Map<String, dynamic>>{};
     if (r != null && _decodes(r)) {
@@ -324,6 +364,11 @@ ImportResult applyValueRule(ImportSources s) {
   }
 
   out.unread.addAll(s.unread);
+  for (final st in out.unreadStores) {
+    if (!out.unread.any((u) => StoreNames.recordStoreForStoredName(u.storedName) == st)) {
+      out.unread.add(UnreadEntry('${StoreNames.readablePrefix}$st', '', mayBePhrase: false, reason: 'could not be read'));
+    }
+  }
   if (out.unread.isNotEmpty) out.notices.add(Notice.partNotRead);
   if (out.foundAgain.isNotEmpty) out.notices.add(Notice.foundOnThisPhone);
   return out;
@@ -384,12 +429,12 @@ void _phrase(ImportSources s, ImportResult out, Map<String, String> espView) {
   }
 }
 
-/// A value of an encrypted-mode store: [espView]'s; every other copy that differs kept beside. One that is
-/// there and could not be read: the app lock stays on, any other value is not made live.
+/// A value of an encrypted-mode store: [espView]'s; every other copy that differs kept beside. When the
+/// readable app-lock entry is there and could not be read, the lock stays on (design §1.6, §8.13).
 void _single(ImportSources s, ImportResult out, String name, Map<String, String> espView) {
   final e = s.e[name], r = s.r[name];
-  if (s.rUnread.contains(name)) {
-    if (name == StoreNames.lock) out.current[name] = '1';
+  if (name == StoreNames.lock && s.rUnread.contains(name)) {
+    out.current[name] = '1';
     for (final (v, src) in [(r, Source.readable), (e, Source.encrypted)]) {
       if (v != null) _beside(out, name, name, v, src);
     }
@@ -432,8 +477,10 @@ void _tradeList(ImportSources s, ImportResult out, String list, String legacy, M
   final r = visibleR[list], m = s.m[list];
   final rHolds = r != null && r.isNotEmpty;
   final rUnreadHere = s.rUnread.contains(list) && (!s.espOpens || s.rNotMoved.contains(list));
+  final legUnreadHere = s.rUnread.contains(legacy) && (!s.espOpens || s.rNotMoved.contains(legacy));
   final base = rHolds ? r : (_adoptable(m) ? m : null);
   final baseOk = base == null ? !rUnreadHere : _isList(base);
+  if ((rUnreadHere && !_adoptable(m)) || legUnreadHere) out.unreadStores.add(list);
   Map<String, dynamic>? leg;
   final lr = visibleR[legacy];
   if (lr != null && lr.isNotEmpty) {

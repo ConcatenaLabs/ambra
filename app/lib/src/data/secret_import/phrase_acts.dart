@@ -8,6 +8,7 @@ import 'dart:convert';
 
 import 'package:ambra_secret_store/ambra_secret_store.dart';
 
+import '../app_store.dart' show StoreUnreadable;
 import '../funds_in_flight.dart' as funds;
 import 'phrase_check.dart';
 import 'secret_start.dart';
@@ -100,11 +101,23 @@ abstract final class PhraseActs {
     }
   }
 
+  /// Whether [error] happened after a journal commit was already written to disk (an apply step failed).
+  static bool isCommitPending(Object error) =>
+      (error is SecretStoreException && error.error == SecretStoreError.commitPending) ||
+      (error is StoreUnreadable && error.why.startsWith('commitPending:'));
+
+  /// What an act's error handler tells the person: never "Nothing was changed" once a commit is on disk.
+  static String actErrorMessage(Object error, {String prefix = 'That did not finish.'}) => isCommitPending(error)
+      ? '$prefix The action may have completed; restart Ambra to check.'
+      : '$prefix Nothing was changed; try again.';
+
   static Future<String?> _releasedPhrase() async {
     for (final n in (await SecretStore.names()).where((n) => n.startsWith(ImportNames.choicePrefix))) {
       try {
-        final m = jsonDecode((await SecretStore.read(n))!) as Map;
-        if (m['usedLast'] == true) return '${m['phrase']}'.trim();
+        final m = jsonDecode((await SecretStore.read(n))!);
+        if (m is Map && m['usedLast'] == true && isValidPhrase('${m['phrase'] ?? ''}')) {
+          return '${m['phrase']}'.trim();
+        }
       } catch (_) {}
     }
     final copies = (await SecretStore.names()).any((n) => n.startsWith(ImportNames.filePrefix));
@@ -120,11 +133,20 @@ abstract final class PhraseActs {
       if (onPhone['present'] == true) read = onPhone;
     }
     if (read == null) return null;
-    final r = applyValueRule(sourcesFrom(read));
+    final s = sourcesFrom(read);
+    final r = applyValueRule(s);
     final live = r.current[StoreNames.phrase];
     if (live != null) return live.trim();
     for (final c in r.phraseChoices) {
       if (c.usedLast) return c.phrase.trim();
+    }
+    if (s.rUnread.contains(StoreNames.phrase)) {
+      final espPhrase = !s.espOpens
+          ? s.r[StoreNames.phrase]
+          : (s.r.containsKey(StoreNames.phrase) && !s.rNotMoved.contains(StoreNames.phrase)
+              ? s.r[StoreNames.phrase]
+              : s.e[StoreNames.phrase]);
+      if (espPhrase != null && isValidPhrase(espPhrase)) return espPhrase.trim();
     }
     return null;
   }
@@ -143,14 +165,20 @@ abstract final class PhraseActs {
     // A choice is listed only when its partner does not read (no pick can be shown): then it is a phrase
     // kept on this phone like any other.
     final choices = names.where((n) => n.startsWith(ImportNames.choicePrefix)).toList();
-    final readable = <String>[];
+    final validChoices = <KeptPhrase>[];
     for (final n in choices) {
       try {
-        if (await SecretStore.read(n) != null) readable.add(n);
+        final raw = await SecretStore.read(n);
+        if (raw == null) continue;
+        final m = jsonDecode(raw);
+        if (m is! Map) continue;
+        final p = '${m['phrase'] ?? ''}'.trim();
+        if (!isValidPhrase(p)) continue;
+        validChoices.add(KeptPhrase(name: n, phrase: p, from: '${m['from'] ?? ''}', at: DateTime.tryParse('${m['at'] ?? ''}')));
       } catch (_) {}
     }
-    final lone = readable.length == 1 ? readable : const <String>[];
-    for (final n in [...names.where((n) => n.startsWith(ImportNames.keptPhrasePrefix)), ...lone]) {
+    if (validChoices.length == 1) out.add(validChoices.single);
+    for (final n in names.where((n) => n.startsWith(ImportNames.keptPhrasePrefix))) {
       String? raw;
       try {
         raw = await SecretStore.read(n);
@@ -216,6 +244,10 @@ abstract final class PhraseActs {
   static Future<void> removeWallet() async {
     await gate(PhraseAct.remove);
     await SecretStore.removeWallet();
-    await WalletMarker.clear();
+    try {
+      await WalletMarker.clear();
+    } catch (_) {
+      // The phrase removal is committed; a marker that cannot be cleared does not undo it.
+    }
   }
 }

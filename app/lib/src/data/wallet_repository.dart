@@ -33,14 +33,17 @@ class WalletRepository extends ChangeNotifier {
   /// Whether Restore and Create ask the one gate (on Android; a test sets it on the host).
   static bool gateNewPhrase = Platform.isAndroid;
 
+  /// Whether the store's Android start and commit lifecycle runs (a test sets it on the host).
+  static bool useSecretStart = Platform.isAndroid;
+
   /// Android: what the store's start found and decided (design §6). Null elsewhere.
   StartOutcome? start;
 
   /// Android: settles the store before anything reads it: staging, the one import of the earlier
   /// storage, a fresh phone's first store. Call first, before the node settings or prices load.
   Future<void> prepareStore({bool continueWithout = false}) async {
-    if (!Platform.isAndroid) return;
-    start = await SecretStart.runSafely(continueWithout: continueWithout);
+    if (!useSecretStart) return;
+    start = await SecretStart.runSafely(continueWithout: continueWithout, clearStoreLedger: false);
     debugPrint('[store] start: row ${start!.row.number} ${start!.row.acts.map((a) => a.name).join(',')}');
   }
 
@@ -48,27 +51,48 @@ class WalletRepository extends ChangeNotifier {
   bool get storageScreen => start != null && const {4, 8, 9, 10, 12}.contains(start!.row.number);
 
   Future<void> load() async {
-    if (Platform.isAndroid) {
-      hasWallet = start?.row.number == 13;
-    } else {
-      try {
-        hasWallet = (await AppStore.instance.read(_kMnemonic)) != null;
-      } on StoreUnreadable {
-        // Never "no wallet" (that would offer Create over a phrase the keychain holds): the storage screen.
-        start = StartOutcome(const StartRow(8, {Act.restart}), const StartFacts(secure: true, store: StoreState.unavailable));
-        hasWallet = false;
-      }
-    }
-    lockUnreadable = false;
     try {
-      lockEnabled = hasWallet && (await AppStore.instance.read(_kLockEnabled)) == '1';
-    } on StoreUnreadable {
-      lockEnabled = hasWallet; // a lock setting that cannot be read leaves the lock on
-      lockUnreadable = hasWallet;
+      if (useSecretStart) {
+        hasWallet = start?.row.number == 13;
+      } else {
+        start = null;
+        try {
+          hasWallet = (await AppStore.instance.read(_kMnemonic)) != null;
+        } on StoreUnreadable {
+          // Never "no wallet" (that would offer Create over a phrase the keychain holds): the storage screen.
+          final two = await FailureLedger.failed('store');
+          start = StartOutcome(
+            StartRow(8, {Act.restart, if (two) Act.setUpAgain}),
+            const StartFacts(secure: true, store: StoreState.unavailable),
+          );
+          hasWallet = false;
+        }
+      }
+      lockUnreadable = false;
+      try {
+        lockEnabled = hasWallet && (await AppStore.instance.read(_kLockEnabled)) == '1';
+      } on StoreUnreadable {
+        lockEnabled = hasWallet; // a lock setting that cannot be read leaves the lock on
+        lockUnreadable = hasWallet;
+      }
+      if (start?.row.number != 8) {
+        await FailureLedger.cleared('store');
+      }
+      // Locked on cold start only if a wallet exists AND the user opted into the
+      // app lock; otherwise the wallet opens directly.
+      unlocked = !(hasWallet && lockEnabled);
+    } catch (e) {
+      debugPrint('[store] post-start load failed: $e');
+      final two = await FailureLedger.failed('store');
+      start = StartOutcome(
+        StartRow(8, {Act.restart, if (two) Act.setUpAgain}),
+        const StartFacts(secure: true, store: StoreState.unavailable),
+        importError: '$e',
+      );
+      hasWallet = false;
+      lockEnabled = false;
+      unlocked = false;
     }
-    // Locked on cold start only if a wallet exists AND the user opted into the
-    // app lock; otherwise the wallet opens directly.
-    unlocked = !(hasWallet && lockEnabled);
     loading = false;
     notifyListeners();
   }
@@ -84,8 +108,14 @@ class WalletRepository extends ChangeNotifier {
       await load();
     } catch (e) {
       debugPrint('[store] restart failed: $e');
-      start = StartOutcome(const StartRow(8, {Act.restart}), const StartFacts(secure: true, store: StoreState.unavailable), importError: '$e');
+      final two = await FailureLedger.failed('store');
+      start = StartOutcome(
+        StartRow(8, {Act.restart, if (two) Act.setUpAgain}),
+        const StartFacts(secure: true, store: StoreState.unavailable),
+        importError: '$e',
+      );
       hasWallet = false;
+      lockEnabled = false;
       unlocked = false;
       loading = false;
       notifyListeners();
@@ -111,7 +141,7 @@ class WalletRepository extends ChangeNotifier {
     // Restore and Create change the phrase that drives the records: they ask the one gate first.
     if (gateNewPhrase) await PhraseActs.gate(PhraseAct.newPhrase, target: mnemonic);
     await AppStore.instance.write(_kMnemonic, mnemonic.trim());
-    if (Platform.isAndroid) {
+    if (useSecretStart) {
       await WalletMarker.set();
       start = StartOutcome(const StartRow(13, {Act.openWallet}), start?.facts ?? const StartFacts());
     }
@@ -123,7 +153,7 @@ class WalletRepository extends ChangeNotifier {
   /// Removing the wallet: its current phrase and lock setting. On Android every phrase kept on this phone
   /// stays (the screen says how many), and the next start shows them.
   Future<void> removeWallet() async {
-    if (Platform.isAndroid) {
+    if (useSecretStart) {
       await PhraseActs.removeWallet();
     } else {
       await AppStore.instance.delete(_kMnemonic);
@@ -133,7 +163,7 @@ class WalletRepository extends ChangeNotifier {
     lockEnabled = false;
     unlocked = false;
     notifyListeners();
-    if (Platform.isAndroid) await restart();
+    if (useSecretStart) await restart();
   }
 
   void lock() {

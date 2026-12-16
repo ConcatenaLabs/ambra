@@ -124,7 +124,7 @@ class _KeptPhrasesScreenState extends State<KeptPhrasesScreen> {
       );
     } catch (e) {
       debugPrint('[store] opening a kept phrase failed: $e');
-      if (mounted) setState(() => _error = 'That did not finish. Nothing was changed; try again.');
+      if (mounted) setState(() => _error = PhraseActs.actErrorMessage(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }

@@ -9,10 +9,14 @@
 // turns it into an empty value, and nothing writes an empty or shorter value over one it could not read:
 // a store that cannot read says so, and the screen that shows it says so too.
 
+import 'dart:convert';
 import 'dart:io' show Platform;
 
 import 'package:ambra_secret_store/ambra_secret_store.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+import 'secret_import/secret_start.dart' show ImportNames;
+import 'secret_import/value_rule.dart' show StoreNames;
 
 /// Why a value could not be read. Never "no value".
 class StoreUnreadable implements Exception {
@@ -41,6 +45,49 @@ abstract class AppStore {
 
   /// The store every part of the app uses (tests replace it).
   static AppStore instance = Platform.isAndroid ? SecretStoreAppStore() : PluginAppStore();
+
+  /// A record store whose readable entry failed decryption during import (and was not rescued by a plain
+  /// file) stays in `import.unread` until resolved: never read as absent.
+  static Future<void> _throwIfImportUnread(
+    String name, {
+    required bool hasLiveValue,
+    required Future<String?> Function(String) rawRead,
+  }) async {
+    if (!StoreNames.recordStoreKeys.contains(name)) return;
+    final String? rawUnread;
+    try {
+      rawUnread = await rawRead(ImportNames.unread);
+    } on StoreUnreadable {
+      throw StoreUnreadable(name, 'the unread import list could not be read');
+    }
+    if (rawUnread == null || rawUnread.isEmpty) return;
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(rawUnread);
+    } catch (_) {
+      throw StoreUnreadable(name, 'the unread import list does not decode');
+    }
+    if (decoded is! List) throw StoreUnreadable(name, 'the unread import list is malformed');
+    for (final item in decoded) {
+      if (item is! Map) throw StoreUnreadable(name, 'an unread import entry is malformed');
+      if (item.containsKey('store')) {
+        if (item['store'] == name) throw StoreUnreadable(name, 'the import could not read it');
+        continue;
+      }
+      if (item['esp'] == true || item['moved'] == true) continue;
+      final stored = '${item['stored'] ?? ''}';
+      if (!stored.startsWith(StoreNames.readablePrefix) &&
+          !StoreNames.recordStoreKeys.contains(stored) &&
+          !StoreNames.tradeLists.containsValue(stored)) {
+        continue;
+      }
+      final key = stored.startsWith(StoreNames.readablePrefix) ? stored.substring(StoreNames.readablePrefix.length) : stored;
+      final target = StoreNames.recordStoreForKey(key);
+      if (target == name && (key != name || !hasLiveValue)) {
+        throw StoreUnreadable(name, 'the import could not read it');
+      }
+    }
+  }
 }
 
 /// Android: Ambra's own store.
@@ -53,8 +100,14 @@ class SecretStoreAppStore implements AppStore {
     }
   }
 
+  Future<String?> _rawRead(String name) => _guard(name, () => SecretStore.read(name));
+
   @override
-  Future<String?> read(String name) => _guard(name, () => SecretStore.read(name));
+  Future<String?> read(String name) async {
+    final v = await _rawRead(name);
+    await AppStore._throwIfImportUnread(name, hasLiveValue: v != null && v.isNotEmpty, rawRead: _rawRead);
+    return v;
+  }
 
   @override
   Future<void> write(String name, String value) => _guard(name, () => SecretStore.write(name, value));
@@ -87,13 +140,19 @@ class PluginAppStore implements AppStore {
   static FlutterSecureStorage _for(String name) =>
       _walletNames.contains(name) ? _wallet : (name.startsWith('ambra.sites.') ? _sites : _plain);
 
-  @override
-  Future<String?> read(String name) async {
+  Future<String?> _rawRead(String name) async {
     try {
       return await _for(name).read(key: name);
     } catch (e) {
       throw StoreUnreadable(name, '$e');
     }
+  }
+
+  @override
+  Future<String?> read(String name) async {
+    final v = await _rawRead(name);
+    await AppStore._throwIfImportUnread(name, hasLiveValue: v != null && v.isNotEmpty, rawRead: _rawRead);
+    return v;
   }
 
   @override
