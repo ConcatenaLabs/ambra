@@ -276,7 +276,7 @@ class _StakeScreenState extends State<StakeScreen> {
               icon: Icons.lock_outline,
               onPressed: _busy ? null : _stake),
           const SizedBox(height: 26),
-          _PoolSection(key: _poolKey, plain: true),
+          PoolSection(key: _poolKey, plain: true),
           const SizedBox(height: 26),
           StakesSection(key: _stakesKey, plain: true),
           const SizedBox(height: 26),
@@ -347,7 +347,7 @@ class _StakeScreenState extends State<StakeScreen> {
               const SizedBox(height: 26),
               StakesSection(key: _stakesKey),
               const SizedBox(height: 26),
-              _PoolSection(key: _poolKey),
+              PoolSection(key: _poolKey),
             ]),
           ),
           BottomActionBar(children: [
@@ -823,14 +823,27 @@ class _Pool {
 /// every block a key ever produces and needs that key online on the machine
 /// producing them, which a phone cannot promise, so it lives only in the node
 /// wallet.
-class _PoolSection extends StatefulWidget {
-  const _PoolSection({super.key, this.plain = false});
+class PoolSection extends StatefulWidget {
+  const PoolSection({
+    super.key,
+    this.plain = false,
+    this.autoLoad = true,
+    @visibleForTesting this.initialState,
+    @visibleForTesting this.initialPoolSigners = const [],
+  });
 
   /// Default mode: plain words, each pool by whether it is producing and what it pays, no keys.
   final bool plain;
+  final bool autoLoad;
+  final PoolState? initialState;
+  final List<String> initialPoolSigners;
   @override
-  State<_PoolSection> createState() => _PoolSectionState();
+  State<PoolSection> createState() => _PoolSectionState();
 }
+
+/// A test's own port for a step with a pool, given the screen's ([PoolStepPort]).
+@visibleForTesting
+PoolStepPort Function(PoolStepPort screen)? debugPoolStepPort;
 
 /// Signers this device has delegated to. A HINT for finding a record again, not
 /// a source of truth: a pool with no weight and no announced policy never
@@ -1333,16 +1346,18 @@ List<String> rowButtons(PoolState? st) {
 /// The row of R4 on the screen: its words, the one sentence the node's answer adds right after a
 /// send ([after]), and its buttons in the table's order, each calling [onButton] with its label.
 class PoolRowView extends StatelessWidget {
-  const PoolRowView({super.key, required this.state, this.after, required this.onButton, this.busy = false});
+  const PoolRowView({super.key, required this.state, this.after, required this.onButton, this.busy = false, this.disabled = false});
   final PoolState? state;
   final String? after;
   final void Function(String label) onButton;
   final bool busy;
+  final bool disabled;
 
   @override
   Widget build(BuildContext context) {
     final words = rowWords(state);
     final buttons = rowButtons(state);
+    final off = busy || disabled;
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       for (final w in words) ...[
         Text(w, key: ValueKey('rowWords-$w'), style: AmbraText.body),
@@ -1355,9 +1370,9 @@ class PoolRowView extends StatelessWidget {
       for (final (i, b) in buttons.indexed) ...[
         const SizedBox(height: 6),
         if (i == 0)
-          PrimaryButton(key: ValueKey('rowButton-$b'), label: b, busy: busy, onPressed: busy ? null : () => onButton(b))
+          PrimaryButton(key: ValueKey('rowButton-$b'), label: b, busy: busy, onPressed: off ? null : () => onButton(b))
         else
-          GhostButton(key: ValueKey('rowButton-$b'), label: b, onPressed: busy ? null : () => onButton(b)),
+          GhostButton(key: ValueKey('rowButton-$b'), label: b, onPressed: off ? null : () => onButton(b)),
       ],
     ]);
   }
@@ -1476,28 +1491,21 @@ class _ScreenPort implements PoolStepPort {
   final _PoolSectionState s;
   final String m;
 
-  Future<T> _busy<T>(Future<T> Function() work) async {
-    s._set(() => s._busy = true);
-    try {
-      return await work();
-    } finally {
-      s._set(() => s._busy = false);
-    }
-  }
+  Future<T> _busy<T>(Future<T> Function() work) => s._withBusy(work);
 
   @override
   bool get plain => s.widget.plain;
   @override
-  Future<core.FeeAsset?> rates() => s._rates();
+  Future<core.FeeAsset?> rates() => _busy(s._rates);
   @override
-  Future<PoolState> readNow() => s._readNow();
+  Future<PoolState> readNow() => _busy(s._readNow);
   @override
-  Future<bool> authenticate() => WalletRepository.instance.requirePaymentAuth();
+  Future<bool> authenticate() => s._withDialog(WalletRepository.instance.requirePaymentAuth);
   @override
-  Future<bool> review(PoolReview r) async =>
+  Future<bool> review(PoolReview r) => s._withDialog(() async =>
       s.mounted &&
       await confirmWithRows(s.context,
-          key: ValueKey(r.key), title: r.title, body: r.body, rows: r.rows, after: r.after, action: r.action);
+          key: ValueKey(r.key), title: r.title, body: r.body, rows: r.rows, after: r.after, action: r.action));
   @override
   PoolShare? shareOf(String target) => s._shareOf(target);
 
@@ -1616,7 +1624,9 @@ class _ScreenPort implements PoolStepPort {
   }
 }
 
-class _PoolSectionState extends State<_PoolSection> {
+class _PoolSectionState extends State<PoolSection> {
+  static const _maxAgainRetries = 3;
+
   /// setState for this section's port, while it is on the screen.
   void _set(VoidCallback f) {
     if (mounted) setState(f);
@@ -1624,7 +1634,7 @@ class _PoolSectionState extends State<_PoolSection> {
 
   /// Join (or move to) [signer] through the usual step and its one confirmation. Whether it was sent.
   Future<bool> joinPool(String signer) async {
-    if (!mounted) return false;
+    if (!mounted || _locked) return false;
     setState(() => _selected = signer);
     return _delegate();
   }
@@ -1638,10 +1648,35 @@ class _PoolSectionState extends State<_PoolSection> {
   /// Where this wallet stands with pools, read now ([readPoolState]); null before the first reading.
   PoolState? _state;
   String? _selected;
-  bool _busy = false;
+  int _busyCount = 0;
+  int _dialogCount = 0;
+  bool get _locked => _busyCount > 0;
+  bool get _busy => _busyCount > 0 && _dialogCount == 0;
   bool _loading = true;
   String? _status;
   bool _noticeShown = false;
+
+  Future<T> _withBusy<T>(Future<T> Function() work) async {
+    _busyCount++;
+    if (mounted) setState(() {});
+    try {
+      return await work();
+    } finally {
+      _busyCount--;
+      if (mounted) setState(() {});
+    }
+  }
+
+  Future<T> _withDialog<T>(Future<T> Function() work) async {
+    _dialogCount++;
+    if (mounted) setState(() {});
+    try {
+      return await work();
+    } finally {
+      _dialogCount--;
+      if (mounted) setState(() {});
+    }
+  }
 
   /// The node's answer to the last join sent, said until a reading at a later block ([_afterTip]).
   String? _after;
@@ -1649,10 +1684,31 @@ class _PoolSectionState extends State<_PoolSection> {
 
   core.DelegationRecord? get _deleg => _state?.record;
 
+  PoolStepPort _port(String m) {
+    final screen = _ScreenPort(this, m);
+    return debugPoolStepPort?.call(screen) ?? screen;
+  }
+
   @override
   void initState() {
     super.initState();
-    _load();
+    if (widget.initialState != null) {
+      _state = widget.initialState;
+    }
+    if (widget.initialPoolSigners.isNotEmpty) {
+      _pools = [
+        for (final s in widget.initialPoolSigners)
+          _Pool(s, BigInt.from(10000000000000), 2, 'pays every delegator (split), commission 5.00%', 1.0, true, null,
+              null, true, const {'mode': 'split', 'commission_bp': 500}),
+      ];
+      _networkWeight = BigInt.from(100000000000000);
+      _minStake = BigInt.from(4000000000000);
+    }
+    if (widget.autoLoad) {
+      _load();
+    } else {
+      _loading = false;
+    }
   }
 
   void _snack(String s) {
@@ -1780,8 +1836,8 @@ class _PoolSectionState extends State<_PoolSection> {
   Future<void> _refuse(String text) async {
     if (!mounted) return;
     final wayOut = text == StakeWords.joinCoinsConfidential;
-    final go = await showPlainNotice(context, StakeWords.refusedTitle, text,
-        action: wayOut ? StakeWords.sendAllToSelf : null);
+    final go = await _withDialog(() => showPlainNotice(context, StakeWords.refusedTitle, text,
+        action: wayOut ? StakeWords.sendAllToSelf : null));
     if (go) await _wayOut();
   }
 
@@ -1814,6 +1870,7 @@ class _PoolSectionState extends State<_PoolSection> {
     if (m == null) return const PoolState(PoolRow.couldNotRead);
     final boardRead = await _readBoard();
     final st = boardReadState(await readPoolStateLive(m, await _probeSigners()), boardRead: boardRead);
+    if (st.phase != PoolPhase.unknown) StakeHoldings.instance.setDelegation(countedRecord(st));
     if (mounted) setState(() => _state = st);
     return st;
   }
@@ -1832,14 +1889,29 @@ class _PoolSectionState extends State<_PoolSection> {
     }
   }
 
-  /// A step that changed since its review: said, then reviewed again with today's figures.
-  Future<bool> _again() async {
-    await _refuse(StakeWords.stepChanged);
+  /// A step that changed since its review: said, read again now, and reviewed again with today's
+  /// figures only while the fresh reading still allows the same step.
+  Future<bool> _again(PoolStepPort port, {required bool move, required String target, required int attempt}) async {
+    await port.refuse(StakeWords.stepChanged);
     if (!mounted) return false;
-    return _delegate();
+    final now = await port.readNow();
+    if (!mounted) return false;
+    if (now.phase != PoolPhase.unknown) StakeHoldings.instance.setDelegation(countedRecord(now));
+    setState(() => _state = now);
+    if (attempt >= _maxAgainRetries) return false;
+    final allowed = move
+        ? (now.canMoveOrLeave && now.record != null && now.record!.signer != target)
+        : (now.canJoin || now.canJoinAgain);
+    if (!allowed) return false;
+    return _delegateStep(port: port, attempt: attempt + 1);
   }
 
-  Future<bool> _delegate() async {
+  Future<bool> _delegate() {
+    if (_locked) return Future.value(false);
+    return _withBusy(_delegateStep);
+  }
+
+  Future<bool> _delegateStep({PoolStepPort? port, int attempt = 0, bool freshDone = false}) async {
     final plain = widget.plain;
     final target = _selected;
     if (target == null) {
@@ -1860,37 +1932,57 @@ class _PoolSectionState extends State<_PoolSection> {
       await _refuse(st?.phase == PoolPhase.unknown ? StakeWords.couldNotRead : StakeWords.stepNotNow);
       return false;
     }
-    final m = await WalletRepository.instance.readMnemonic();
-    if (m == null || !mounted) return false;
-    final port = _ScreenPort(this, m);
+    final activePort = port ??
+        await () async {
+          final m = await WalletRepository.instance.readMnemonic();
+          return (m == null || !mounted) ? null : _port(m);
+        }();
+    if (activePort == null || !mounted) return false;
+    final move = st.canMoveOrLeave;
     final StepEnd end;
-    if (st.canMoveOrLeave) {
-      end = await moveFlow(port, st: st, d: d!, target: target);
+    if (move) {
+      end = await moveFlow(activePort, st: st, d: d!, target: target);
     } else {
-      end = await joinFlow(port, st: st, target: target);
+      end = await joinFlow(activePort, st: st, target: target);
     }
     if (!mounted) return false;
-    if (end == StepEnd.again) return _again();
-    if (end == StepEnd.fresh) return _delegate();
+    if (end == StepEnd.again) return _again(activePort, move: move, target: target, attempt: attempt);
+    if (end == StepEnd.fresh && !freshDone) return _delegateStep(port: activePort, attempt: attempt, freshDone: true);
     return end == StepEnd.done;
   }
 
   /// Leaving: built before its confirmation opens, so a leave the membership cannot pay even at the
   /// network's minimum is refused then, in full; the confirmation shows what comes back and the fee.
-  Future<void> _leave() async {
+  Future<void> _leave() {
+    if (_locked) return Future.value();
+    return _withBusy(_leaveStep);
+  }
+
+  Future<void> _leaveStep({PoolStepPort? port, int attempt = 0}) async {
     final d = _deleg;
     final st = _state;
-    final m = await WalletRepository.instance.readMnemonic();
-    if (m == null || d == null || !mounted) return;
+    if (d == null || !mounted) return;
     if (st == null || !st.canMoveOrLeave) {
       await _refuse(StakeWords.stepNotNow);
       return;
     }
-    final end = await leaveFlow(_ScreenPort(this, m), st: st, d: d);
+    final activePort = port ??
+        await () async {
+          final m = await WalletRepository.instance.readMnemonic();
+          return (m == null || !mounted) ? null : _port(m);
+        }();
+    if (activePort == null || !mounted) return;
+    final end = await leaveFlow(activePort, st: st, d: d);
     if (!mounted) return;
     if (end == StepEnd.again) {
-      await _refuse(StakeWords.stepChanged);
-      return _leave();
+      await activePort.refuse(StakeWords.stepChanged);
+      if (!mounted) return;
+      final now = await activePort.readNow();
+      if (!mounted) return;
+      if (now.phase != PoolPhase.unknown) StakeHoldings.instance.setDelegation(countedRecord(now));
+      setState(() => _state = now);
+      if (attempt >= _maxAgainRetries || !now.canMoveOrLeave || now.record == null) return;
+      return _leaveStep(port: activePort, attempt: attempt + 1);
     }
   }
 
@@ -1936,7 +2028,8 @@ class _PoolSectionState extends State<_PoolSection> {
   }
 
   /// A pool can be chosen in the list for the row's Join, Move, or Choose another pool.
-  bool get _canChoose => _state != null && (_state!.canJoin || _state!.canMoveOrLeave || _state!.canJoinAgain);
+  bool get _canChoose =>
+      !_locked && _state != null && (_state!.canJoin || _state!.canMoveOrLeave || _state!.canJoinAgain);
 
   /// The sentence the node's answer adds right after a send, until a reading at a later block.
   String? get _afterLine => _after != null && _afterTip != null && (_state?.tip ?? _afterTip!) <= _afterTip! ? _after : null;
@@ -1945,10 +2038,11 @@ class _PoolSectionState extends State<_PoolSection> {
   /// the pool chosen); Leave; Join again (to the family's pool, from the family's coins); Choose
   /// another pool (a join again to the pool chosen); Join; and the way out (R6).
   Future<void> _onRow(String label) async {
+    if (_locked) return;
     final st = _state;
-    if (label == StakeWords.reload) return _load();
+    if (label == StakeWords.reload) return _withBusy(_load);
     if (label == StakeWords.leaveAgain || label == StakeWords.rowLeave) return _leave();
-    if (label == StakeWords.sendAllToSelf) return _wayOut();
+    if (label == StakeWords.sendAllToSelf) return _withBusy(_wayOut);
     // Again, to the pool of the step this repeats; a family whose pool this phone does not know (a
     // payment found from another device) is joined again to the pool chosen in the list.
     final known = st?.pool != null && StakeWords.poolName(st!.pool) != StakeWords.unknownPool;
@@ -1963,7 +2057,8 @@ class _PoolSectionState extends State<_PoolSection> {
     await _delegate();
   }
 
-  Widget get _rowView => PoolRowView(state: _state, after: _afterLine, busy: _busy, onButton: (b) => _onRow(b));
+  Widget get _rowView =>
+      PoolRowView(state: _state, after: _afterLine, busy: _busy, disabled: _locked, onButton: (b) => _onRow(b));
 
   /// Default mode's pool list: each pool by whether it is producing, its share of all stake and its
   /// members, and what it pays, in words, in the question's order, a pool that would hold a third
@@ -1975,7 +2070,7 @@ class _PoolSectionState extends State<_PoolSection> {
       Row(children: [
         const Expanded(child: Text(StakeWords.step2, style: AmbraText.title)),
         IconButton(
-          onPressed: _loading ? null : _load,
+          onPressed: _loading || _locked ? null : _load,
           icon: const Icon(Icons.refresh, color: AmbraColors.dim, size: 20),
           tooltip: 'Reload',
         ),
@@ -2075,7 +2170,7 @@ class _PoolSectionState extends State<_PoolSection> {
       Row(children: [
         const Expanded(child: Text('Choose a pool', style: AmbraText.title)),
         IconButton(
-          onPressed: _loading ? null : _load,
+          onPressed: _loading || _locked ? null : _load,
           icon: const Icon(Icons.refresh, color: AmbraColors.dim, size: 20),
           tooltip: 'Reload',
         ),

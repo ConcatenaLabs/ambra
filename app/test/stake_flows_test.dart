@@ -9,8 +9,11 @@ import 'package:ambra/src/data/pool_refusal.dart';
 import 'package:ambra/src/data/pool_state.dart';
 import 'package:ambra/src/data/speed_up_service.dart';
 import 'package:ambra/src/data/stake_words.dart';
+import 'package:ambra/src/data/stakes.dart';
 import 'package:ambra/src/rust/api.dart' as core;
 import 'package:ambra/src/screens/stake_screen.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -511,6 +514,214 @@ void main() {
     await pass(101 + 10080);
     expect(await kept(), isFalse, reason: 'past the kit\'s ceiling');
   });
+
+  group('PoolSection: StepEnd.again re-reads and stops on a changed row, and pool actions mark busy from the first tap', () {
+    const mnemonic = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
+    final bondedStake = core.StakeEntry(
+      txid: '11' * 32,
+      vout: 0,
+      value: BigInt.from(4000000000000),
+      state: 'bonded',
+      lock: 'time',
+      height: 10,
+      maturesAtHeight: null,
+      maturesAtTime: BigInt.from(2000000000),
+      tipTime: BigInt.from(1900000000),
+      claimableAtAnchor: null,
+      tipAnchor: null,
+    );
+
+    testWidgets('Leave and Move on StepEnd.again call readNow() and stop instead of looping when the row changed',
+        (tester) async {
+      FlutterSecureStorage.setMockInitialValues({'ambra.mnemonic': mnemonic});
+      SharedPreferences.setMockInitialValues({});
+      StakeHoldings.instance.debugSet([bondedStake], delegation: record(sig('aa')));
+      addTearDown(() {
+        debugPoolStepPort = null;
+        StakeHoldings.instance.clear();
+      });
+
+      // 1. Leave: quoteSpend throws STEP_CHANGED because another device's leave entered the mempool
+      // (row is now stepWaiting, !canMoveOrLeave). Must re-read and stop after one notice dialog.
+      final leavingNow = PoolState(
+        PoolRow.stepWaiting,
+        record: record(sig('aa')),
+        pool: sig('aa'),
+        stepKind: 'leave',
+        tip: 101,
+      );
+      final leavePort = _ScreenDelegatingPort(readings: [leavingNow], failQuotes: 4);
+      debugPoolStepPort = (screen) => leavePort..attach(screen);
+
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: PoolSection(
+              plain: true,
+              autoLoad: false,
+              initialState: rowFour,
+              initialPoolSigners: [sig('aa'), sig('bb')],
+            ),
+          ),
+        ),
+      ));
+
+      await tester.tap(find.byKey(ValueKey('rowButton-${StakeWords.rowLeave}')));
+      await tester.pumpAndSettle();
+      expect(find.text(StakeWords.stepChanged), findsOneWidget);
+
+      await tester.tap(find.text(StakeWords.ok));
+      await tester.pumpAndSettle();
+
+      expect(find.text(StakeWords.stepChanged), findsNothing, reason: 'must not loop on StepEnd.again');
+      expect(leavePort.quotes, 1, reason: 'stopped once readNow() showed stepWaiting');
+      expect(leavePort.log, contains('read'), reason: 'readNow() called before recursing');
+      expect(find.text(StakeWords.leavingPool(StakeWords.poolName(sig('aa')))), findsOneWidget);
+
+      // 2. Move: start from rowFour, choose pool bb, tap Move; quoteSpend throws STEP_CHANGED while
+      // readNow() reveals the membership already ended (notInPool, !canMoveOrLeave). Stops cleanly.
+      final movePort = _ScreenDelegatingPort(readings: [rowTen], failQuotes: 4);
+      debugPoolStepPort = (screen) => movePort..attach(screen);
+
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: PoolSection(
+              key: const ValueKey('moveCase'),
+              plain: true,
+              autoLoad: false,
+              initialState: rowFour,
+              initialPoolSigners: [sig('aa'), sig('bb')],
+            ),
+          ),
+        ),
+      ));
+
+      await tester.tap(find.byKey(ValueKey('pool-${sig('bb').substring(0, 8)}')));
+      await tester.pump();
+      await tester.tap(find.byKey(ValueKey('rowButton-${StakeWords.rowMove}')));
+      await tester.pumpAndSettle();
+      expect(find.text(StakeWords.stepChanged), findsOneWidget);
+
+      await tester.tap(find.text(StakeWords.ok));
+      await tester.pumpAndSettle();
+
+      expect(find.text(StakeWords.stepChanged), findsNothing, reason: 'Move must not loop when row changed to notInPool');
+      expect(movePort.quotes, 1);
+      expect(movePort.log, contains('read'));
+      expect(find.text(StakeWords.notInPool), findsOneWidget);
+
+      // 3. When readNow() returns a new record r2 still in PoolRow.inPool (canMoveOrLeave), Leave
+      // re-quotes against r2 once and shows its confirmation.
+      final r2State = PoolState(PoolRow.inPool, record: record(sig('aa'), txid: 'r2'), pool: sig('aa'), tip: 102);
+      final retryPort = _ScreenDelegatingPort(readings: [r2State], failQuotes: 1);
+      debugPoolStepPort = (screen) => retryPort..attach(screen);
+
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: PoolSection(
+              key: const ValueKey('retryCase'),
+              plain: true,
+              autoLoad: false,
+              initialState: rowFour,
+              initialPoolSigners: [sig('aa'), sig('bb')],
+            ),
+          ),
+        ),
+      ));
+
+      await tester.tap(find.byKey(ValueKey('rowButton-${StakeWords.rowLeave}')));
+      await tester.pumpAndSettle();
+      expect(find.text(StakeWords.stepChanged), findsOneWidget);
+      await tester.tap(find.text(StakeWords.ok));
+      await tester.pumpAndSettle();
+
+      expect(retryPort.quotes, 2);
+      expect(retryPort.quotedRecords, ['${'r1' * 32}:0', '${'r2' * 32}:0']);
+      expect(retryPort.reviews, hasLength(1));
+    });
+
+    testWidgets('a rapid double-tap on a pool action button while rates() loads opens one review, never two',
+        (tester) async {
+      FlutterSecureStorage.setMockInitialValues({'ambra.mnemonic': mnemonic});
+      SharedPreferences.setMockInitialValues({});
+      StakeHoldings.instance.debugSet([bondedStake], delegation: record(sig('aa')));
+      addTearDown(() {
+        debugPoolStepPort = null;
+        StakeHoldings.instance.clear();
+      });
+
+      final heldRates = Completer<core.FeeAsset?>();
+      var portsMade = 0;
+      final port = _ScreenDelegatingPort(readings: [rowFour], heldRates: heldRates);
+      debugPoolStepPort = (screen) {
+        portsMade++;
+        return port..attach(screen);
+      };
+
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: PoolSection(
+              plain: true,
+              autoLoad: false,
+              initialState: rowFour,
+              initialPoolSigners: [sig('aa'), sig('bb')],
+            ),
+          ),
+        ),
+      ));
+
+      final leaveBtn = find.byKey(ValueKey('rowButton-${StakeWords.rowLeave}'));
+      await tester.tap(leaveBtn);
+      await tester.pump();
+      // Second tap while rates() is still in flight must be ignored because _busy is already true.
+      await tester.tap(leaveBtn, warnIfMissed: false);
+      await tester.pump();
+
+      heldRates.complete(kFee);
+      await tester.pumpAndSettle();
+
+      expect(portsMade, 1, reason: 'second tap while rates() loads must not start a second flow');
+      expect(port.reviews, hasLength(1));
+    });
+  });
+}
+
+class _ScreenDelegatingPort extends FakePort {
+  _ScreenDelegatingPort({required super.readings, this.failQuotes = 0, this.heldRates}) {
+    confirmed = false;
+  }
+  final int failQuotes;
+  final Completer<core.FeeAsset?>? heldRates;
+  PoolStepPort? _screen;
+  int quotes = 0;
+  final quotedRecords = <String>[];
+
+  void attach(PoolStepPort screen) => _screen = screen;
+
+  @override
+  Future<core.FeeAsset?> rates() {
+    log.add('rates');
+    return heldRates != null ? heldRates!.future : super.rates();
+  }
+
+  @override
+  Future<void> refuse(String words) async {
+    log.add('refuse: $words');
+    await _screen!.refuse(words);
+  }
+
+  @override
+  Future<BigInt> quoteSpend(String? rotateTo, core.DelegationRecord d, core.FeeAsset fee) async {
+    quotes++;
+    quotedRecords.add('${d.txid}:${d.vout}');
+    if (quotes <= failQuotes) {
+      throw PoolRefusal(StakeWords.stepChanged);
+    }
+    return super.quoteSpend(rotateTo, d, fee);
+  }
 }
 
 class _Bond implements BondPort {

@@ -261,13 +261,24 @@ Generated bindings live in `app/lib/src/rust/`; the Rust source of truth is
   `staking::EARLIER_WAITS` (`staking::step_refused`). `pset_spends` lists the coins a PSET spends (`txid:vout`), so a refused send can be told apart by
   what it spent. `staking_state` reads where the key stands
   with pools (the record in force: the record of this key in a block that no block has spent,
-  the only record a move or a leave spends, read by `staking::read_staking` from, in turn, the
-  record the device last read in force (`known_record`, a hint checked every time), the probes at
-  the board's pools, the newest record in the wallet's own history, and the staking address's
-  history newest first (`staking::KEY_HISTORY_PAGES` pages at most), each candidate followed
-  forward along its own membership only (`staking::MEMBERSHIP_HOPS` steps at most); "in no pool"
-  only from the whole of that history, a cap reached is `staking::HISTORY_TOO_LONG`, could not
-  read; a move or a leave of it waiting in the mempool (`leaving` for a leave); every join of the
+  the only record a move or a leave spends, read by `staking::read_staking` from
+  `<origin>/delegation/<controller>` first, stripping `/api` from `esplora_url`, corroborating
+  the named `signer` against `sequentia_delegation_script(controller, signer)` on the chain via
+  `/utxo` or `/txs` and checking any confirmed step past `tip.height` when `signer` is `null`,
+  or, when the explorer answers `404` or `405` on that route, from the record the device last
+  read in force (`known_record`, a hint checked every time), the probes at the board's pools,
+  the newest record in the wallet's own history, and the staking address's history newest first
+  (`staking::KEY_HISTORY_PAGES` pages at most, finishing all transactions of an ended record's
+  block and verifying page anchors across page boundaries), each candidate followed forward
+  along its own membership only (`staking::MEMBERSHIP_HOPS` steps at most, following unconfirmed
+  spends to the mempool tip); once a live record is verified, 50 or more unconfirmed
+  transactions at the staking `P2WPKH` address never block reading, moving or leaving (waiting
+  joins are still collected from the wallet's history and, on a best-effort basis, the staking
+  address's first mempool page), whereas with no live record 50 or more unconfirmed transactions
+  at the staking address, a `5xx` or malformed answer, a spender named by `/outspend` that `/tx`
+  cannot serve, or `staking::KEY_HISTORY_PAGES` reached on the fallback scan is an error, could
+  not read, never "in no pool"; a move or a leave of the live record waiting in the mempool
+  (`leaving` for a leave); every join of the
   key waiting in the mempool (`joins`), never in force, each with its expiry; the statements
   rule's height (`statements_from`, 0 where the chain has none); the tip, and the steps of this key the wallet holds that are not
   in a block yet and spend only its coins, `staking::mempool_steps`; an error is "could not
@@ -284,7 +295,8 @@ Generated bindings live in `app/lib/src/rust/`; the Rust source of truth is
   `join_plan` through the kit's `staking_key_coins`.
   `find_delegation` (an explorer answer it could not read is an error, never "no
   delegation"), `quote_delegation_spend` (what a move or a leave of the record a review shows
-  pays, measured on the spend signed with a throwaway key, never this wallet's: nothing is
+  pays, measured on the spend signed with a throwaway key padded to the 73-byte maximum
+  bare-script signature, `staking::MAX_RECORD_SIG_SCRIPT`, never this wallet's key: nothing is
   signed for a review), `build_delegation_spend` (after Confirm: the move or leave of exactly
   that record, `txid:vout`, refused with `staking::STEP_CHANGED` unless it is still the record
   in force, paying exactly the fee quoted, refused the same way when that no longer clears the

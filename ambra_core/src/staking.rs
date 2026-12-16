@@ -225,12 +225,21 @@ pub fn vsize_of(raw_hex: &str) -> Result<u64> {
 fn settle_fee(
     fee: &StakeFee,
     first: u64,
+    build: impl FnMut(u64) -> Result<(String, Txid)>,
+) -> Result<(String, Txid)> {
+    settle_fee_with(fee, first, vsize_of, build)
+}
+
+fn settle_fee_with(
+    fee: &StakeFee,
+    first: u64,
+    measure: fn(&str) -> Result<u64>,
     mut build: impl FnMut(u64) -> Result<(String, Txid)>,
 ) -> Result<(String, Txid)> {
     let mut fee_atoms = first;
     for _ in 0..3 {
         let (raw, id) = build(fee_atoms)?;
-        let vsize = vsize_of(&raw)?;
+        let vsize = measure(&raw)?;
         if fee_atoms >= fee.atoms(vsize) {
             return Ok((raw, id));
         }
@@ -1745,16 +1754,16 @@ pub struct MempoolSpend {
 enum Membership {
     /// Its record in force (in a block, no block spending it), and a move or a leave of it waiting.
     InForce(DelegationRecord, Option<MempoolSpend>),
-    /// A leave in a block ended it.
-    Ended,
+    /// A leave in a block at this height ended it.
+    Ended(u32),
     /// The record it was followed from is not a record of this key in a block now.
     NotInABlock,
 }
 
 /// One membership followed forward from `start`: the record's spender; when that spender makes a
-/// record of `controller`, on from that record; when it makes none, a leave. A spender in the
-/// mempool leaves the record in force. Only this membership's own steps are read, at most
-/// [`MEMBERSHIP_HOPS`] of them.
+/// record of `controller`, on from that record; when it makes none, a leave. Unconfirmed spends are
+/// followed along the mempool chain to its tip while leaving the confirmed record in force. Only
+/// this membership's own steps are read, at most [`MEMBERSHIP_HOPS`] of them.
 fn membership_from(esplora_url: &str, controller: &[u8], start: &DelegationRecord) -> Result<Membership> {
     let Some(tx) = tx_json(esplora_url, &start.txid)? else {
         return Ok(Membership::NotInABlock);
@@ -1765,35 +1774,69 @@ fn membership_from(esplora_url: &str, controller: &[u8], start: &DelegationRecor
     let Some((_, mut rec)) = records_in_tx(&tx, controller).into_iter().find(|(_, r)| r.vout == start.vout) else {
         return Ok(Membership::NotInABlock);
     };
+    rec.confirmed = true;
+    let mut visited = std::collections::HashSet::new();
+    visited.insert((rec.txid.clone(), rec.vout));
+    let mut mempool_cur: Option<DelegationRecord> = None;
+    let mut mempool_spend: Option<MempoolSpend> = None;
     for _ in 0..MEMBERSHIP_HOPS {
-        let Some(spender) = spender_of(esplora_url, &rec.txid, rec.vout)? else {
-            return Ok(Membership::InForce(DelegationRecord { confirmed: true, ..rec }, None));
+        let (cur_txid, cur_vout) = match &mempool_cur {
+            Some(u) => (u.txid.clone(), u.vout),
+            None => (rec.txid.clone(), rec.vout),
         };
-        // A spender the explorer named but no longer holds (its block replaced and forgotten)
-        // spends nothing: the record is in force.
+        let Some(spender) = spender_of(esplora_url, &cur_txid, cur_vout)? else {
+            return Ok(Membership::InForce(rec, mempool_spend));
+        };
         let Some(stx) = tx_json(esplora_url, &spender)? else {
-            return Ok(Membership::InForce(DelegationRecord { confirmed: true, ..rec }, None));
+            return Err(anyhow!(
+                "the explorer named spender {spender} for {cur_txid}:{cur_vout} but cannot serve it"
+            ));
         };
-        if !spends(&stx, &rec.txid, rec.vout) {
-            return Err(anyhow!("the transaction named as the spender does not spend {}:{}", rec.txid, rec.vout));
+        if !spends(&stx, &cur_txid, cur_vout) {
+            return Err(anyhow!(
+                "the transaction named as the spender does not spend {cur_txid}:{cur_vout}"
+            ));
         }
         let next = records_in_tx(&stx, controller).into_iter().map(|(_, r)| r).next();
-        if block_height_of(&stx)?.is_none() {
-            return Ok(Membership::InForce(DelegationRecord { confirmed: true, ..rec }, Some(MempoolSpend { txid: spender, record: next })));
-        }
-        match next {
-            Some(n) => rec = n,
-            None => return Ok(Membership::Ended),
+        match block_height_of(&stx)? {
+            None => match next {
+                Some(n) => {
+                    if !visited.insert((n.txid.clone(), n.vout)) {
+                        return Err(anyhow!("the explorer's spend chain loops at {}:{}", n.txid, n.vout));
+                    }
+                    mempool_spend = Some(MempoolSpend { txid: spender, record: Some(n.clone()) });
+                    mempool_cur = Some(n);
+                }
+                None => {
+                    return Ok(Membership::InForce(
+                        rec,
+                        Some(MempoolSpend { txid: spender, record: None }),
+                    ));
+                }
+            },
+            Some(h) => {
+                mempool_cur = None;
+                mempool_spend = None;
+                match next {
+                    Some(mut n) => {
+                        if !visited.insert((n.txid.clone(), n.vout)) {
+                            return Err(anyhow!("the explorer's spend chain loops at {}:{}", n.txid, n.vout));
+                        }
+                        n.confirmed = true;
+                        rec = n;
+                    }
+                    None => return Ok(Membership::Ended(h)),
+                }
+            }
         }
     }
     Err(refusal(HISTORY_TOO_LONG))
 }
 
-/// The first page of the staking address's history and how far the confirmed part reaches: its
-/// transactions (the mempool's first, then the confirmed ones, newest first) as the explorer lists
-/// them. An answer that is not a list is an error; a mempool part that may be cut short (the
-/// explorer lists 50 at most) is an error too.
-fn key_history_page(esplora_url: &str, path: &str) -> Result<Vec<serde_json::Value>> {
+/// One history page from the explorer (`scripthash/.../txs[/chain/...]`), with how many entries on
+/// it are not yet in a block. An answer that is not a list, or an entry without a `txid` or
+/// readable status, is an error.
+fn raw_history_page(esplora_url: &str, path: &str) -> Result<(Vec<serde_json::Value>, usize)> {
     let page = get_json(esplora_url, path)?;
     let txs = page.as_array().cloned().ok_or_else(|| anyhow!("the explorer's history is not a list"))?;
     let mut unconfirmed = 0usize;
@@ -1805,10 +1848,226 @@ fn key_history_page(esplora_url: &str, path: &str) -> Result<Vec<serde_json::Val
             unconfirmed += 1;
         }
     }
-    if unconfirmed >= 50 {
-        return Err(anyhow!("the staking address has too many transactions waiting to read them all"));
+    Ok((txs, unconfirmed))
+}
+
+/// The explorer's origin from its Esplora API base: trailing slashes and a trailing `/api` path
+/// segment stripped (`https://sequentiatestnet.com/api` -> `https://sequentiatestnet.com`).
+pub fn explorer_origin(esplora_url: &str) -> &str {
+    let trimmed = esplora_url.trim_end_matches('/');
+    trimmed.strip_suffix("/api").unwrap_or(trimmed).trim_end_matches('/')
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DelegationAnswer {
+    signer: Option<Vec<u8>>,
+    tip_height: u32,
+    tip_hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DelegationRoute {
+    Answered(DelegationAnswer),
+    /// The explorer does not serve `/delegation/<controller>` (404 or 405).
+    Absent,
+}
+
+fn parse_delegation_answer(v: &serde_json::Value, controller_hex: &str) -> Result<DelegationAnswer> {
+    let obj = v.as_object().ok_or_else(|| anyhow!("the explorer's delegation answer is not an object"))?;
+    if obj.get("controller").and_then(|c| c.as_str()) != Some(controller_hex) {
+        return Err(anyhow!("the explorer's delegation answer is not for {controller_hex}"));
     }
-    Ok(txs)
+    let tip = obj
+        .get("tip")
+        .and_then(|t| t.as_object())
+        .ok_or_else(|| anyhow!("the explorer's delegation answer has no tip"))?;
+    let tip_height = tip
+        .get("height")
+        .and_then(|h| h.as_u64())
+        .and_then(|h| u32::try_from(h).ok())
+        .ok_or_else(|| anyhow!("the explorer's delegation answer has no tip height"))?;
+    let tip_hash = tip
+        .get("hash")
+        .and_then(|h| h.as_str())
+        .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| anyhow!("the explorer's delegation answer has no tip hash"))?
+        .to_string();
+    if let Some(age) = obj.get("age_s") {
+        if age.as_u64().is_none() {
+            return Err(anyhow!("the explorer's delegation answer has an unreadable age"));
+        }
+    }
+    let signer = match obj.get("signer") {
+        Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(s)) => {
+            if s.len() != 66
+                || !(s.starts_with("02") || s.starts_with("03"))
+                || !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            {
+                return Err(anyhow!("the explorer's delegation answer has an invalid signer key"));
+            }
+            let bytes = lwk_wollet::sequentia_delegation::delegation_pubkey_from_hex(s, "signer")
+                .map_err(|e| anyhow!("{e:?}"))?;
+            Some(bytes)
+        }
+        _ => return Err(anyhow!("the explorer's delegation answer has no signer field")),
+    };
+    Ok(DelegationAnswer { signer, tip_height, tip_hash })
+}
+
+fn delegation_at_origin(esplora_url: &str, controller: &[u8]) -> Result<DelegationRoute> {
+    if controller.len() != 33 || (controller[0] != 0x02 && controller[0] != 0x03) {
+        return Err(anyhow!("controller must be a 33-byte compressed public key"));
+    }
+    let controller_hex = tohex(controller);
+    let url = format!("{}/delegation/{controller_hex}", explorer_origin(esplora_url));
+    let mut req = client(30)?.get(&url);
+    if let Some(auth) = crate::auth_header() {
+        req = req.header("Authorization", auth);
+    }
+    let resp = req.send().map_err(|e| anyhow!("{e:?}"))?;
+    match resp.status().as_u16() {
+        404 | 405 => Ok(DelegationRoute::Absent),
+        200 => {
+            let v: serde_json::Value = resp.json().map_err(|e| anyhow!("{e:?}"))?;
+            Ok(DelegationRoute::Answered(parse_delegation_answer(&v, &controller_hex)?))
+        }
+        code => Err(anyhow!("explorer /delegation returned {code}")),
+    }
+}
+
+/// Follow a waiting record forward along any unconfirmed moves spending it in the mempool: returns
+/// the unspent waiting record at the tip of that chain, or `None` when a block or an unconfirmed
+/// leave has spent it.
+fn unspent_waiting_tip(
+    esplora_url: &str,
+    controller: &[u8],
+    start: DelegationRecord,
+) -> Result<Option<DelegationRecord>> {
+    let mut cur = start;
+    let mut visited = std::collections::HashSet::new();
+    visited.insert((cur.txid.clone(), cur.vout));
+    for _ in 0..MEMBERSHIP_HOPS {
+        let Some(spender) = spender_of(esplora_url, &cur.txid, cur.vout)? else {
+            return Ok(Some(cur));
+        };
+        let Some(stx) = tx_json(esplora_url, &spender)? else {
+            return Err(anyhow!(
+                "the explorer named spender {spender} for {}:{} but cannot serve it",
+                cur.txid,
+                cur.vout
+            ));
+        };
+        if !spends(&stx, &cur.txid, cur.vout) {
+            return Err(anyhow!(
+                "the transaction named as the spender does not spend {}:{}",
+                cur.txid,
+                cur.vout
+            ));
+        }
+        if block_height_of(&stx)?.is_some() {
+            return Ok(None);
+        }
+        match records_in_tx(&stx, controller).into_iter().map(|(_, r)| r).next() {
+            Some(next) => {
+                if !visited.insert((next.txid.clone(), next.vout)) {
+                    return Err(anyhow!("the explorer's spend chain loops at {}:{}", next.txid, next.vout));
+                }
+                cur = next;
+            }
+            None => return Ok(None),
+        }
+    }
+    Err(refusal(HISTORY_TOO_LONG))
+}
+
+/// Scan the staking address's confirmed history newest first down to `min_height` (inclusive;
+/// `None`: the whole history), checking every join at the same block height before stopping on an
+/// ended membership, and corroborating page anchors across page boundaries.
+fn scan_key_history_for_live(
+    esplora_url: &str,
+    controller: &[u8],
+    hash: &str,
+    first_page: Vec<serde_json::Value>,
+    min_height: Option<u32>,
+) -> Result<Option<(DelegationRecord, Option<MempoolSpend>)>> {
+    let mut tip_before: Option<(Option<String>, u32)> = None;
+    let mut page = first_page;
+    let mut pages = 1usize;
+    let mut ended_height: Option<u32> = None;
+    let mut prev_anchor: Option<(String, u32, Option<String>)> = None;
+
+    let verify_paging = |prev_anchor: &Option<(String, u32, Option<String>)>,
+                         tip_before: &Option<(Option<String>, u32)>|
+     -> Result<()> {
+        if let Some((anchor_txid, anchor_h, anchor_hash)) = prev_anchor {
+            let ltx = tx_json(esplora_url, anchor_txid)?
+                .ok_or_else(|| anyhow!("history page anchor {anchor_txid} vanished"))?;
+            if block_height_of(&ltx)? != Some(*anchor_h) {
+                return Err(anyhow!("history page anchor {anchor_txid} moved out of its block"));
+            }
+            if let Some(expected_hash) = anchor_hash.as_deref() {
+                if ltx.pointer("/status/block_hash").and_then(|h| h.as_str()) != Some(expected_hash) {
+                    return Err(anyhow!("history page anchor {anchor_txid} changed block"));
+                }
+            }
+        }
+        if let Some((th, height_before)) = tip_before {
+            if let Some(th) = th {
+                if get_text(esplora_url, "blocks/tip/hash")? != *th {
+                    return Err(anyhow!("the chain tip changed across history pages"));
+                }
+            } else if tip_height(esplora_url) != *height_before {
+                return Err(anyhow!("the chain tip height changed across history pages"));
+            }
+        }
+        Ok(())
+    };
+
+    loop {
+        let mut last_confirmed: Option<(String, u32, Option<String>)> = None;
+        let mut confirmed = 0usize;
+        let mut stop_cleanly = false;
+        for tx in &page {
+            let Some(tx_h) = block_height_of(tx)? else {
+                continue;
+            };
+            confirmed += 1;
+            let tid = tx.get("txid").and_then(|t| t.as_str()).map(str::to_string).unwrap_or_default();
+            let bhash = tx.pointer("/status/block_hash").and_then(|h| h.as_str()).map(str::to_string);
+            last_confirmed = Some((tid, tx_h, bhash));
+            if min_height.is_some_and(|mh| tx_h < mh) || ended_height.is_some_and(|eh| tx_h < eh) {
+                stop_cleanly = true;
+                break;
+            }
+            for (_, join) in records_in_tx(tx, controller) {
+                match membership_from(esplora_url, controller, &join)? {
+                    Membership::InForce(r, s) => return Ok(Some((r, s))),
+                    Membership::Ended(_) => {
+                        ended_height = Some(ended_height.map_or(tx_h, |eh| eh.max(tx_h)));
+                    }
+                    Membership::NotInABlock => {
+                        return Err(anyhow!("the explorer's history and its transaction disagree"));
+                    }
+                }
+            }
+        }
+        if stop_cleanly || confirmed < 25 {
+            verify_paging(&prev_anchor, &tip_before)?;
+            return Ok(None);
+        }
+        if pages >= KEY_HISTORY_PAGES {
+            return Err(refusal(HISTORY_TOO_LONG));
+        }
+        if tip_before.is_none() {
+            tip_before = Some((get_text(esplora_url, "blocks/tip/hash").ok(), tip_height(esplora_url)));
+        }
+        let anchor = last_confirmed.ok_or_else(|| anyhow!("a history page with no transaction in a block"))?;
+        let (next_page, _) = raw_history_page(esplora_url, &format!("scripthash/{hash}/txs/chain/{}", anchor.0))?;
+        prev_anchor = Some(anchor);
+        page = next_page;
+        pages += 1;
+    }
 }
 
 /// What was found of `controller`: the record in force and a move or a leave of it waiting; every
@@ -1818,48 +2077,47 @@ struct Found {
     waiting: Vec<DelegationRecord>,
 }
 
-/// Where `controller` stands, read in four steps, cheapest first; each candidate record is followed
-/// along its own membership only ([`membership_from`]):
+/// Where `controller` stands:
 ///
-/// 1. `known`, the record this device last read in force: a hint, checked every time, never an
-///    answer by itself; a membership it no longer leads to sends the reading on.
-/// 2. the probes, `probe_signers` in order (the signers this device has used, then the pool board's):
-///    an unspent record at a probed pool's script; a record waiting there points back to the
-///    record it spends.
-/// 3. the newest record in a block among `history`, the wallet's own transactions.
-/// 4. the staking address's history, newest first, a page at a time: every join's record spends a
-///    coin there, and the chain allows one record per key, so the newest join in a block leads to
-///    the record in force, or to none when its membership ended. At most [`KEY_HISTORY_PAGES`].
+/// - **Primary lookup (`GET /delegation/<controller>` at [`explorer_origin`]):** asks the explorer
+///   which signer holds `controller`'s confirmed delegation record, then verifies that record on
+///   the chain at `sequentia_delegation_script(controller, signer)` via `/scripthash/:h/utxo` (and
+///   `/scripthash/:h/txs` when an unconfirmed move or leave hides the confirmed UTXO or the
+///   delegation snapshot lags a recent block), followed forward along [`membership_from`].
+///   Stranger dust or long payout history at the staking address never blocks reading or leaving a
+///   live membership.
+/// - **Fallback (`404` / `405`):** when the explorer does not serve `/delegation/<controller>`,
+///   checks `known`, `probe_signers`, `history`, and finally the staking address's confirmed
+///   history newest first (capped at [`KEY_HISTORY_PAGES`]).
 ///
-/// "In no pool" comes only from step 4 having read the whole history. A lookup that fails, an
-/// answer that cannot be read and a cap reached are errors, never "in no pool".
+/// Any `5xx`, malformed answer, disagreement between explorer endpoints, or cap reached is an
+/// error, never "in no pool".
 fn find_where_it_stands(
     esplora_url: &str,
     controller: &[u8],
     known: Option<(String, u32)>,
     history: Vec<(Option<u32>, DelegationRecord)>,
     probe_signers: Vec<String>,
+    need_waiting: bool,
 ) -> Result<Found> {
     let mut waiting: Vec<DelegationRecord> = vec![];
-    let mut note_waiting = |r: DelegationRecord, waiting: &mut Vec<DelegationRecord>| {
+    let note_waiting = |r: DelegationRecord, waiting: &mut Vec<DelegationRecord>| {
         if !waiting.iter().any(|w| w.txid == r.txid && w.vout == r.vout) {
             waiting.push(r);
         }
     };
-    // The first page of the staking address's history is always read: its mempool part holds the
-    // joins of this key waiting there.
-    let hash = scripthash(&p2wpkh_script_pubkey(controller));
-    let first = key_history_page(esplora_url, &format!("scripthash/{hash}/txs"))?;
-    for tx in &first {
-        if block_height_of(tx)?.is_none() {
-            for (_, r) in records_in_tx(tx, controller) {
-                note_waiting(r, &mut waiting);
-            }
+    let mut own: Vec<(u32, DelegationRecord)> = vec![];
+    for (h, r) in history {
+        match h {
+            Some(h) => own.push((h, r)),
+            None => note_waiting(r, &mut waiting),
         }
     }
-    let mut live = None;
+    own.sort_by_key(|(h, _)| std::cmp::Reverse(*h));
+
+    let mut live: Option<(DelegationRecord, Option<MempoolSpend>)> = None;
     let mut tried: Vec<(String, u32)> = vec![];
-    let mut follow = |start: &DelegationRecord, tried: &mut Vec<(String, u32)>| -> Result<Option<Membership>> {
+    let follow = |start: &DelegationRecord, tried: &mut Vec<(String, u32)>| -> Result<Option<Membership>> {
         let key = (start.txid.clone(), start.vout);
         if tried.contains(&key) {
             return Ok(None);
@@ -1867,97 +2125,260 @@ fn find_where_it_stands(
         tried.push(key);
         membership_from(esplora_url, controller, start).map(Some)
     };
-    // 1. The record this device last read in force.
-    if let Some((txid, vout)) = known {
-        let hint = DelegationRecord { txid, vout, value: 0, signer: String::new(), confirmed: false };
-        if let Some(Membership::InForce(r, s)) = follow(&hint, &mut tried)? {
-            live = Some((r, s));
+
+    let p2wpkh_hash = scripthash(&p2wpkh_script_pubkey(controller));
+    let mut p2wpkh_page: Option<(Vec<serde_json::Value>, usize)> = None;
+    let load_p2wpkh_first = |cache: &mut Option<(Vec<serde_json::Value>, usize)>,
+                             waiting: &mut Vec<DelegationRecord>|
+     -> Result<(Vec<serde_json::Value>, usize)> {
+        if let Some(cached) = cache.clone() {
+            return Ok(cached);
         }
-    }
-    // 2. The probes.
-    if live.is_none() {
-        'probes: for signer_hex in &probe_signers {
-            let Ok(signer) = lwk_wollet::sequentia_delegation::delegation_pubkey_from_hex(signer_hex, "signer") else {
-                continue;
-            };
-            let script = sequentia_delegation_script(controller, &signer);
-            for (txid, vout, value, height) in scripthash_utxos(esplora_url, &scripthash(&script))? {
-                let rec = DelegationRecord { txid: txid.clone(), vout, value, signer: signer_hex.clone(), confirmed: height.is_some() };
-                let starts = if height.is_some() {
-                    vec![rec]
-                } else {
-                    // A record waiting at this pool: a move points back to the record it spends.
-                    let tx = tx_json(esplora_url, &txid)?.ok_or_else(|| anyhow!("a waiting record the explorer does not hold"))?;
-                    note_waiting(rec, &mut waiting);
-                    records_spent_by(&tx, controller)
-                };
-                for start in starts {
-                    if let Some(Membership::InForce(r, s)) = follow(&start, &mut tried)? {
+        let fetched = raw_history_page(esplora_url, &format!("scripthash/{p2wpkh_hash}/txs"))?;
+        for tx in &fetched.0 {
+            if block_height_of(tx)?.is_none() {
+                for (_, r) in records_in_tx(tx, controller) {
+                    note_waiting(r, waiting);
+                }
+            }
+        }
+        *cache = Some(fetched.clone());
+        Ok(fetched)
+    };
+
+    match delegation_at_origin(esplora_url, controller)? {
+        DelegationRoute::Answered(ans) => match ans.signer {
+            Some(signer) => {
+                let signer_hex = tohex(&signer);
+                let script = sequentia_delegation_script(controller, &signer);
+                let sh = scripthash(&script);
+                let mut ended_at: Option<u32> = None;
+                for (txid, vout, value, height) in scripthash_utxos(esplora_url, &sh)? {
+                    let rec = DelegationRecord {
+                        txid: txid.clone(),
+                        vout,
+                        value,
+                        signer: signer_hex.clone(),
+                        confirmed: height.is_some(),
+                    };
+                    if height.is_some() {
+                        match follow(&rec, &mut tried)? {
+                            Some(Membership::InForce(r, s)) => {
+                                live = Some((r, s));
+                                break;
+                            }
+                            Some(Membership::Ended(eh)) => {
+                                ended_at = Some(ended_at.map_or(eh, |prev| prev.max(eh)));
+                            }
+                            Some(Membership::NotInABlock) => {
+                                return Err(anyhow!("the explorer's coin list and its transaction disagree"));
+                            }
+                            None => {}
+                        }
+                    } else {
+                        note_waiting(rec, &mut waiting);
+                    }
+                }
+                if live.is_none() && ended_at.is_none() {
+                    let (txs, _) = raw_history_page(esplora_url, &format!("scripthash/{sh}/txs"))?;
+                    let mut top_ended_h: Option<u32> = None;
+                    'script_txs: for tx in &txs {
+                        match block_height_of(tx)? {
+                            None => {
+                                for (_, r) in records_in_tx(tx, controller) {
+                                    note_waiting(r, &mut waiting);
+                                }
+                            }
+                            Some(tx_h) => {
+                                if top_ended_h.is_some_and(|th| tx_h < th) {
+                                    break 'script_txs;
+                                }
+                                for (_, r) in records_in_tx(tx, controller) {
+                                    match follow(&r, &mut tried)? {
+                                        Some(Membership::InForce(rec, sp)) => {
+                                            live = Some((rec, sp));
+                                            break 'script_txs;
+                                        }
+                                        Some(Membership::Ended(eh)) => {
+                                            ended_at = Some(ended_at.map_or(eh, |prev| prev.max(eh)));
+                                            top_ended_h = Some(top_ended_h.map_or(tx_h, |th| th.max(tx_h)));
+                                        }
+                                        Some(Membership::NotInABlock) => {
+                                            return Err(anyhow!("the explorer's history and its transaction disagree"));
+                                        }
+                                        None => {}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if live.is_none() {
+                    // Only valid when the membership genuinely confirmed-ended after `ans.tip_height`
+                    // (a Leave mined in the `/delegation` cache window) on the same chain.
+                    let Some(eh) = ended_at.filter(|eh| *eh > ans.tip_height) else {
+                        return Err(anyhow!(
+                            "the explorer's delegation map and its index disagree at block {}",
+                            ans.tip_height
+                        ));
+                    };
+                    if ans.tip_height > 0
+                        && block_hash_at(esplora_url, ans.tip_height).ok().as_deref() != Some(ans.tip_hash.as_str())
+                    {
+                        return Err(anyhow!("the explorer's delegation map names a replaced block"));
+                    }
+                    if let Some((txid, vout)) = known {
+                        let hint = DelegationRecord { txid, vout, value: 0, signer: String::new(), confirmed: false };
+                        if let Some(Membership::InForce(r, s)) = follow(&hint, &mut tried)? {
+                            live = Some((r, s));
+                        }
+                    }
+                    if live.is_none() {
+                        for (h, candidate) in &own {
+                            if *h < eh {
+                                break;
+                            }
+                            if let Some(Membership::InForce(r, s)) = follow(candidate, &mut tried)? {
+                                live = Some((r, s));
+                                break;
+                            }
+                        }
+                    }
+                    let (first_txs, unconfirmed) = load_p2wpkh_first(&mut p2wpkh_page, &mut waiting)?;
+                    if live.is_none() {
+                        live = scan_key_history_for_live(esplora_url, controller, &p2wpkh_hash, first_txs, Some(eh))?;
+                    }
+                    if live.is_none() && unconfirmed >= 50 {
+                        return Err(anyhow!("the staking address has too many transactions waiting to read them all"));
+                    }
+                } else if need_waiting {
+                    // Live record verified: read waiting joins on a best-effort basis without
+                    // letting 50+ unconfirmed stranger dust txs block Move or Leave.
+                    let _ = load_p2wpkh_first(&mut p2wpkh_page, &mut waiting)?;
+                }
+            }
+            None => {
+                if ans.tip_height > 0
+                    && block_hash_at(esplora_url, ans.tip_height).ok().as_deref() != Some(ans.tip_hash.as_str())
+                {
+                    return Err(anyhow!("the explorer's delegation map names a replaced block"));
+                }
+                if let Some((txid, vout)) = known {
+                    let hint = DelegationRecord { txid, vout, value: 0, signer: String::new(), confirmed: false };
+                    if let Some(Membership::InForce(r, s)) = follow(&hint, &mut tried)? {
                         live = Some((r, s));
-                        break 'probes;
+                    }
+                }
+                if live.is_none() {
+                    for (h, candidate) in &own {
+                        if *h <= ans.tip_height {
+                            break;
+                        }
+                        if let Some(Membership::InForce(r, s)) = follow(candidate, &mut tried)? {
+                            live = Some((r, s));
+                            break;
+                        }
+                    }
+                }
+                let (first_txs, unconfirmed) = load_p2wpkh_first(&mut p2wpkh_page, &mut waiting)?;
+                if live.is_none() {
+                    live = scan_key_history_for_live(
+                        esplora_url,
+                        controller,
+                        &p2wpkh_hash,
+                        first_txs,
+                        Some(ans.tip_height.saturating_add(1)),
+                    )?;
+                }
+                if live.is_none() && unconfirmed >= 50 {
+                    return Err(anyhow!("the staking address has too many transactions waiting to read them all"));
+                }
+            }
+        },
+        DelegationRoute::Absent => {
+            // 1. The record this device last read in force.
+            if let Some((txid, vout)) = known {
+                let hint = DelegationRecord { txid, vout, value: 0, signer: String::new(), confirmed: false };
+                if let Some(Membership::InForce(r, s)) = follow(&hint, &mut tried)? {
+                    live = Some((r, s));
+                }
+            }
+            // 2. The probes.
+            if live.is_none() {
+                'probes: for signer_hex in &probe_signers {
+                    let Ok(signer) = lwk_wollet::sequentia_delegation::delegation_pubkey_from_hex(signer_hex, "signer") else {
+                        continue;
+                    };
+                    let script = sequentia_delegation_script(controller, &signer);
+                    for (txid, vout, value, height) in scripthash_utxos(esplora_url, &scripthash(&script))? {
+                        let rec = DelegationRecord {
+                            txid: txid.clone(),
+                            vout,
+                            value,
+                            signer: signer_hex.clone(),
+                            confirmed: height.is_some(),
+                        };
+                        let starts = if height.is_some() {
+                            vec![rec]
+                        } else {
+                            let tx = tx_json(esplora_url, &txid)?
+                                .ok_or_else(|| anyhow!("a waiting record the explorer does not hold"))?;
+                            note_waiting(rec, &mut waiting);
+                            records_spent_by(&tx, controller)
+                        };
+                        for start in starts {
+                            if let Some(Membership::InForce(r, s)) = follow(&start, &mut tried)? {
+                                live = Some((r, s));
+                                break 'probes;
+                            }
+                        }
                     }
                 }
             }
-        }
-    }
-    // 3. The newest record in a block in the wallet's own transactions.
-    if live.is_none() {
-        let mut own: Vec<(u32, DelegationRecord)> = vec![];
-        for (h, r) in history {
-            match h {
-                Some(h) => own.push((h, r)),
-                None => note_waiting(r, &mut waiting),
-            }
-        }
-        own.sort_by_key(|(h, _)| std::cmp::Reverse(*h));
-        if let Some((_, newest)) = own.first() {
-            if let Some(Membership::InForce(r, s)) = follow(newest, &mut tried)? {
-                live = Some((r, s));
-            }
-        }
-    }
-    // 4. The staking address's history, newest first: the newest join in a block.
-    if live.is_none() {
-        let mut page = first;
-        let mut pages = 1usize;
-        'history: loop {
-            let mut last_confirmed = None;
-            let mut confirmed = 0usize;
-            for tx in &page {
-                if block_height_of(tx)?.is_none() {
-                    continue;
-                }
-                confirmed += 1;
-                last_confirmed = tx.get("txid").and_then(|t| t.as_str()).map(str::to_string);
-                if let Some((_, join)) = records_in_tx(tx, controller).into_iter().next() {
-                    match membership_from(esplora_url, controller, &join)? {
-                        Membership::InForce(r, s) => live = Some((r, s)),
-                        Membership::Ended => {}
-                        // The history named it in a block; the explorer no longer does.
-                        Membership::NotInABlock => return Err(anyhow!("the explorer's history and its transaction disagree")),
+            // 3. The newest record(s) in a block in the wallet's own transactions.
+            if live.is_none() {
+                if let Some((top_h, _)) = own.first() {
+                    let top_h = *top_h;
+                    for (h, candidate) in &own {
+                        if *h < top_h {
+                            break;
+                        }
+                        if let Some(Membership::InForce(r, s)) = follow(candidate, &mut tried)? {
+                            live = Some((r, s));
+                            break;
+                        }
                     }
-                    break 'history;
                 }
             }
-            if confirmed < 25 {
-                break; // the whole history is read
+            // 4. The staking address's history: first page for waiting joins, and when `live` is
+            // still unknown, the full confirmed history newest first.
+            if live.is_none() {
+                let (first_txs, unconfirmed) = load_p2wpkh_first(&mut p2wpkh_page, &mut waiting)?;
+                if unconfirmed >= 50 {
+                    return Err(anyhow!("the staking address has too many transactions waiting to read them all"));
+                }
+                live = scan_key_history_for_live(esplora_url, controller, &p2wpkh_hash, first_txs, None)?;
+            } else if need_waiting {
+                let _ = load_p2wpkh_first(&mut p2wpkh_page, &mut waiting)?;
             }
-            if pages >= KEY_HISTORY_PAGES {
-                return Err(refusal(HISTORY_TOO_LONG));
-            }
-            let last = last_confirmed.ok_or_else(|| anyhow!("a history page with no transaction in a block"))?;
-            page = key_history_page(esplora_url, &format!("scripthash/{hash}/txs/chain/{last}"))?;
-            pages += 1;
         }
     }
-    // A record waiting is still waiting only while nothing spends it.
-    let mut still = vec![];
+
+    if !need_waiting {
+        return Ok(Found { live, waiting: vec![] });
+    }
+    // A record waiting is still waiting only while nothing spends it (following unconfirmed moves).
+    let mut still: Vec<DelegationRecord> = vec![];
     for r in waiting {
         if live.as_ref().is_some_and(|(l, _)| l.txid == r.txid && l.vout == r.vout) {
             continue;
         }
-        if spender_of(esplora_url, &r.txid, r.vout)?.is_none() {
-            still.push(r);
+        if let Some(tip_rec) = unspent_waiting_tip(esplora_url, controller, r)? {
+            if !live.as_ref().is_some_and(|(l, _)| l.txid == tip_rec.txid && l.vout == tip_rec.vout)
+                && !still.iter().any(|w| w.txid == tip_rec.txid && w.vout == tip_rec.vout)
+            {
+                still.push(tip_rec);
+            }
         }
     }
     Ok(Found { live, waiting: still })
@@ -1984,7 +2405,9 @@ pub fn record_in_force(
     history: Vec<(Option<u32>, DelegationRecord)>,
     probe_signers: Vec<String>,
 ) -> Result<Option<DelegationRecord>> {
-    Ok(find_where_it_stands(esplora_url, controller, known, history, probe_signers)?.live.map(|(r, _)| r))
+    Ok(find_where_it_stands(esplora_url, controller, known, history, probe_signers, false)?
+        .live
+        .map(|(r, _)| r))
 }
 
 /// A record of this key waiting for the network: its transaction, its pool, the expiry signed
@@ -2029,7 +2452,7 @@ pub fn read_staking(
     if tip == 0 {
         return Err(anyhow!("could not read the chain's tip"));
     }
-    let found = find_where_it_stands(esplora_url, controller, known, history, probe_signers)?;
+    let found = find_where_it_stands(esplora_url, controller, known, history, probe_signers, true)?;
     let (live, spend) = match found.live {
         Some((r, s)) => (Some(r), s),
         None => (None, None),
@@ -2051,9 +2474,9 @@ pub fn read_staking(
         let w = waiting_of(esplora_url, controller, r)?;
         if !w.moves {
             joins.push(w);
-        } else if waiting.is_none() {
+        } else if waiting.is_none() && leaving.is_none() && live.is_none() {
             // A move of a record this reading does not hold in force (another device's, on a record
-            // a block has since replaced): still a step of this key waiting.
+            // a block has since replaced): still a step of this key waiting when no record is in force.
             waiting = Some(w);
         }
     }
@@ -2082,7 +2505,10 @@ fn waiting_of(esplora_url: &str, controller: &[u8], r: &DelegationRecord) -> Res
         .into_iter()
         .flatten()
         .filter_map(script_at)
-        .find_map(|spk| lwk_wollet::parse_record_statement(&spk).map(|(_, exp, _)| exp));
+        .find_map(|spk| {
+            lwk_wollet::parse_record_statement(&spk)
+                .and_then(|(vout, exp, _)| (vout == r.vout).then_some(exp))
+        });
     // Whether it spends a record: every input's previous output must be readable to say.
     let ins = tx.get("vin").and_then(|v| v.as_array()).ok_or_else(|| anyhow!("a transaction with no inputs listed"))?;
     let mut moves = false;
@@ -2126,6 +2552,22 @@ pub fn spend_delegation(
     )
 }
 
+/// Maximum byte length of `input[0].script_sig` in a delegation record spend: 1 push-length byte,
+/// at most 71 bytes of low-S DER ECDSA signature, and 1 sighash-type byte.
+const MAX_RECORD_SIG_SCRIPT: usize = 73;
+
+/// Virtual size of a delegation record spend padded to [`MAX_RECORD_SIG_SCRIPT`], so a quote
+/// signed with a throwaway key covers a real ECDSA signature 1-2 bytes longer.
+fn quoted_spend_vsize(raw_hex: &str) -> Result<u64> {
+    let tx = tx_of(raw_hex)?;
+    let shortfall = tx
+        .input
+        .first()
+        .map(|i| MAX_RECORD_SIG_SCRIPT.saturating_sub(i.script_sig.len()) as u64)
+        .unwrap_or(2 * SIZE_MARGIN);
+    Ok(tx.vsize() as u64 + shortfall)
+}
+
 /// [`spend_delegation`] for the block after `tip`.
 pub fn build_delegation_spend(
     chain: &StakeChain,
@@ -2136,7 +2578,7 @@ pub fn build_delegation_spend(
     tip: u32,
     fee: &StakeFee,
 ) -> Result<(String, Txid)> {
-    spend_built(chain, rec, controller_secret, rotate_to, reclaim_spk, tip, fee, None)
+    spend_built(chain, rec, controller_secret, rotate_to, reclaim_spk, tip, fee, None, vsize_of)
 }
 
 /// What a move (`rotate_to` set) or a leave of `rec` pays, measured on the spend built and signed
@@ -2150,10 +2592,10 @@ pub fn quote_delegation_spend(
     tip: u32,
     fee: &StakeFee,
 ) -> Result<u64> {
-    // A fixed key no wallet holds: the spend's shape and size are the same, the signature is worth
-    // nothing.
+    // A fixed key no wallet holds: the spend's shape is the same, its signature length padded to
+    // the maximum a real key can produce.
     let throwaway = SecretKey::from_slice(&[0x11; 32]).map_err(|e| anyhow!("{e:?}"))?;
-    let (raw, _) = spend_built(chain, rec, &throwaway, rotate_to, reclaim_spk, tip, fee, None)?;
+    let (raw, _) = spend_built(chain, rec, &throwaway, rotate_to, reclaim_spk, tip, fee, None, quoted_spend_vsize)?;
     fee_paid(&raw)
 }
 
@@ -2172,7 +2614,7 @@ pub fn build_delegation_spend_paying(
     fee: &StakeFee,
     fee_atoms: u64,
 ) -> Result<(String, Txid)> {
-    spend_built(chain, rec, controller_secret, rotate_to, reclaim_spk, tip, fee, Some(fee_atoms))
+    spend_built(chain, rec, controller_secret, rotate_to, reclaim_spk, tip, fee, Some(fee_atoms), vsize_of)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2185,6 +2627,7 @@ fn spend_built(
     tip: u32,
     fee: &StakeFee,
     paying: Option<u64>,
+    measure: fn(&str) -> Result<u64>,
 ) -> Result<(String, Txid)> {
     if !rec.confirmed {
         return Err(refusal(
@@ -2239,14 +2682,14 @@ fn spend_built(
         if rec.value < costs.move_ + costs.least_record() {
             return Err(refusal(MOVE_UNAFFORDABLE));
         }
-        return settle_fee(fee, costs.move_, |fee_atoms| {
+        return settle_fee_with(fee, costs.move_, measure, |fee_atoms| {
             if rec.value.saturating_sub(fee_atoms) < costs.least_record() {
                 return Err(refusal(MOVE_UNAFFORDABLE));
             }
             plan(fee_atoms)
         });
     }
-    leave_settled(rec.value, fee, &costs, plan)
+    leave_settled(rec.value, fee, &costs, measure, plan)
 }
 
 /// A leave's fee: the wallet's rate on the leave's own size when the record
@@ -2259,6 +2702,7 @@ fn leave_settled(
     record: u64,
     fee: &StakeFee,
     costs: &PoolCosts,
+    measure: fn(&str) -> Result<u64>,
     mut build: impl FnMut(u64) -> Result<(String, Txid)>,
 ) -> Result<(String, Txid)> {
     let floor = StakeFee {
@@ -2273,14 +2717,15 @@ fn leave_settled(
     let mut fee_atoms = costs.leave.min(cap);
     for _ in 0..3 {
         let (raw, id) = build(fee_atoms)?;
-        let vsize = vsize_of(&raw)?;
-        if fee_atoms < floor.atoms(vsize) {
+        let vsize = measure(&raw)?;
+        if cap < floor.atoms(vsize) {
             return Err(refusal(LEAVE_UNAFFORDABLE));
         }
-        if fee_atoms >= fee.atoms(vsize).min(cap) {
+        let target = fee.atoms(vsize).min(cap).max(floor.atoms(vsize));
+        if fee_atoms >= target {
             return Ok((raw, id));
         }
-        fee_atoms = fee.atoms(vsize + SIZE_MARGIN).min(cap);
+        fee_atoms = fee.atoms(vsize + SIZE_MARGIN).min(cap).max(floor.atoms(vsize));
     }
     Err(anyhow!("could not settle this transaction's fee against its size"))
 }
@@ -2811,6 +3256,46 @@ fn get_json(esplora_url: &str, path: &str) -> Result<serde_json::Value> {
 /// An unspent output as the explorer lists it: (txid, vout, value, height).
 type Utxo = (String, u32, u64, Option<u32>);
 
+fn parse_scripthash_utxos(list: &serde_json::Value) -> Result<Vec<Utxo>> {
+    let arr = list
+        .as_array()
+        .ok_or_else(|| anyhow!("the explorer's coin list is not a list"))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for u in arr {
+        let txid = u
+            .get("txid")
+            .and_then(|v| v.as_str())
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| anyhow!("a coin in the explorer's list has no txid"))?
+            .to_string();
+        let vout = u
+            .get("vout")
+            .and_then(|v| v.as_u64())
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(|| anyhow!("a coin in the explorer's list has no vout"))?;
+        let value = u
+            .get("value")
+            .and_then(|v| v.as_u64())
+            .ok_or_else(|| anyhow!("a coin in the explorer's list has no value"))?;
+        let confirmed = u
+            .pointer("/status/confirmed")
+            .and_then(|v| v.as_bool())
+            .ok_or_else(|| anyhow!("a coin in the explorer's list has no confirmed status"))?;
+        let height = if confirmed {
+            Some(
+                u.pointer("/status/block_height")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|h| u32::try_from(h).ok())
+                    .ok_or_else(|| anyhow!("a confirmed coin in the explorer's list has no block height"))?,
+            )
+        } else {
+            None
+        };
+        out.push((txid, vout, value, height));
+    }
+    Ok(out)
+}
+
 /// Unspent outputs at a scripthash.
 fn scripthash_utxos(esplora_url: &str, scripthash: &str) -> Result<Vec<Utxo>> {
     let resp = get(esplora_url, &format!("scripthash/{scripthash}/utxo"), 30)?;
@@ -2821,31 +3306,7 @@ fn scripthash_utxos(esplora_url: &str, scripthash: &str) -> Result<Vec<Utxo>> {
         ));
     }
     let list: serde_json::Value = resp.json().map_err(|e| anyhow!("{e:?}"))?;
-    let mut out = Vec::new();
-    for u in list.as_array().cloned().unwrap_or_default() {
-        let txid = match u.get("txid").and_then(|v| v.as_str()) {
-            Some(t) => t.to_string(),
-            None => continue,
-        };
-        let vout = match u.get("vout").and_then(|v| v.as_u64()) {
-            Some(v) => v as u32,
-            None => continue,
-        };
-        let value = u.get("value").and_then(|v| v.as_u64()).unwrap_or(0);
-        let confirmed = u
-            .pointer("/status/confirmed")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let height = if confirmed {
-            u.pointer("/status/block_height")
-                .and_then(|v| v.as_u64())
-                .map(|h| h as u32)
-        } else {
-            None
-        };
-        out.push((txid, vout, value, height));
-    }
-    Ok(out)
+    parse_scripthash_utxos(&list)
 }
 
 /// Whether an outpoint has been spent, per the explorer.
@@ -2949,11 +3410,6 @@ pub fn tx_hex(esplora_url: &str, txid: &str) -> Result<Option<String>> {
         return Err(anyhow!("esplora /tx/{txid}/hex returned {}", resp.status()));
     }
     Ok(Some(resp.text().map_err(|e| anyhow!("{e:?}"))?.trim().to_string()))
-}
-
-fn outpoint_is_spent(esplora_url: &str, txid: &str, vout: u32) -> Result<bool> {
-    let v = get_json(esplora_url, &format!("tx/{txid}/outspend/{vout}"))?;
-    Ok(v.get("spent").and_then(|s| s.as_bool()).unwrap_or(false))
 }
 
 /// The explorer's chain tip, or 0 when it cannot be read. 0 is a valid
@@ -3999,5 +4455,67 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert_eq!(e, format!("{REFUSAL_MARK}{STEP_CHANGED}"));
+    }
+
+    #[test]
+    fn explorer_origin_strips_trailing_slash_and_api_segment_only() {
+        assert_eq!(explorer_origin("https://sequentiatestnet.com/api"), "https://sequentiatestnet.com");
+        assert_eq!(explorer_origin("https://sequentiatestnet.com/api/"), "https://sequentiatestnet.com");
+        assert_eq!(explorer_origin("https://sequentiatestnet.com/"), "https://sequentiatestnet.com");
+        assert_eq!(explorer_origin("http://127.0.0.1:19500"), "http://127.0.0.1:19500");
+        assert_eq!(explorer_origin("http://127.0.0.1:19500/sub/api/"), "http://127.0.0.1:19500/sub");
+        assert_eq!(explorer_origin("https://myapi.example.com"), "https://myapi.example.com");
+    }
+
+    #[test]
+    fn delegation_answer_and_utxo_list_validate_every_field() {
+        let ctrl = tohex(&public_bytes(&SecretKey::from_slice(&[3u8; 32]).unwrap()));
+        let sig = tohex(&public_bytes(&SecretKey::from_slice(&[4u8; 32]).unwrap()));
+        let hash = "aa".repeat(32);
+
+        let ok_some = parse_delegation_answer(
+            &serde_json::json!({"controller": ctrl, "signer": sig, "tip": {"height": 42, "hash": hash}, "age_s": 2}),
+            &ctrl,
+        )
+        .unwrap();
+        assert_eq!(ok_some.signer.as_deref().map(tohex), Some(sig.clone()));
+        assert_eq!(ok_some.tip_height, 42);
+
+        let ok_none = parse_delegation_answer(
+            &serde_json::json!({"controller": ctrl, "signer": null, "tip": {"height": 0, "hash": hash}}),
+            &ctrl,
+        )
+        .unwrap();
+        assert!(ok_none.signer.is_none());
+
+        for bad in [
+            serde_json::json!([]),
+            serde_json::json!({"controller": sig, "signer": null, "tip": {"height": 1, "hash": hash}}),
+            serde_json::json!({"controller": ctrl, "tip": {"height": 1, "hash": hash}}),
+            serde_json::json!({"controller": ctrl, "signer": "0211", "tip": {"height": 1, "hash": hash}}),
+            serde_json::json!({"controller": ctrl, "signer": null, "tip": {"height": 1, "hash": "12"}}),
+            serde_json::json!({"controller": ctrl, "signer": null, "tip": {"height": 1, "hash": hash}, "age_s": -1}),
+        ] {
+            assert!(parse_delegation_answer(&bad, &ctrl).is_err(), "{bad}");
+        }
+
+        let good_utxos = parse_scripthash_utxos(&serde_json::json!([
+            {"txid": hash, "vout": 0, "value": 99_000, "status": {"confirmed": true, "block_height": 10}},
+            {"txid": hash, "vout": 1, "value": 98_000, "status": {"confirmed": false}},
+        ]))
+        .unwrap();
+        assert_eq!(good_utxos.len(), 2);
+        assert_eq!((good_utxos[0].3, good_utxos[1].3), (Some(10), None));
+
+        for bad_utxos in [
+            serde_json::json!({"error": "busy"}),
+            serde_json::json!([{"vout": 0, "value": 1, "status": {"confirmed": false}}]),
+            serde_json::json!([{"txid": hash, "value": 1, "status": {"confirmed": false}}]),
+            serde_json::json!([{"txid": hash, "vout": 0, "status": {"confirmed": false}}]),
+            serde_json::json!([{"txid": hash, "vout": 0, "value": 1}]),
+            serde_json::json!([{"txid": hash, "vout": 0, "value": 1, "status": {"confirmed": true}}]),
+        ] {
+            assert!(parse_scripthash_utxos(&bad_utxos).is_err(), "{bad_utxos}");
+        }
     }
 }

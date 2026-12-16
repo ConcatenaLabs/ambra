@@ -3163,11 +3163,12 @@ pub fn tx_status(esplora_url: String, txid: String) -> Result<(bool, bool)> {
 
 /// This wallet's live delegation, or `None`.
 ///
-/// Looks in the wallet's own history, in the history of the staking key's
-/// `P2WPKH` (a join's record spends the coin paid there), and asks the explorer
-/// for an unspent record under each of `probe_signers`, in order, which finds
-/// the record a move created. `probe_signers` is a HINT (the pool board's
-/// signers, plus any this device has used before), never a source of truth.
+/// Queries `<origin>/delegation/<controller>` first and corroborates any named
+/// signer on-chain against `sequentia_delegation_script(controller, signer)`.
+/// When the explorer does not serve that route (`404` or `405`), falls back to
+/// `known_record`, `probe_signers` (a hint from the pool board and signers this
+/// device has used before, never a source of truth), the wallet's own history,
+/// and the staking key's `P2WPKH` history.
 /// The details are in [`crate::staking::find_delegation_from`].
 pub fn find_delegation(
     mnemonic: String,

@@ -905,6 +905,40 @@ fn route(port: u16, method: &str, path: &str, body: &str) -> (&'static str, Stri
         }
     }
     match (method, parts.as_slice()) {
+        ("GET", ["delegation", controller]) => {
+            if controller.len() != 66
+                || !(controller.starts_with("02") || controller.starts_with("03"))
+                || !controller.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            {
+                return (
+                    "400 Bad Request",
+                    json!({"error": "controller must be a 66-character compressed public key in hex"}).to_string(),
+                );
+            }
+            let (Ok(before), Ok(map), Ok(after)) = (
+                try_rpc(port, "getblockchaininfo", json!([])),
+                try_rpc(port, "getdelegationinfo", json!([])),
+                try_rpc(port, "getblockchaininfo", json!([])),
+            ) else {
+                return ("502 Bad Gateway", json!({"error": "node unreachable"}).to_string());
+            };
+            if before["bestblockhash"] != after["bestblockhash"] {
+                return (
+                    "502 Bad Gateway",
+                    json!({"error": "tip moved while reading delegation map"}).to_string(),
+                );
+            }
+            let body = json!({
+                "controller": controller,
+                "signer": map.get(*controller).and_then(|v| v.as_str()),
+                "tip": {
+                    "height": after["blocks"],
+                    "hash": after["bestblockhash"],
+                },
+                "age_s": 0,
+            });
+            ("200 OK", body.to_string())
+        }
         ("GET", ["blocks", "tip", "hash"]) => match try_rpc(port, "getbestblockhash", json!([])) {
             Ok(h) => ("200 OK", h.as_str().unwrap().to_string()),
             Err(e) => ("500 Internal Server Error", e),

@@ -952,7 +952,15 @@ module that implements it.
   the notes of the steps it sent (`app/lib/src/data/pool_state.dart`), by the staking rule the
   three Sequentia wallets share. The chain itself allows at most one unspent membership record
   per staking key, so a person can never hold two memberships; what the notes guard against is
-  a record of an earlier join coming back after a leave.
+  a record of an earlier join coming back after a leave. The membership in force is read from
+  the explorer's `/delegation/<controller>` endpoint at its origin and corroborated on the chain
+  against the delegation script (falling back on an explorer without that route to the device's
+  hint, the board's signers, and the wallet's and staking address's history); once a live
+  membership is verified on the chain, long payout history or unconfirmed dust at the staking
+  address never blocks reading, moving or leaving (waiting joins on other devices are read from
+  the staking address's first mempool page on a best-effort basis, while 50 or more unconfirmed
+  transactions there with no live membership, or any unreadable explorer answer, reads "Could not
+  read", never "not in a pool").
   - **The note** of each step is written whole before anything is sent: a join is
     authenticated, built and signed first, and its note names the record, the coin it spends,
     its last block, and the transaction that made that coin with every coin it spends: the join's
@@ -1047,7 +1055,8 @@ module that implements it.
   shows its fee and what stays with the pool or comes back. It is signed only after Confirm,
   against exactly the membership the confirmation showed and paying exactly the fee it showed;
   when the membership has changed by then, or that fee no longer clears the network's minimum,
-  nothing is signed and the confirmation is shown again with the new facts. These transactions, and taking a stake back
+  nothing is signed, the wallet reads where it stands again, and the confirmation is shown again
+  with the new facts only while that reading still allows the step. These transactions, and taking a stake back
   and returning it, pay their fee in tSEQ, the coins they move, at the wallet's usual rate
   and the node's rate for tSEQ; no staking step's confirmation opens before the wallet has
   read the network's rates.
