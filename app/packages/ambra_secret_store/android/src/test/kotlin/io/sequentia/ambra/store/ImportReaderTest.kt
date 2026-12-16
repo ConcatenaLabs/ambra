@@ -91,7 +91,7 @@ class ImportReaderTest {
         val bad = LinkedHashMap(f.entries)
         val espName = bad.keys.first { !it.startsWith("__") && !it.startsWith(prefix) }
         bad[espName] = b64(ByteArray(40))
-        bad[prefix + "ambra.node.origin"] = b64(ByteArray(32))
+        bad[prefix + "ambra.node.origin"] = b64(ByteArray(20))
         val got = ImportReader.read(PluginFiles.Doc(bad, emptyMap()), EspDecoder(bad, f.master), LegacyDecoder(SecretKeySpec(f.legacyKey, "AES")))
         assertEquals(2, got.size)
         assertTrue(got.all { it is Found.Unread && !it.mayBePhrase })
@@ -229,7 +229,7 @@ class ImportReaderTest {
             java.util.HashMap<String, Any>(java.util.HashMap<String, Any>().also { m -> d.order.forEach { m[it] = "" } }).keys.filter { it.startsWith(prefix) }
         }
         // Make the second readable entry in the walk undecodable: the first moves, it and the rest do not.
-        val bad = LinkedHashMap(f.entries).also { it[order[1]] = b64(ByteArray(32) { 7 }) }
+        val bad = LinkedHashMap(f.entries).also { it[order[1]] = b64(ByteArray(20) { 7 }) }
         val doc = PluginFiles.Doc(bad, emptyMap())
         assertEquals(setOf(order[0]), ReleasedMove.moved(doc, legacy))
         val got = ImportReader.read(doc, null, legacy)
