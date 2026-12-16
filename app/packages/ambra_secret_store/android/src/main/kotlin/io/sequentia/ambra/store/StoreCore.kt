@@ -335,7 +335,11 @@ class EnvelopeStore(
         if (dataKey == null) throw StoreUnavailable("not open")
         if (name in refused) throw Refused("$name read as damaged or unavailable: it is not deleted")
         deleteIfExists(File(dir, fileName(name)))
-        syncer.syncDir(dir)
+        try {
+            syncer.syncDir(dir)
+        } catch (e: Exception) {
+            throw CommitPending("the directory sync failed after delete: ${e.javaClass.simpleName}", e)
+        }
     }
 
     /** Every value and every value set aside, each with its name when it opens (a directory read). */
@@ -375,7 +379,11 @@ class EnvelopeStore(
         var i = 1
         while (target.exists()) target = File(dir, "${f.name}.aside.$stamp.${i++}")
         if (!f.renameTo(target)) throw IOException("the rename failed")
-        syncer.syncDir(dir)
+        try {
+            syncer.syncDir(dir)
+        } catch (e: Exception) {
+            throw CommitPending("the directory sync failed after rename: ${e.javaClass.simpleName}", e)
+        }
         refused -= name
         target
     }
@@ -551,7 +559,11 @@ class StoreRoot(
         ready()
         val n = dirs(Kind.SECURE).lastOrNull() ?: throw IllegalStateException("no store to set aside")
         if (!dir(Kind.SECURE, n).renameTo(dir(Kind.ASIDE, n))) throw IOException("the rename to aside.$n failed")
-        syncer.syncDir(root)
+        try {
+            syncer.syncDir(root)
+        } catch (e: Exception) {
+            throw CommitPending("the directory sync failed after rename: ${e.javaClass.simpleName}", e)
+        }
         n
     }
 

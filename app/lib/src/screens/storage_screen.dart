@@ -114,9 +114,11 @@ class _StorageScreenState extends State<StorageScreen> {
         } catch (_) {
           read = await SecretStore.readPluginFiles(fromStore: true);
         }
+        final rawValues = read['values'];
         final phrases = <String>{
-          for (final v in (read['values'] as List? ?? const []))
-            if ((v as Map)['name'] == StoreNames.phrase && isValidPhrase('${v['value']}')) '${v['value']}',
+          for (final v in (rawValues is List ? rawValues : const []))
+            if (v is Map && v['name'] == StoreNames.phrase && v['value'] is String && isValidPhrase(v['value'] as String))
+              v['value'] as String,
         };
         if (!mounted) return;
         await showDialog<void>(
@@ -144,7 +146,7 @@ class _StorageScreenState extends State<StorageScreen> {
     );
     if (ok != true) return;
     await _run(() async {
-      await PhraseActs.gate(PhraseAct.setUpAgain, storeUnusable: widget.outcome.storeUnusable);
+      await PhraseActs.gate(PhraseAct.setUpAgain);
       await SecretStore.setStoreAside();
       await _repo.restart();
     });
@@ -172,6 +174,8 @@ class _StorageScreenState extends State<StorageScreen> {
             'wallet from its recovery phrase.',
         4 => 'Ambra could not read its earlier storage. Whatever it holds stays on this phone: try again, or '
             'restore your wallet from its recovery phrase.',
+        8 when _row.acts.contains(Act.tryAgain) => 'Ambra could not finish opening your wallet on this phone. '
+            'Your storage is intact: try again, or restart Ambra.',
         8 when _row.acts.contains(Act.setUpAgain) => 'Ambra still cannot open its storage on this phone. '
             'Set up again keeps that unreadable storage aside, untouched, and starts a new one; you then restore '
             'your wallet from the recovery phrase you wrote down.',

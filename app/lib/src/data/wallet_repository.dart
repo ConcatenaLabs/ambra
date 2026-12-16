@@ -84,11 +84,14 @@ class WalletRepository extends ChangeNotifier {
     } catch (e) {
       debugPrint('[store] post-start load failed: $e');
       final two = await FailureLedger.failed('store');
+      var opens = false;
+      try {
+        opens = await PhraseActs.storeOpens();
+      } catch (_) {}
       start = StartOutcome(
-        StartRow(8, {Act.restart, if (two) Act.setUpAgain}),
+        StartRow(8, {Act.restart, if (opens) Act.tryAgain, if (two && !opens) Act.setUpAgain}),
         StartFacts(secure: true, store: two ? StoreState.unavailableTwoBoots : StoreState.unavailable),
         importError: '$e',
-        storeUnusable: true,
       );
       hasWallet = false;
       lockEnabled = false;
@@ -110,11 +113,14 @@ class WalletRepository extends ChangeNotifier {
     } catch (e) {
       debugPrint('[store] restart failed: $e');
       final two = await FailureLedger.failed('store');
+      var opens = false;
+      try {
+        opens = await PhraseActs.storeOpens();
+      } catch (_) {}
       start = StartOutcome(
-        StartRow(8, {Act.restart, if (two) Act.setUpAgain}),
+        StartRow(8, {Act.restart, if (opens) Act.tryAgain, if (two && !opens) Act.setUpAgain}),
         StartFacts(secure: true, store: two ? StoreState.unavailableTwoBoots : StoreState.unavailable),
         importError: '$e',
-        storeUnusable: true,
       );
       hasWallet = false;
       lockEnabled = false;

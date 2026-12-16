@@ -65,7 +65,10 @@ abstract class AppStore {
     } on StoreUnreadable {
       throw StoreUnreadable(name, 'the unread import list could not be read', importUnread: true);
     }
-    if (rawUnread == null || rawUnread.isEmpty) return;
+    if (rawUnread == null) return;
+    if (rawUnread.isEmpty) {
+      throw StoreUnreadable(name, 'the unread import list is malformed', importUnread: true);
+    }
     final Object? decoded;
     try {
       decoded = jsonDecode(rawUnread);
@@ -76,11 +79,25 @@ abstract class AppStore {
     for (final item in decoded) {
       if (item is! Map) throw StoreUnreadable(name, 'an unread import entry is malformed', importUnread: true);
       if (item.containsKey('store')) {
-        if (item['store'] == name) throw StoreUnreadable(name, 'the import could not read it', importUnread: true);
+        final store = item['store'];
+        if (store == null) {
+          final stored = item['stored'];
+          if (stored is! String || stored.isEmpty) {
+            throw StoreUnreadable(name, 'an unread import entry is malformed', importUnread: true);
+          }
+          continue;
+        }
+        if (store is! String || store.isEmpty) {
+          throw StoreUnreadable(name, 'an unread import entry is malformed', importUnread: true);
+        }
+        if (store == name) throw StoreUnreadable(name, 'the import could not read it', importUnread: true);
         continue;
       }
       if (item['esp'] == true || item['moved'] == true) continue;
-      final stored = '${item['stored'] ?? ''}';
+      final stored = item['stored'];
+      if (stored is! String || stored.isEmpty) {
+        throw StoreUnreadable(name, 'an unread import entry is malformed', importUnread: true);
+      }
       if (!stored.startsWith(StoreNames.readablePrefix) &&
           !StoreNames.recordStoreKeys.contains(stored) &&
           !StoreNames.tradeLists.containsValue(stored)) {
@@ -109,7 +126,13 @@ class SecretStoreAppStore implements AppStore {
 
   @override
   Future<String?> read(String name) async {
-    final v = await _rawRead(name);
+    final String? v;
+    try {
+      v = await _rawRead(name);
+    } on StoreUnreadable {
+      await AppStore._throwIfImportUnread(name, hasLiveValue: false, rawRead: _rawRead);
+      rethrow;
+    }
     await AppStore._throwIfImportUnread(name, hasLiveValue: v != null && v.isNotEmpty, rawRead: _rawRead);
     return v;
   }
@@ -155,7 +178,13 @@ class PluginAppStore implements AppStore {
 
   @override
   Future<String?> read(String name) async {
-    final v = await _rawRead(name);
+    final String? v;
+    try {
+      v = await _rawRead(name);
+    } on StoreUnreadable {
+      await AppStore._throwIfImportUnread(name, hasLiveValue: false, rawRead: _rawRead);
+      rethrow;
+    }
     await AppStore._throwIfImportUnread(name, hasLiveValue: v != null && v.isNotEmpty, rawRead: _rawRead);
     return v;
   }

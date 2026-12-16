@@ -724,7 +724,7 @@ void main() {
       expect(out.current[StoreNames.phrase], isNull);
       expect(out.keptBeside.where((k) => k.store == StoreNames.phrase).single.value, kPhraseA);
     });
-    test('repeated post-start lock read exceptions stay inside the store failure ledger and reach Set up again', () async {
+    test('repeated post-start lock read exceptions stay inside the store failure ledger and offer Try again while store opens', () async {
       final prevStore = AppStore.instance;
       final prevUseSecretStart = WalletRepository.useSecretStart;
       try {
@@ -738,20 +738,34 @@ void main() {
 
         await onPhone(p, () => WalletRepository.instance.restart());
         expect(WalletRepository.instance.start?.row.number, 8);
+        expect(WalletRepository.instance.start?.row.acts, contains(Act.tryAgain));
         expect(WalletRepository.instance.start?.row.acts, isNot(contains(Act.setUpAgain)));
+        expect(WalletRepository.instance.start?.facts.store, StoreState.unavailable);
 
         // Retry in the same boot: must not clear the ledger before the lock read repeats the failure.
         await onPhone(p, () => WalletRepository.instance.restart());
         expect(WalletRepository.instance.start?.row.number, 8);
+        expect(WalletRepository.instance.start?.row.acts, contains(Act.tryAgain));
         expect(WalletRepository.instance.start?.row.acts, isNot(contains(Act.setUpAgain)));
+        expect(WalletRepository.instance.start?.facts.store, StoreState.unavailable);
 
-        // Next boot: second boot failure offers Set up again.
+        // Next boot: second boot failure stays in the ledger (unavailableTwoBoots), still Try again while store opens.
         p.bootCount = 2;
         await onPhone(p, () => WalletRepository.instance.restart());
         expect(WalletRepository.instance.start?.row.number, 8);
-        expect(WalletRepository.instance.start?.row.acts, contains(Act.setUpAgain));
+        expect(WalletRepository.instance.start?.row.acts, contains(Act.tryAgain));
+        expect(WalletRepository.instance.start?.row.acts, isNot(contains(Act.setUpAgain)));
+        expect(WalletRepository.instance.start?.facts.store, StoreState.unavailableTwoBoots);
 
-        // Once the post-start lock read succeeds, the ledger is cleared and row 13 opens.
+        // If the store itself stops opening in boot 2, Set up again is immediately offered (boot 1 failure was kept).
+        p.current!.key = St.always;
+        await onPhone(p, () => WalletRepository.instance.restart());
+        expect(WalletRepository.instance.start?.row.number, 8);
+        expect(WalletRepository.instance.start?.row.acts, contains(Act.setUpAgain));
+        expect(WalletRepository.instance.start?.row.acts, isNot(contains(Act.tryAgain)));
+
+        // Once the store opens and the post-start lock read succeeds, the ledger is cleared and row 13 opens.
+        p.current!.key = St.fine;
         failLock = false;
         await onPhone(p, () => WalletRepository.instance.restart());
         expect(WalletRepository.instance.start?.row.number, 13);

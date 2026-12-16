@@ -430,6 +430,136 @@ void main() {
       final rescued = await listStore.readAll();
       expect(rescued.entries.map((e) => e['id']).toList(), ['stale-settled']);
     });
+
+    test('raw read throwing StoreUnreadable still checks import.unread on SecretStoreAppStore and PluginAppStore', () async {
+      final mirror = _MemTradeMirror();
+      mirror.data['ambra.subswaps'] = jsonEncode([
+        {'id': 'stale-settled', 'state': 'settled'},
+      ]);
+      TradeListStore.mirror = mirror;
+      final listStore = TradeListStore(listKey: 'ambra.subswaps', legacyKey: 'ambra.subswap.active');
+
+      final unreadJson = jsonEncode([
+        {'store': 'ambra.subswaps', 'stored': '${StoreNames.readablePrefix}ambra.subswaps', 'raw': 'enc:sub', 'mayBePhrase': false, 'why': 'BadPaddingException'},
+      ]);
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+      // (1) SecretStoreAppStore: raw read throws damaged while import.unread names ambra.subswaps.
+      storeMem[ImportNames.unread] = unreadJson;
+      messenger.setMockMethodCallHandler(_storeCh, (call) async {
+        final a = (call.arguments as Map?)?.cast<String, Object?>() ?? const {};
+        if (call.method == 'read') {
+          final name = a['name'] as String;
+          if (name == 'ambra.subswaps') throw PlatformException(code: 'damaged', message: 'ambra.subswaps is damaged');
+          return storeMem[name];
+        }
+        if (call.method == 'write') {
+          storeMem[a['name'] as String] = a['value'] as String;
+          return null;
+        }
+        return null;
+      });
+      AppStore.instance = SecretStoreAppStore();
+
+      await expectLater(
+        AppStore.instance.read('ambra.subswaps'),
+        throwsA(isA<StoreUnreadable>().having((e) => e.importUnread, 'importUnread', isTrue)),
+      );
+      expect(await fundsInFlight(), contains('Swaps: could not be read'));
+      await expectLater(
+        listStore.upsert({'id': 'new-swap', 'state': 'pending'}),
+        throwsA(isA<StoreUnreadable>().having((e) => e.importUnread, 'importUnread', isTrue)),
+      );
+      await expectLater(
+        listStore.removeById('stale-settled', reason: 'test'),
+        throwsA(isA<StoreUnreadable>().having((e) => e.importUnread, 'importUnread', isTrue)),
+      );
+      expect(storeMem.containsKey('ambra.subswaps'), isFalse);
+
+      // Control: once import.unread is removed, the same damaged read rescues from mirror.
+      storeMem.remove(ImportNames.unread);
+      final rescuedSecret = await listStore.readAll();
+      expect(rescuedSecret.entries.map((e) => e['id']).toList(), ['stale-settled']);
+
+      // (2) PluginAppStore: raw read throws PlatformException while import.unread names ambra.subswaps.
+      mem[ImportNames.unread] = unreadJson;
+      messenger.setMockMethodCallHandler(_secureCh, (call) async {
+        final args = (call.arguments as Map?)?.cast<String, dynamic>() ?? const {};
+        final key = args['key'] as String?;
+        if (call.method == 'read') {
+          if (key == 'ambra.subswaps') throw PlatformException(code: 'read_failed', message: 'keychain read failed');
+          return key == null ? null : mem[key];
+        }
+        if (call.method == 'write' && key != null) {
+          mem[key] = args['value'] as String;
+          return null;
+        }
+        return null;
+      });
+      AppStore.instance = PluginAppStore();
+
+      await expectLater(
+        AppStore.instance.read('ambra.subswaps'),
+        throwsA(isA<StoreUnreadable>().having((e) => e.importUnread, 'importUnread', isTrue)),
+      );
+      expect(await fundsInFlight(), contains('Swaps: could not be read'));
+      await expectLater(
+        listStore.upsert({'id': 'new-swap', 'state': 'pending'}),
+        throwsA(isA<StoreUnreadable>().having((e) => e.importUnread, 'importUnread', isTrue)),
+      );
+      await expectLater(
+        listStore.removeById('stale-settled', reason: 'test'),
+        throwsA(isA<StoreUnreadable>().having((e) => e.importUnread, 'importUnread', isTrue)),
+      );
+      expect(mem.containsKey('ambra.subswaps'), isFalse);
+
+      // Control: without import.unread, ordinary PluginAppStore read error still rescues from mirror.
+      mem.remove(ImportNames.unread);
+      final rescuedPlugin = await listStore.readAll();
+      expect(rescuedPlugin.entries.map((e) => e['id']).toList(), ['stale-settled']);
+    });
+
+    test('strict import.unread validation rejects empty string, non-String/empty store, bare null store, and empty map', () async {
+      final mirror = _MemTradeMirror();
+      mirror.data['ambra.subswaps'] = jsonEncode([
+        {'id': 'stale-settled', 'state': 'settled'},
+      ]);
+      TradeListStore.mirror = mirror;
+      final listStore = TradeListStore(listKey: 'ambra.subswaps', legacyKey: 'ambra.subswap.active');
+
+      final malformedPayloads = <String, String>{
+        'empty string': '',
+        'non-String store': jsonEncode([{'store': 42}]),
+        'empty String store': jsonEncode([{'store': ''}]),
+        'null store without stored': jsonEncode([{'store': null}]),
+        'empty map': jsonEncode([{}]),
+        'non-String stored without store': jsonEncode([{'stored': 99}]),
+      };
+
+      for (final store in <AppStore>[SecretStoreAppStore(), PluginAppStore()]) {
+        AppStore.instance = store;
+        final backing = store is SecretStoreAppStore ? storeMem : mem;
+        for (final entry in malformedPayloads.entries) {
+          backing[ImportNames.unread] = entry.value;
+          await expectLater(
+            store.read('ambra.subswaps'),
+            throwsA(isA<StoreUnreadable>().having((e) => e.importUnread, 'importUnread', isTrue)),
+            reason: '${store.runtimeType} must reject ${entry.key}',
+          );
+          await expectLater(
+            listStore.upsert({'id': 'new-swap', 'state': 'pending'}),
+            throwsA(isA<StoreUnreadable>().having((e) => e.importUnread, 'importUnread', isTrue)),
+            reason: '${store.runtimeType} upsert must reject ${entry.key}',
+          );
+        }
+
+        // Control: legitimate resolved non-blocking entry (store: null with non-empty stored) passes cleanly.
+        backing[ImportNames.unread] = jsonEncode([
+          {'stored': '${StoreNames.readablePrefix}ambra.subswaps', 'raw': 'enc:sub', 'mayBePhrase': false, 'why': 'BadPaddingException', 'store': null},
+        ]);
+        expect(await store.read('ambra.subswaps'), isNull);
+      }
+    });
   });
 
   group('SecretStoreAppStore.setAside error propagation', () {
@@ -623,12 +753,164 @@ void main() {
       expect(find.textContaining('Nothing was changed'), findsNothing);
     });
 
-    testWidgets('StorageScreen Set up again from post-start row 8 succeeds when SecretStore.open succeeds and a trade is in flight', (tester) async {
+    testWidgets('SecuritySetupScreen handles setLockEnabled(true) failure cleanly after persistNewWallet', (tester) async {
+      WalletRepository.gateNewPhrase = false;
+      WalletRepository.useSecretStart = true;
+      const localAuthCh = MethodChannel('plugins.flutter.io/local_auth');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(localAuthCh, (call) async => true);
+      addTearDown(() => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(localAuthCh, null));
+
+      AppStore.instance = _CustomAppStore(
+        SecretStoreAppStore(),
+        onWrite: (name, value, inner) async {
+          if (name == StoreNames.lock) throw const StoreUnreadable(StoreNames.lock, 'lock write failed');
+          return inner.write(name, value);
+        },
+      );
+
+      final navKey = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(MaterialApp(
+        navigatorKey: navKey,
+        home: const Scaffold(body: Center(child: Text('Wallet home'))),
+      ));
+      navKey.currentState!.push(MaterialPageRoute<void>(builder: (_) => const SecuritySetupScreen(mnemonic: kPhraseA)));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Finish'));
+      await tester.pumpAndSettle();
+
+      expect(storeMem[StoreNames.phrase], kPhraseA);
+      expect(WalletRepository.instance.hasWallet, isTrue);
+      expect(find.text('Your wallet was saved, but the app lock could not be turned on. Turn it on in Settings.'), findsOneWidget);
+      expect(find.textContaining('Nothing was changed'), findsNothing);
+      expect(find.text('Wallet home'), findsOneWidget, reason: 'screen popped cleanly back to wallet root');
+
+      // Standalone (first route): _busy resets cleanly instead of staying stuck.
+      await tester.pumpWidget(MaterialApp(key: UniqueKey(), home: const SecuritySetupScreen(mnemonic: kPhraseA)));
+      await tester.tap(find.text('Finish'));
+      await tester.pumpAndSettle();
+      expect(find.text('Your wallet was saved, but the app lock could not be turned on. Turn it on in Settings.'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing, reason: '_busy must be reset');
+    });
+
+    testWidgets('StorageScreen _showOldPhrase ignores malformed values entries without throwing a cast error', (tester) async {
+      const localAuthCh = MethodChannel('plugins.flutter.io/local_auth');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(localAuthCh, (call) async => false);
+      addTearDown(() => messenger.setMockMethodCallHandler(localAuthCh, null));
+
+      List<Object?> pluginValues = ['not-a-map', {'name': StoreNames.phrase, 'value': 123}];
+      messenger.setMockMethodCallHandler(_storeCh, (call) async {
+        if (call.method == 'readPluginFiles') {
+          return {
+            'present': true,
+            'espOpens': true,
+            'values': pluginValues,
+            'unread': const <Object>[],
+            'mirrors': const <String, String>{},
+            'files': const <String, String>{},
+          };
+        }
+        return null;
+      });
+
+      await tester.pumpWidget(MaterialApp(
+        home: StorageScreen(
+          outcome: StartOutcome(
+            const StartRow(9, {Act.showPhraseFromOldStorage, Act.restore}),
+            const StartFacts(secure: true, phrase: PhraseState.damaged, oldPhrase: true),
+          ),
+        ),
+      ));
+
+      await tester.tap(find.text('Show my recovery phrase'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Your recovery phrase'), findsOneWidget);
+      expect(find.text('No recovery phrase could be read from the earlier storage.'), findsOneWidget);
+      expect(find.textContaining('Nothing was changed'), findsNothing);
+
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+
+      pluginValues = ['not-a-map', {'name': StoreNames.phrase, 'value': kPhraseA}];
+      await tester.tap(find.text('Show my recovery phrase'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text(kPhraseA), findsOneWidget);
+      expect(find.textContaining('Nothing was changed'), findsNothing);
+
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+    });
+
+    test('real PhraseActs._storeOpens gates setUpAgain strictly on store usability', () async {
+      PhraseActs.storeOpens = origOpens;
+      PhraseActs.inFlight = () async => throw StateError('funds check failed');
+
+      var startFactsThrows = false;
+      var startFactsOpens = true;
+      String? phraseBehavior = 'unavailable'; // unavailable | damaged | ok
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(_storeCh, (call) async {
+        final a = (call.arguments as Map?)?.cast<String, Object?>() ?? const {};
+        switch (call.method) {
+          case 'open':
+            return null;
+          case 'startFacts':
+            if (startFactsThrows) throw PlatformException(code: 'failed', message: 'startFacts failed');
+            return {
+              'staging': false,
+              'secure': true,
+              'aside': false,
+              'importing': false,
+              'current': {'opens': startFactsOpens, 'names': [StoreNames.phrase], 'asides': const <String>[], 'damaged': const <String>[]},
+              'others': const <Object>[],
+            };
+          case 'read':
+            if (a['name'] == StoreNames.phrase) {
+              if (phraseBehavior == 'unavailable') throw PlatformException(code: 'unavailable', message: 'phrase read failed');
+              if (phraseBehavior == 'damaged') throw PlatformException(code: 'damaged', message: 'phrase damaged');
+              return kPhraseB;
+            }
+            return null;
+          default:
+            return null;
+        }
+      });
+
+      // open() succeeds, read(phrase) throws unavailable, fundsInFlight fails -> gate(setUpAgain) passes.
+      await PhraseActs.gate(PhraseAct.setUpAgain);
+
+      // open() succeeds, read(phrase) succeeds, startFacts() throws -> gate(setUpAgain) passes.
+      phraseBehavior = 'ok';
+      startFactsThrows = true;
+      await PhraseActs.gate(PhraseAct.setUpAgain);
+
+      // open() succeeds, read(phrase) succeeds, startFacts() reports current.opens == false -> gate(setUpAgain) passes.
+      startFactsThrows = false;
+      startFactsOpens = false;
+      await PhraseActs.gate(PhraseAct.setUpAgain);
+
+      // open() succeeds, startFacts() opens, read(phrase) succeeds with live swap -> gate(setUpAgain) throws FundsInFlight.
+      startFactsOpens = true;
+      PhraseActs.inFlight = () async => ['A swap (t1)'];
+      await expectLater(PhraseActs.gate(PhraseAct.setUpAgain), throwsA(isA<FundsInFlight>()));
+
+      // open() succeeds, startFacts() opens, read(phrase) returns damaged (row 9, not closed store) with live swap -> still throws FundsInFlight.
+      phraseBehavior = 'damaged';
+      await expectLater(PhraseActs.gate(PhraseAct.setUpAgain), throwsA(isA<FundsInFlight>()));
+    });
+
+    testWidgets('post-start row 8 offers Try again on usable store without bypassing trade gate, and Set up again only when store cannot open', (tester) async {
       WalletRepository.useSecretStart = true;
       WalletRepository.gateNewPhrase = true;
+      PhraseActs.storeOpens = origOpens;
+      PhraseActs.inFlight = () async => ['A swap (t1)'];
+
       var bootCount = 1;
       var setAsideCount = 0;
       var failLock = true;
+      var storeBroken = false;
       final dirs = <String, Map<String, String>>{
         'secure.1': {
           StoreNames.phrase: kPhraseB,
@@ -645,7 +927,9 @@ void main() {
         final asideKeys = dirs.keys.where((k) => k.startsWith('aside.')).toList()..sort();
         switch (call.method) {
           case 'recoverAtStart':
+            return null;
           case 'open':
+            if (storeBroken) throw PlatformException(code: 'unavailable', message: 'store key lost');
             return null;
           case 'build':
             dirs['secure.${dirs.length + 1}'] = {};
@@ -668,7 +952,7 @@ void main() {
               'secure': secKeys.isNotEmpty,
               'aside': asideKeys.isNotEmpty,
               'importing': false,
-              'current': secKeys.isEmpty ? null : holds(dirs[secKeys.last]!),
+              'current': secKeys.isEmpty ? null : (storeBroken ? {'opens': false} : holds(dirs[secKeys.last]!)),
               'others': [
                 for (final k in [...secKeys.take(secKeys.length > 1 ? secKeys.length - 1 : 0), ...asideKeys])
                   {'dir': k, ...holds(dirs[k]!)},
@@ -703,46 +987,73 @@ void main() {
       AppStore.instance = _CustomAppStore(
         SecretStoreAppStore(),
         onRead: (name, inner) async {
-          if (name == StoreNames.lock && failLock) throw StateError('unexpected post-start lock exception');
+          if (name == StoreNames.lock && failLock) throw StateError('transient post-start lock exception');
           return inner.read(name);
         },
       );
-      PhraseActs.inFlight = () async => ['A swap (t1)'];
-      PhraseActs.storeOpens = () async {
-        await SecretStore.open();
-        return true;
-      };
 
+      // (1) Usable store + live swap: boot 1 and boot 2 offer Try again, NEVER Set up again.
       await tester.runAsync(() async {
         await WalletRepository.instance.restart();
         expect(WalletRepository.instance.start?.row.number, 8);
+        expect(WalletRepository.instance.start?.row.acts, contains(Act.tryAgain));
         expect(WalletRepository.instance.start?.row.acts, isNot(contains(Act.setUpAgain)));
         bootCount = 2;
         await WalletRepository.instance.restart();
       });
-      final row8 = WalletRepository.instance.start!;
-      expect(row8.row.number, 8);
-      expect(row8.row.acts, contains(Act.setUpAgain));
-      expect(row8.storeUnusable, isTrue);
+      final usableRow8 = WalletRepository.instance.start!;
+      expect(usableRow8.row.number, 8);
+      expect(usableRow8.row.acts, contains(Act.tryAgain));
+      expect(usableRow8.row.acts, isNot(contains(Act.setUpAgain)));
+      await expectLater(PhraseActs.gate(PhraseAct.setUpAgain), throwsA(isA<FundsInFlight>()));
 
+      // Tapping Try again once transient error clears recovers cleanly to the wallet without setting aside.
+      await tester.pumpWidget(MaterialApp(home: StorageScreen(outcome: usableRow8)));
+      expect(find.textContaining('Your storage is intact'), findsOneWidget);
+      expect(find.text('Try again'), findsOneWidget);
+      expect(find.text('Set up again'), findsNothing);
       failLock = false;
-      await tester.pumpWidget(MaterialApp(home: StorageScreen(outcome: row8)));
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+
+      expect(setAsideCount, 0);
+      expect(WalletRepository.instance.start?.row.number, 13);
+      expect(WalletRepository.instance.hasWallet, isTrue);
+
+      // (2) Store genuinely does not open across 2 boots -> row 8 offers Set up again and succeeds cleanly.
+      storeBroken = true;
+      bootCount = 3;
+      await tester.runAsync(() async {
+        await WalletRepository.instance.restart();
+        expect(WalletRepository.instance.start?.row.number, 8);
+        expect(WalletRepository.instance.start?.row.acts, isNot(contains(Act.tryAgain)));
+        expect(WalletRepository.instance.start?.row.acts, isNot(contains(Act.setUpAgain)));
+        bootCount = 4;
+        await WalletRepository.instance.restart();
+      });
+      final closedRow8 = WalletRepository.instance.start!;
+      expect(closedRow8.row.number, 8);
+      expect(closedRow8.row.acts, contains(Act.setUpAgain));
+      expect(closedRow8.row.acts, isNot(contains(Act.tryAgain)));
+
+      await tester.pumpWidget(MaterialApp(home: StorageScreen(outcome: closedRow8)));
       await tester.tap(find.text('Set up again'));
       await tester.pumpAndSettle();
+      // Keep storeBroken true during gate check; once setStoreAside runs, the new secure.2 opens cleanly.
       await tester.tap(find.descendant(of: find.byType(AlertDialog), matching: find.text('Set up again')));
       await tester.pumpAndSettle();
 
       expect(find.textContaining('Not while trades are in progress.'), findsNothing);
       expect(setAsideCount, 1);
-      expect(dirs.containsKey('aside.1'), isTrue, reason: 'previous store kept aside untouched');
-      expect(WalletRepository.instance.start?.row.number, 9);
+      expect(dirs.containsKey('aside.1'), isTrue);
     });
 
-    test('post-start row 8 Set up again works with real fundsInFlight and unread trade while preserving row 9 trade gate', () async {
-      WalletRepository.useSecretStart = true;
-      WalletRepository.gateNewPhrase = true;
+    test('SecretStart.runSafely catch offers Try again when store opens and Set up again only when closed after 2 boots', () async {
+      PhraseActs.storeOpens = origOpens;
+      PhraseActs.inFlight = fundsInFlight;
       var bootCount = 1;
-      var failLock = true;
+      var recoverThrows = true;
+      var storeBroken = false;
       final dirs = <String, Map<String, String>>{
         'secure.1': {
           StoreNames.phrase: kPhraseB,
@@ -763,7 +1074,10 @@ void main() {
         final asideKeys = dirs.keys.where((k) => k.startsWith('aside.')).toList()..sort();
         switch (call.method) {
           case 'recoverAtStart':
+            if (recoverThrows) throw StateError('transient recover error');
+            return null;
           case 'open':
+            if (storeBroken) throw PlatformException(code: 'unavailable', message: 'keystore unavailable');
             return null;
           case 'build':
             dirs['secure.${dirs.length + 1}'] = {};
@@ -785,7 +1099,7 @@ void main() {
               'secure': secKeys.isNotEmpty,
               'aside': asideKeys.isNotEmpty,
               'importing': false,
-              'current': secKeys.isEmpty ? null : holds(dirs[secKeys.last]!),
+              'current': secKeys.isEmpty ? null : (storeBroken ? {'opens': false} : holds(dirs[secKeys.last]!)),
               'others': [
                 for (final k in [...secKeys.take(secKeys.length > 1 ? secKeys.length - 1 : 0), ...asideKeys])
                   {'dir': k, ...holds(dirs[k]!)},
@@ -827,44 +1141,37 @@ void main() {
             return null;
         }
       });
+      AppStore.instance = SecretStoreAppStore();
 
-      AppStore.instance = _CustomAppStore(
-        SecretStoreAppStore(),
-        onRead: (name, inner) async {
-          if (name == StoreNames.lock && failLock) throw StateError('unexpected post-start lock exception');
-          return inner.read(name);
-        },
-      );
-      PhraseActs.inFlight = fundsInFlight;
-      PhraseActs.storeOpens = () async {
-        await SecretStore.open();
-        return true;
-      };
-      PhraseActs.releasedPhrase = () async => kPhraseB;
-
-      // Usable store: direct gate(setUpAgain) with storeOpens == true and unread trade MUST still refuse.
+      // Usable store with transient SecretStart.run failure across 2 boots -> Try again, NOT Set up again.
+      final o1 = await SecretStart.runSafely();
+      expect(o1.row.number, 8);
+      expect(o1.row.acts, contains(Act.tryAgain));
+      expect(o1.row.acts, isNot(contains(Act.setUpAgain)));
+      bootCount = 2;
+      final o2 = await SecretStart.runSafely();
+      expect(o2.row.number, 8);
+      expect(o2.row.acts, contains(Act.tryAgain));
+      expect(o2.row.acts, isNot(contains(Act.setUpAgain)));
       await expectLater(PhraseActs.gate(PhraseAct.setUpAgain), throwsA(isA<FundsInFlight>()));
 
-      // 2 boots of post-start lock failure land on row 8 with Act.setUpAgain and storeUnusable == true.
-      await WalletRepository.instance.restart();
-      bootCount = 2;
-      await WalletRepository.instance.restart();
-      final row8 = WalletRepository.instance.start!;
-      expect(row8.row.number, 8);
-      expect(row8.row.acts, contains(Act.setUpAgain));
-      expect(row8.storeUnusable, isTrue);
+      // Closed store after 2 boots -> Set up again offered and allowed; row 9 trade gate remains intact.
+      storeBroken = true;
+      final o3 = await SecretStart.runSafely();
+      expect(o3.row.number, 8);
+      expect(o3.row.acts, contains(Act.setUpAgain));
+      expect(o3.row.acts, isNot(contains(Act.tryAgain)));
 
-      // Set up again from post-start row 8 succeeds without deleting anything.
-      failLock = false;
-      await PhraseActs.gate(PhraseAct.setUpAgain, storeUnusable: row8.storeUnusable);
+      await PhraseActs.gate(PhraseAct.setUpAgain);
       await SecretStore.setStoreAside();
-      await WalletRepository.instance.restart();
+      recoverThrows = false;
+      storeBroken = false;
+      final next = await SecretStart.runSafely();
       expect(dirs.containsKey('aside.1'), isTrue);
-      expect(WalletRepository.instance.start?.row.number, 9);
+      expect(next.row.number, 9);
 
-      // On row 9, import.unread was brought into secure.2 so trade protection still blocks another phrase.
+      // Row 9 still blocks another phrase while import.unread is unresolved, and allows the released phrase.
       await expectLater(WalletRepository.instance.persistNewWallet(kPhraseA), throwsA(isA<FundsInFlight>()));
-      // Opening the released phrase is allowed.
       final kept = await PhraseActs.kept();
       expect(kept.map((k) => k.phrase), contains(kPhraseB));
       await PhraseActs.useKept(kept.firstWhere((k) => k.phrase == kPhraseB));

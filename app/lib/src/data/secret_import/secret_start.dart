@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'phrase_acts.dart' show PhraseActs;
 import 'phrase_check.dart';
 import 'start_rows.dart';
 import 'value_rule.dart';
@@ -126,15 +127,10 @@ class StartOutcome {
     this.choices = const [],
     this.importError,
     this.newStoreFailed = false,
-    this.storeUnusable = false,
   });
 
   /// Row 4: the new store could not be written (the earlier storage was read).
   final bool newStoreFailed;
-
-  /// Row 8 reached via a start or post-start load failure where the store cannot open a wallet even if
-  /// `SecretStore.open()` succeeds: `Set up again` is allowed so row 8 never dead-ends.
-  final bool storeUnusable;
   final StartRow row;
   final StartFacts facts;
 
@@ -264,11 +260,14 @@ abstract final class SecretStart {
     } catch (e) {
       debugPrint('[store] the start failed: $e');
       final two = await FailureLedger.failed('store');
+      var opens = false;
+      try {
+        opens = await PhraseActs.storeOpens();
+      } catch (_) {}
       return StartOutcome(
-        StartRow(8, {Act.restart, if (two) Act.setUpAgain}),
+        StartRow(8, {Act.restart, if (opens) Act.tryAgain, if (two && !opens) Act.setUpAgain}),
         StartFacts(secure: true, store: two ? StoreState.unavailableTwoBoots : StoreState.unavailable),
         importError: '$e',
-        storeUnusable: true,
       );
     }
   }

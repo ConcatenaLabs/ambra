@@ -669,7 +669,7 @@ class StoreCoreTest {
         assertFalse(secondOpen.isOpen)
         assertTrue(File(dir1, EnvelopeStore.JOURNAL_FILE).exists())
 
-        // Case B: valid unsealed delete journal failing on second open() (deleteIfExists throws StoreUnavailable) -> CommitPending.
+        // Case B: valid unsealed delete journal failing on second open() (injected syncDir failure) -> CommitPending.
         val dirDel = newDir()
         val keysDel = MemKeys()
         EnvelopeStore(dirDel, "a1", keysDel).apply { create(); write("a", "1".toByteArray()) }
@@ -679,17 +679,13 @@ class StoreCoreTest {
         try {
             cutDel.commit(emptyMap(), listOf("a"))
         } catch (_: RuntimeException) {}
-        dirDel.setWritable(false)
+        val failingDelSyncer = Syncer { throw java.io.IOException("syncDir failed during delete journal apply") }
+        val secondDel = EnvelopeStore(dirDel, "a1", keysDel, syncer = failingDelSyncer)
         try {
-            val secondDel = EnvelopeStore(dirDel, "a1", keysDel)
-            try {
-                secondDel.open()
-                fail("second open did not throw when delete journal apply failed")
-            } catch (_: CommitPending) {}
-            assertFalse(secondDel.isOpen)
-        } finally {
-            dirDel.setWritable(true)
-        }
+            secondDel.open()
+            fail("second open did not throw when delete journal apply failed")
+        } catch (_: CommitPending) {}
+        assertFalse(secondDel.isOpen)
 
         // Clean third open finishes both journals.
         assertEquals("2", EnvelopeStore(dir1, "a1", keys1).apply { open() }.read("a").text())
@@ -714,7 +710,10 @@ class StoreCoreTest {
         val dir = newDir()
         val keys = MemKeys()
         EnvelopeStore(dir, "a1", keys).apply { create(); write("a", "1".toByteArray()) }
-        val reader = EnvelopeStore(dir, "a1", keys).apply { open() }
+        var failApply = false
+        val reader = EnvelopeStore(dir, "a1", keys, step = {
+            if (failApply && it == "written") throw java.io.IOException("apply write failed during read")
+        }).apply { open() }
         val cut = EnvelopeStore(dir, "a1", keys, step = {
             if (it == "journal written") throw RuntimeException("killed after journal")
         }).apply { open() }
@@ -722,17 +721,74 @@ class StoreCoreTest {
             cut.commit(mapOf("a" to "2".toByteArray()), emptyList())
         } catch (_: RuntimeException) {}
 
-        dir.setWritable(false)
+        failApply = true
         try {
-            try {
-                reader.read("a")
-                fail("read() swallowed CommitPending instead of propagating")
-            } catch (_: CommitPending) {}
-            assertFalse(reader.isOpen)
-        } finally {
-            dir.setWritable(true)
-        }
+            reader.read("a")
+            fail("read() swallowed CommitPending instead of propagating")
+        } catch (_: CommitPending) {}
+        assertFalse(reader.isOpen)
         // Clean reopen applies the journal and reads the committed value.
         assertEquals("2", EnvelopeStore(dir, "a1", keys).apply { open() }.read("a").text())
+    }
+
+    @Test fun delete_setValueAside_and_setCurrentAside_wrap_post_op_syncDir_failures_as_CommitPending() {
+        // 1. EnvelopeStore.delete()
+        val dirDel = newDir()
+        val keysDel = MemKeys()
+        EnvelopeStore(dirDel, "a1", keysDel).apply { create(); write("a", "val".toByteArray()) }
+        var failDelSync = false
+        val delStore = EnvelopeStore(dirDel, "a1", keysDel, syncer = Syncer { d ->
+            if (failDelSync) throw java.io.IOException("fsync failed after delete")
+            ChannelSyncer.syncDir(d)
+        }).apply { open() }
+        failDelSync = true
+        try {
+            delStore.delete("a")
+            fail("delete did not throw CommitPending when syncDir failed after unlink")
+        } catch (e: CommitPending) {
+            assertTrue(e.cause is java.io.IOException)
+        }
+        assertEquals(Read.NoSuchValue, EnvelopeStore(dirDel, "a1", keysDel).apply { open() }.read("a"))
+
+        // 2. EnvelopeStore.setValueAside()
+        val dirAside = newDir()
+        val keysAside = MemKeys()
+        EnvelopeStore(dirAside, "a1", keysAside).apply { create(); write("a", "val".toByteArray()) }
+        var failAsideSync = false
+        val asideStore = EnvelopeStore(dirAside, "a1", keysAside, syncer = Syncer { d ->
+            if (failAsideSync) throw java.io.IOException("fsync failed after setValueAside")
+            ChannelSyncer.syncDir(d)
+        }).apply { open() }
+        failAsideSync = true
+        try {
+            asideStore.setValueAside("a")
+            fail("setValueAside did not throw CommitPending when syncDir failed after rename")
+        } catch (e: CommitPending) {
+            assertTrue(e.cause is java.io.IOException)
+        }
+        val reopenedAside = EnvelopeStore(dirAside, "a1", keysAside).apply { open() }
+        assertEquals(Read.NoSuchValue, reopenedAside.read("a"))
+        assertEquals(listOf("a"), reopenedAside.entries().filter { it.asideAt != null }.map { it.name })
+
+        // 3. StoreRoot.setCurrentAside()
+        val rootDir = newRoot()
+        val keysRoot = MemKeys()
+        StoreRoot(rootDir, keysRoot).build().write("ambra.mnemonic", "words".toByteArray())
+        var failRootSync = false
+        val root = StoreRoot(rootDir, keysRoot, syncer = Syncer { d ->
+            if (failRootSync) throw java.io.IOException("fsync failed after setCurrentAside")
+            ChannelSyncer.syncDir(d)
+        })
+        failRootSync = true
+        try {
+            root.setCurrentAside()
+            fail("setCurrentAside did not throw CommitPending when syncDir failed after rename")
+        } catch (e: CommitPending) {
+            assertTrue(e.cause is java.io.IOException)
+        }
+        val reopenedRoot = StoreRoot(rootDir, keysRoot)
+        assertEquals(emptyList<Int>(), reopenedRoot.dirs(Kind.SECURE))
+        assertEquals(listOf(1), reopenedRoot.dirs(Kind.ASIDE))
+        assertEquals("words", reopenedRoot.others().single().second!!.read("ambra.mnemonic").text())
     }
 }

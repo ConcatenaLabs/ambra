@@ -398,8 +398,21 @@ class _SecuritySetupScreenState extends State<SecuritySetupScreen> {
       }
       return;
     }
-    if (enabled) await repo.setLockEnabled(true);
-    if (mounted) Navigator.of(context).popUntil((r) => r.isFirst);
+    if (enabled) {
+      try {
+        await repo.setLockEnabled(true);
+      } catch (_) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            ambraSnack('Your wallet was saved, but the app lock could not be turned on. Turn it on in Settings.'),
+          );
+        }
+      }
+    }
+    if (mounted) {
+      setState(() => _busy = false);
+      Navigator.of(context).popUntil((r) => r.isFirst);
+    }
   }
 
   @override
