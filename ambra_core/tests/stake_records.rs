@@ -2754,7 +2754,9 @@ fn a_strangers_payment_is_never_under_a_join() {
     let asset = ambra.asset();
     let (stranger_sk, stranger_pub) = random_key();
     let stranger_spk = lwk_wollet::sequentia_delegation::p2wpkh_script_pubkey(&stranger_pub);
-    fund_with(&mut node, &mut ambra, &producer, vec![explicit(asset, 5 * COIN, stranger_spk.clone())]);
+    let stranger_fund = 300 * COIN;
+    let stranger_gift = 250 * COIN;
+    fund_with(&mut node, &mut ambra, &producer, vec![explicit(asset, stranger_fund, stranger_spk.clone())]);
     bond(&node, &mut ambra, &producer);
     let esplora = KitEsplora::start(&node);
     let staker = ambra.staker.clone();
@@ -2777,18 +2779,20 @@ fn a_strangers_payment_is_never_under_a_join() {
             }],
             output: outputs,
         };
-        sign_key_coin_input(&mut tx, 0, 5 * COIN, &stranger_sk).unwrap();
+        sign_key_coin_input(&mut tx, 0, stranger_fund, &stranger_sk).unwrap();
         tx
     };
     let in_range = staking::pool_costs(&ambra.fee).least_join_coin() + 10_000;
     let gift = stranger_pays(vec![
         explicit(asset, in_range, key_spk.clone()),
-        explicit(asset, COIN, ambra.address_spk(2)),
-        explicit(asset, 4 * COIN - in_range - 10_000, stranger_spk.clone()),
+        // Larger than any confirmed tSEQ coin of the wallet's own (200 tSEQ), so a largest-first
+        // unrestricted builder picks this unconfirmed coin first.
+        explicit(asset, stranger_gift, ambra.address_spk(2)),
+        explicit(asset, stranger_fund - stranger_gift - in_range - 10_000, stranger_spk.clone()),
         TxOut::new_fee(10_000, asset),
     ]);
     let gift_id = node.send(&hex_of(&gift));
-    println!("a stranger's payment {gift_id}, unconfirmed and replaceable: {in_range} to the staking address, 1 tSEQ to the wallet");
+    println!("a stranger's payment {gift_id}, unconfirmed and replaceable: {in_range} to the staking address, 250 tSEQ to the wallet");
 
     // The wallet as the app reads it: scanned now. The stranger's coins are in its balance.
     ambra.wollet = esplora.scanned(ambra.chain.network);
@@ -2805,7 +2809,7 @@ fn a_strangers_payment_is_never_under_a_join() {
     let (record, _) =
         staking::join_with_signed(&ambra.chain, &ambra.esplora, &pay, &ambra.staker_secret, &pool_p, &ambra.fee, &shape).unwrap();
     // Whatever becomes of the other wallet's payment, the join's record is mined.
-    let replaced = stranger_pays(vec![explicit(asset, 5 * COIN - 50_000, stranger_spk.clone()), TxOut::new_fee(50_000, asset)]);
+    let replaced = stranger_pays(vec![explicit(asset, stranger_fund - 50_000, stranger_spk.clone()), TxOut::new_fee(50_000, asset)]);
     let replaced_id = node.send(&hex_of(&replaced));
     let mempool = node.rpc("getrawmempool", json!([]));
     assert!(mempool.as_array().unwrap().iter().any(|t| t.as_str() == Some(record.as_str())), "the record stays: {mempool}");

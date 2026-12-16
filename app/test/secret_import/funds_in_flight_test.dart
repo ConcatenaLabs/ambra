@@ -8,6 +8,7 @@ import 'package:ambra/src/data/funds_in_flight.dart';
 import 'package:ambra/src/data/ln_take_service.dart';
 import 'package:ambra/src/data/lsp_client.dart' show SubOffer;
 import 'package:ambra/src/data/placed_orders.dart';
+import 'package:ambra/src/data/pool_state.dart';
 import 'package:ambra/src/data/secret_import/phrase_acts.dart';
 import 'package:ambra/src/data/secret_import/secret_start.dart';
 import 'package:ambra/src/data/secret_import/start_rows.dart';
@@ -683,6 +684,68 @@ void main() {
       expect(removeCalled, isTrue);
       expect(startFactsCalls, greaterThan(0), reason: 'restart() still ran after WalletMarker.clear threw');
       expect(WalletRepository.instance.hasWallet, isFalse);
+    });
+
+    test('WalletRepository.removeWallet preserves pool notes when refused by FundsInFlight and clears them once removal succeeds', () async {
+      WalletRepository.useSecretStart = true;
+      storeMem[StoreNames.phrase] = kPhraseA;
+      var removeCalled = false;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(_storeCh, (call) async {
+        switch (call.method) {
+          case 'removeWallet':
+            removeCalled = true;
+            storeMem.remove(StoreNames.phrase);
+            return null;
+          case 'recoverAtStart':
+            return null;
+          case 'startFacts':
+            return {
+              'staging': false,
+              'secure': true,
+              'aside': false,
+              'importing': false,
+              'current': {'opens': true, 'names': storeMem.keys.toList(), 'asides': <String>[], 'damaged': <String>[]},
+              'others': <Object>[],
+            };
+          case 'pluginFileCount':
+            return 0;
+          case 'readPluginFiles':
+            return {'present': false, 'espOpens': true, 'values': <Object>[], 'unread': <Object>[], 'mirrors': <String, String>{}, 'files': <String, String>{}};
+          case 'read':
+            return storeMem[(call.arguments as Map)['name'] as String];
+          default:
+            return null;
+        }
+      });
+
+      final noteJson = jsonEncode([
+        {'key': '02' 'ab' * 32, 'txid': 'cc' * 32, 'kind': 'join', 'signer': '02' 'cd' * 32, 'at': 100},
+      ]);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(kPoolNotesKey, noteJson);
+      await prefs.setString(kLastRecordKey, jsonEncode({'txid': 'dd' * 32}));
+      await prefs.setString(kPoolNoticeKey, 'ended');
+
+      // (a) Refused by FundsInFlight: phrase stays and pool notes are NOT wiped.
+      PhraseActs.inFlight = () async => ['A swap (sub-01)'];
+      await expectLater(WalletRepository.instance.removeWallet(), throwsA(isA<FundsInFlight>()));
+      expect(removeCalled, isFalse);
+      expect(storeMem[StoreNames.phrase], kPhraseA);
+      final notesAfterRefusal = await PrefsNoteStore.open();
+      expect(notesAfterRefusal.get(kPoolNotesKey), noteJson);
+      expect(notesAfterRefusal.get(kLastRecordKey), isNotNull);
+      expect(notesAfterRefusal.get(kPoolNoticeKey), 'ended');
+
+      // (b) Removal succeeds: phrase is removed and pool notes ARE cleared.
+      PhraseActs.inFlight = () async => [];
+      await WalletRepository.instance.removeWallet();
+      expect(removeCalled, isTrue);
+      expect(storeMem.containsKey(StoreNames.phrase), isFalse);
+      expect(WalletRepository.instance.hasWallet, isFalse);
+      final notesAfterSuccess = await PrefsNoteStore.open();
+      expect(notesAfterSuccess.get(kPoolNotesKey), isNull);
+      expect(notesAfterSuccess.get(kLastRecordKey), isNull);
+      expect(notesAfterSuccess.get(kPoolNoticeKey), isNull);
     });
 
     testWidgets('commit_pending errors tell the user the action may have completed and to restart to check', (tester) async {
