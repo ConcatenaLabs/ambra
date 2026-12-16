@@ -119,6 +119,12 @@ module that implements it.
   Sequence token's included. Optional fee-rate override,
   always denominated in **the chosen fee asset's own units per vByte** (never sat/vB;
   sats are Bitcoin-only) (`app/lib/src/screens/send_screen.dart`).
+- Max, for the asset the network's fee is paid in (tSEQ), to an address in the clear: under the
+  amount, the screen shows what is ready to send (the coins in a block, and the wallet's own
+  change not in a block yet) and what is arriving from others. Max sends exactly those coins,
+  all of them less the fee and with no change output (the kit's drain,
+  `ambra_core/src/send_max.rs`); the amount it fills and the review's amount are read from that
+  one transaction. A payment from someone else not in a block yet is never spent by it.
 - One asset picker, shared with the swap composer (`app/lib/src/widgets/asset_sheet.dart`):
   BTC first and picked by default, listed even at 0; then every asset the wallet holds on
   any rail (on-chain, Lightning, leaves); a search over every registry asset, or a pasted
@@ -898,7 +904,7 @@ module that implements it.
   the web wallet and the extension bond with are both looked up on the explorer, along
   with unbonding outputs not yet returned. Unbonding takes two steps. Once a stake's lock
   has passed, **Unbond** moves it into an unbonding output of the same key (the fee, at
-  most 1% of the stake, comes out of it); once the unbonding period has passed (2,016
+  most 1% of the stake, its size at the wallet's rate, comes out of it); once the unbonding period has passed (2,016
   Bitcoin blocks after the Bitcoin block the unbond's block anchors to), **Return to
   wallet** pays it to a fresh address of the wallet. Where each stake stands is read
   from the chain every time, so a reorg moves it back (`ambra_core/src/staking.rs`).
@@ -907,11 +913,194 @@ module that implements it.
   blocks, what it costs and how to get it back, then **1. Stake** and **2. Choose a pool**.
   A phone makes no blocks itself, so a stake makes them through a pool the person picks;
   each declared pool shows whether it is producing (the pool board's verdicts), its share of
-  all stake, its members and what it pays, and none is picked for them. The two steps of
+  all stake, its members and what it pays, and none is picked for them. The list is in the
+  order the question uses (below); a pool that would hold a third or more of all stake with
+  this stake comes last, with a line giving that share, and a join or move to it says the
+  same in its confirmation. The two steps of
   taking a stake back read **Take back** and **Return to wallet**. Tokens held in the Ark
-  are moved out to the wallet's address first when a stake or a first pool membership needs
-  them (`app/lib/src/data/on_chain_need.dart`). Developer mode shows the staking key, lock
+  are moved out to the wallet's address when a stake or a first pool membership needs them
+  (`app/lib/src/data/on_chain_need.dart`); for a membership, only after the person has
+  confirmed the join, whose confirmation says so. Developer mode shows the staking key, lock
   heights and the pools' keys and full payout policies.
+- A stake in no pool makes no blocks and earns nothing, so the wallet asks about it
+  (`app/lib/src/data/idle_stake.dart`): when the Stake screen opens, and once at start-up
+  on Balance, only while the wallet is unlocked and that screen is in front, and only from
+  a reading in which the pool board and every lookup answered (a lookup that fails is
+  never taken for "in no pool"). It offers up to three pools, by the rule every Sequentia
+  wallet uses: declared, producing blocks (rated above 0 by the pool board), with a payout
+  policy in force that pays its members on the chain (split or lottery, never direct) at a
+  commission below 100%, with no change to that policy announced, and staying under a third
+  of all stake once this stake is with it (counted as the node counts weight: a pool and
+  this key each count only at the minimum stake or more); those producing their share come
+  first, then the smallest. Each shows its share and what it pays, its commission included,
+  and the person picks one. When no pool qualifies it says that none can be suggested and
+  that one can still be chosen on the Stake screen, or, only when none is making blocks,
+  that there is none to join yet. The pools scroll inside the question; its three
+  choices stay in view under them: **Join**, **Take back** (one stake, named when there
+  are several) or, for a stake still locked, **Take back when it unlocks**, and **Not now**.
+  **Take back when it unlocks** is a reminder, never a scheduled signature: once the lock
+  has passed, the wallet shows the take-back's confirmation once per opening of the app,
+  and the stake's line offers **Take back now** and **Keep staked**; the same follows for
+  returning its coins to the wallet. A choice goes through the step it names, with that
+  step's own confirmation, and nothing happens from the question alone. A completed join, a
+  stake taken back, a reminder set or **Not now** is remembered and not asked again; a
+  question dismissed with Back or a tap outside it, or a step cancelled at its
+  confirmation, is asked again at the next opening. A choice made at start-up that the
+  Stake screen cannot carry out (its reading failed, the wallet is in a pool by now, the
+  stake can no longer be taken back, or the wallet locked first) is said there in words.
+- Where the wallet stands with pools is read each time from the chain and the mempool, and from
+  the notes of the steps it sent (`app/lib/src/data/pool_state.dart`), by the staking rule the
+  three Sequentia wallets share. The chain itself allows at most one unspent membership record
+  per staking key, so a person can never hold two memberships; what the notes guard against is
+  a record of an earlier join coming back after a leave. The membership in force is read from
+  the explorer's `/delegation/<controller>` endpoint at its origin and corroborated on the chain
+  against the delegation script (falling back on an explorer without that route to the device's
+  hint, the board's signers, and the wallet's and staking address's history); once a live
+  membership is verified on the chain, long payout history, unconfirmed dust, or an unavailable or
+  malformed first mempool page at the staking address never blocks reading, moving or leaving
+  (waiting joins on other devices are discovered from the staking address's first mempool page on a
+  best-effort basis, while 50 or more unconfirmed transactions there with no live membership, or any
+  unreadable explorer answer during live-membership discovery, reads "Could not read", never "not in
+  a pool").
+  - **The note** of each step is written whole before anything is sent: a join is
+    authenticated, built and signed first, and its note names the record, the coin it spends,
+    its last block, and the transaction that made that coin with every coin it spends: the join's
+    own payment, or, for a join made again from its family's record coin, the family payment
+    that made that coin. A note that cannot be written stops the step, and notes that are stored
+    but cannot be read (or hold a field of another type) are never taken for none: the Stake screen says it could not read where the
+    wallet stands, and no step with a pool is sent (nothing is written over them) until they read;
+    every other part of the wallet, the Send tab included, works as usual. A note that names no
+    coin and whose transaction is known nowhere is not whole: the Stake screen says so, with the
+    way out, and nothing is written over it. What is sent is checked against the note first, from
+    the signed bytes.
+  - **A note is kept until a block ends it:** its record in a block, or the coin its record
+    spends spent by another transaction in a block, or, while its payment is in no block, one of
+    the payment's coins spent so. Every ending is read again at every reading (a block can be
+    replaced, since every block follows a Bitcoin block), and the note is live again when its
+    block is gone. A move or a leave stands on the record it spends: when that record was undone
+    (its own note ended by another transaction in a block), the step on it ends too. Nothing else
+    ends a note: not the node's answer, not an expiry, not its age.
+    Notes whose transactions conflict (two different transactions, one of each, spend the same
+    coin) are one family; an ended family is kept for 10,080 blocks.
+  - **A join made again** while a family is live is built from the family's coins, planned from
+    its newest join whose coins are still the wallet's: the new record spends the family's record
+    coin (or a new payment spends it with other coins), or, when the family's payment can be read
+    nowhere, the new payment spends the same coins as the noted one. With two live families (another
+    device's payment found beside this wallet's own), one payment spends a coin of each. Before
+    sending, the wallet checks on the signed bytes that the new join conflicts with every earlier
+    join of every live family, so at most one of their records can ever be in a block; otherwise
+    nothing is sent. At Confirm the wallet reads again, asks for the PIN or fingerprint, and reads
+    once more: if the row or a family changed since the review, nothing is sent and the review is
+    shown again with the new facts. The build that follows takes one scan, the one it signs from,
+    and refuses a step of this key, not yet in a block, that the family does not name. What is
+    left after that check (signing, the note and the broadcast) has no person in it. When none of a family's coins is
+    free (another payment of this wallet uses them), the join again is not planned and the wallet
+    says so; that payment's block ends the family. A coin at the staking address that is not in a
+    block and is not the family's own never funds a record.
+  - **A step of this key found in the mempool**, spending only this wallet's coins and named by
+    no note (another device, a reinstall), is noted as if this wallet had sent it. A payment found so
+    names no pool: its row says "a pool this phone does not know" wherever it would name one, and
+    Join again asks for a pool from the list.
+  - **The Stake screen** shows the first of these that fits, with its buttons: the reading
+    failed ("Could not read where this wallet stands.", Reload; when the reading stopped at its
+    cap, "This wallet's staking history is too long to read here. Reload tries again."); a move or
+    a leave in the
+    mempool ("Moving to POOL: waiting for a block." / "Leaving POOL: …"); a move or a leave
+    noted and read nowhere that spends the membership in force ("The network has not shown this
+    move." … "You can do it again: only one can go through.", Move again beside Leave, or Leave
+    again beside Move); a record in a block ("In
+    POOL.", Move, Leave), whatever else of this key waits in a mempool; a join's record in the
+    mempool, with no record of this key in a block ("Joining POOL: waiting for a block.");
+    a live family not included in time where records expire, its payment in a block, its
+    payment waiting for a block, or nothing of it shown (each says so, and that joining again
+    is safe: Join again, Choose another pool, and **Send all my tSEQ to myself**); not in a
+    pool ("You are not in a pool.", Join). Right after a join is sent, a refusal by the node
+    adds one sentence until a later block: "The network did not take this join: …", the reason
+    in plain words, or, for a conflict with a step the node holds, "The network is already
+    holding an earlier step from this wallet that uses these coins. This screen shows where you
+    stand once it reaches a block." The node's answer is read by its words, since the public
+    explorer passes on only the last line of the node's error, and it only chooses that sentence.
+    A family ended because its coins went to another payment of this wallet says so once; a record
+    of this key from the wallet's history is never that other payment. A move or a leave noted
+    earlier that spends no membership in force stays noted, and is said in one line under the
+    row: "A move noted earlier is still kept; it does nothing now."
+    The network's words for a conflict are one list, which the Stake screen and the Send tab both
+    read: the replacement forms only, since a bare "insufficient fee" is also how a plain fee
+    refusal reads.
+  - **The way out**, **Send all my tSEQ to myself**, opens the Send tab with Max of tSEQ to the
+    wallet's own address in the clear and its ordinary review. It ends a family only when nothing
+    of the family is held, so that its coins read unspent: in a block, it spends them. A step held
+    where the wallet can see it has already spent those coins, so the Send takes the rest and the
+    step goes on to its block; a step held where the wallet cannot see it makes the Send conflict,
+    and the network may refuse it: the Send tab then says that the network is holding a step with a
+    pool from this wallet that uses these coins, which the Stake screen shows, and that it can be
+    sent once that step is in a block. Any other conflict keeps the Send tab's ordinary words.
+    Nothing prices a replacement: a held step is outlived, never cancelled. The same button sits
+    under the sentence that some of a join's tSEQ is in confidential coins.
+  - Removing the wallet removes the notes. While a reading fails, the membership last read
+    still counts in the balance, for ten minutes at most.
+- Joining or moving to a pool creates a record that carries the staking key's signed
+  statement over it, which the chain requires of every new record. Every threshold is
+  priced from the sizes the web wallet uses too (a membership's creation 370 vbytes, a
+  move 413, a leave 235), at the rate in force, so a phrase's membership is judged alike
+  in both wallets; the fee each transaction pays is then set from its own size. A
+  membership holds enough to pay for its next step, as the node wallet keeps its own: a
+  join puts in the dust floor and eleven moves' fees, or 0.001 tSEQ if that is more, and
+  a join or move that would leave less than the dust floor and one move's fee is refused
+  before anything is signed. A leave pays the wallet's rate when the membership holds
+  that, and otherwise all it holds above the coin that comes back (1,000 atoms, or the
+  node's dust threshold if that is more), down to the network's minimum (100 reference
+  atoms per 1,000 vbytes at tSEQ's rate); only a membership that cannot pay even that is
+  refused, and no leave is promised at every fee level. A move or leave is priced before its
+  confirmation opens, with nothing signed (a refusal comes then, in full), and the confirmation
+  shows its fee and what stays with the pool or comes back. It is signed only after Confirm,
+  against exactly the membership the confirmation showed and paying exactly the fee it showed;
+  when the membership has changed by then, or that fee no longer clears the network's minimum,
+  nothing is sent, the wallet reads where it stands again, and the confirmation is retried with
+  the current facts up to three times while that reading still allows the step. These transactions, and taking a stake back
+  and returning it, pay their fee in tSEQ, the coins they move, at the wallet's usual rate
+  and the node's rate for tSEQ; no staking step's confirmation opens before the wallet has
+  read the network's rates.
+- A join is built and signed once, when its confirmation is accepted, exactly as that
+  confirmation showed it: from the smallest confirmed coin at the staking address holding at
+  least a full join's amount and its fee and at most twice that, the whole coin going into the
+  membership, or else an exact payment to the staking address and the record made from that
+  payment's coin, both signed before either is sent. A join uses only a confirmed coin there,
+  and never a larger one such as a pool's payout. The payment spends
+  only confirmed, transparent tSEQ coins, the fewest that cover it, and pays its fee in tSEQ:
+  no other asset is touched and nothing comes back confidential. Its review shows the
+  payment's own fee as an amount, built then as it will be signed; at Confirm it is built
+  again, and when its coins differ or its fee is higher, nothing is sent and the review is
+  shown again. When the tSEQ for it is in the Ark, it is moved out first and the review is
+  shown again with the payment's fee. When the tSEQ for it has not reached a block yet, the
+  wallet says so and the join waits for it; when it is held in confidential coins, it says
+  so and offers to send all of it to the wallet itself. Rescue never replaces or speeds up a
+  transaction of a step with a pool, nor anything it spends that is not yet in a block,
+  except a leave. A leave's review says the most the wallet's own speed-up may add: that
+  figure is handed to the speed-up, priced in tSEQ at the node's rate for it, and a child
+  whose fee would be more than it is not built (the leave then waits); each child replaces
+  the last, so one fee is paid, and the figure holds again if a replaced block puts the leave
+  back in the mempool. For every join of this key that could still be mined waiting in the
+  mempool beside the record in force (another device's, say), the leave's review adds: "A join to
+  POOL from this wallet is still waiting. After you leave, it can go through, and you would then be
+  in POOL." Where records expire and that join's last block has passed, or it carries no
+  statement there, it says nothing of it. A join that arrives or goes while the confirmation is
+  open shows it again. A move needs no such line: the record it makes stands, and the waiting join
+  cannot be mined beside it.
+  Rescue (developer mode) is not held to that figure: it pays the rate
+  typed there, for the leave and its child together. A fee shown is
+  paid while it still clears the network's minimum at the rate at Confirm; a rate that moved
+  within that changes nothing. The pool's share is read again at Confirm: a pool that now
+  holds a third or more of all stake, where the review did not say so, stops the step. If
+  the coin or the wallet's state changed in between, nothing is sent and the confirmation is
+  shown again with today's figures. A confirmation shows what is kept with the pool (it
+  comes back on leaving, less the fee of leaving) and the network fees; the stake itself
+  never moves. If a payment goes out and the network refuses its record,
+  the wallet says so at once.
+- Every coin at the staking address is an ordinary coin of the wallet, whatever put it
+  there: a payment whose record the network dropped, a pool's payout, a block's reward once
+  it may be spent, anyone else's payment. Each counts in the balance and any send may spend
+  it; a join also uses a confirmed one there that fits, rather than paying again.
 - Faucet screen requesting BTC, tSEQ, USDX, EURX, GOLD, SILVR, or OILX from the public
   testnet faucet, once per wallet, with what the wallet has already received shown on
   its buttons.
@@ -1053,8 +1242,13 @@ cargo test --test smoke --test signer_conformance --test payment_limit --test se
 cargo test --test sync -- --nocapture
 
 # Staking against a local sequentiad on a private elementsregtest chain: pools
-# (join, move and leave confirmed in blocks, wrong signatures refused by a block) and
-# stakes under both locks found, unbonded and returned (early steps refused by a block)
+# (join, move and leave confirmed in blocks, each new record with its statement; wrong
+# signatures, a record without its statement and one past its statement's expiry
+# refused by a block; fees at the relay floor at the testnet's rate for tSEQ) and stakes
+# under both locks found, unbonded and returned (early steps refused by a block).
+# TEST_RUNNER_PORT_MIN keeps the nodes' ports to the 2,000 above it; STAKE_RECORDS_DATADIR
+# puts their data elsewhere (a memory disk). The cases that need the stake-authorization
+# rule say SKIPPED on a sequentiad without it.
 SEQUENTIAD_EXEC=/path/to/sequentiad cargo test --test stake_records -- --nocapture
 
 # Contract spends against a local sequentiad: a faucet drip and a Pignus vault

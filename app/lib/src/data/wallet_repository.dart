@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:local_auth/local_auth.dart';
 
 import 'app_store.dart';
+import 'pool_state.dart';
 import 'secret_import/phrase_acts.dart';
 import 'secret_import/secret_start.dart';
 import 'secret_import/start_rows.dart';
@@ -172,6 +173,12 @@ class WalletRepository extends ChangeNotifier {
     } else {
       await AppStore.instance.delete(_kMnemonic);
       await AppStore.instance.delete(_kLockEnabled);
+    }
+    // Nothing of the removed wallet's pool steps stays for the next one.
+    try {
+      await clearNotes(await PrefsNoteStore.open());
+    } catch (_) {
+      // The phrase removal has committed; a note-clear failure does not undo it.
     }
     hasWallet = false;
     lockEnabled = false;

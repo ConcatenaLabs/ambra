@@ -1,0 +1,61 @@
+{
+  "note": {
+    "at": 3,
+    "coin": "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af:0",
+    "expiry": 147,
+    "kind": "join",
+    "pay": "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af",
+    "payIns": [
+      "2f5e8f2ab09e243adf9c649ee3da055b5d5741c82d06c1b7333e4cccb26155d5:1"
+    ],
+    "signer": "03a88995f595ad6f4cda4b7684c6accb80ead01f1eae75e6a6c45e02cc0790fc58",
+    "txid": "e5a541e753975a1ef76d35cca78da59426fe2db476e9780ce9e0c813600cfb4a"
+  },
+  "phases": [
+    {
+      "inBlock": null,
+      "phase": "noted",
+      "read": {
+        "live": null,
+        "tip": 3,
+        "waiting": null
+      },
+      "spender": null,
+      "status": {
+        "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af": [
+          false,
+          false
+        ],
+        "e5a541e753975a1ef76d35cca78da59426fe2db476e9780ce9e0c813600cfb4a": [
+          false,
+          false
+        ]
+      }
+    },
+    {
+      "inBlock": true,
+      "phase": "drained",
+      "read": {
+        "live": null,
+        "tip": 4,
+        "waiting": null
+      },
+      "spender": "e9152e3b67310420d2d00e01872edb96601da24149ff00dc47e20541b9cc7caa",
+      "status": {
+        "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af": [
+          false,
+          false
+        ],
+        "e5a541e753975a1ef76d35cca78da59426fe2db476e9780ce9e0c813600cfb4a": [
+          false,
+          false
+        ],
+        "e9152e3b67310420d2d00e01872edb96601da24149ff00dc47e20541b9cc7caa": [
+          true,
+          true
+        ]
+      }
+    }
+  ],
+  "rule": "rule from block 1"
+}

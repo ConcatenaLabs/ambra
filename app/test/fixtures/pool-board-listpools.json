@@ -1,0 +1,59 @@
+{
+  "height": 96000,
+  "network_weight": 8000000000000,
+  "min_stake": 4000000000000,
+  "notice_blocks": 2880,
+  "block_seconds": 60,
+  "window": 500,
+  "declared_pools": 1,
+  "stakers": 2,
+  "pools": [
+    {
+      "signer": "02abababababababababababababababababababababababababababababababab",
+      "declared": true,
+      "weight": 5000000000000,
+      "own_weight": 1000000000000,
+      "delegated_weight": 4000000000000,
+      "delegators": 3,
+      "network_share": 0.625,
+      "eligible": true,
+      "committee_ready": true,
+      "blocks_produced": 310,
+      "blocks_expected": 312.5,
+      "reliability": 0.992,
+      "last_block_height": 95998,
+      "last_block_time": 1790000000,
+      "payout": "pays one delegator per block ... operator commission 5.00%",
+      "policy_in_force": {
+        "activation": 90000,
+        "mode": "lottery",
+        "commission_bp": 500
+      },
+      "policy_pending": [
+        {
+          "activation": 99000,
+          "mode": "lottery",
+          "commission_bp": 1000,
+          "blocks_away": 3000
+        }
+      ]
+    },
+    {
+      "signer": "03cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "declared": false,
+      "weight": 3000000000000,
+      "own_weight": 3000000000000,
+      "delegated_weight": 0,
+      "delegators": 0,
+      "network_share": 0.375,
+      "eligible": true,
+      "committee_ready": true,
+      "blocks_produced": 180,
+      "blocks_expected": 187.5,
+      "reliability": 0.96,
+      "payout": "no policy committed: this pool keeps everything the blocks it produces earn",
+      "policy_pending": []
+    }
+  ],
+  "generated_at": 1790000060
+}

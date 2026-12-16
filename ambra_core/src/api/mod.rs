@@ -67,6 +67,13 @@ fn btc_params() -> lwk_wollet::btc::addr::ChainAddressParams {
     lwk_wollet::btc::addr::ChainAddressParams::testnet()
 }
 
+/// Whether a refused send is the network holding another transaction on the same coins
+/// ([`crate::staking::CONFLICT_WORDS`], the one list the Stake screen also reads).
+#[flutter_rust_bridge::frb(sync)]
+pub fn is_conflict_refusal(why: String) -> bool {
+    crate::staking::refused_for_conflict(&why)
+}
+
 /// The active Sequentia network's identifier, e.g. `"sequentia-testnet"`.
 #[flutter_rust_bridge::frb(sync)]
 pub fn network_name() -> String {
@@ -99,7 +106,7 @@ pub fn generate_mnemonic() -> Result<String> {
 /// testnet4 — one address, both chains.
 pub fn receive_address(mnemonic: String) -> Result<String> {
     let descriptor = crate::descriptor_from_mnemonic(&mnemonic).map_err(err)?;
-    let wollet = crate::build_wollet(&descriptor).map_err(err)?;
+    let wollet = checked_wollet(&mnemonic, &descriptor)?;
     crate::receive_address(&wollet, 0).map_err(err)
 }
 
@@ -107,7 +114,7 @@ pub fn receive_address(mnemonic: String) -> Result<String> {
 /// index 0. NOT Bitcoin-compatible (it embeds a blinding key).
 pub fn confidential_receive_address(mnemonic: String) -> Result<String> {
     let descriptor = crate::descriptor_from_mnemonic(&mnemonic).map_err(err)?;
-    let wollet = crate::build_wollet(&descriptor).map_err(err)?;
+    let wollet = checked_wollet(&mnemonic, &descriptor)?;
     crate::confidential_receive_address(&wollet, 0).map_err(err)
 }
 
@@ -125,7 +132,7 @@ pub struct ConfidentialReceive {
 /// the address somehow carries no blinding key (never for the CT descriptor).
 pub fn confidential_receive_with_blinding_pub(mnemonic: String) -> Result<ConfidentialReceive> {
     let descriptor = crate::descriptor_from_mnemonic(&mnemonic).map_err(err)?;
-    let wollet = crate::build_wollet(&descriptor).map_err(err)?;
+    let wollet = checked_wollet(&mnemonic, &descriptor)?;
     let res = wollet.address(Some(0)).map_err(rerr)?;
     let addr = res.address();
     let blinding_pub_hex = addr
@@ -1621,8 +1628,10 @@ pub fn sync_wallet(mnemonic: String, esplora_url: String) -> Result<WalletSync> 
                 atoms: atoms.to_string(),
             })
             .collect();
+        // From the coins every send selects from (spendable_utxos: the descriptor's and the
+        // staking address's, less immature rewards), so the largest coin matches the balance.
         let mut largest: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
-        for u in wollet.utxos().map_err(rerr)? {
+        for u in wollet.spendable_utxos().map_err(rerr)? {
             let e = largest.entry(u.unblinded.asset.to_string()).or_insert(0);
             *e = (*e).max(u.unblinded.value);
         }
@@ -1701,6 +1710,49 @@ pub fn build_send_tx(
     })
 }
 
+/// What the Send screen shows for the Sequence token ([`crate::send_max::send_coins`]): the coins
+/// Max spends (in a block, or the wallet's own change) and what is arriving from others.
+#[derive(Debug, Clone)]
+pub struct SendReady {
+    pub atoms: u64,
+    pub arriving: u64,
+}
+
+pub fn send_ready(mnemonic: String, esplora_url: String) -> Result<SendReady> {
+    let asset = *crate::sequentia_testnet().policy_asset();
+    synced_now(&mnemonic, &esplora_url, |w| {
+        let c = crate::send_max::send_coins(w, asset)?;
+        Ok(SendReady { atoms: c.atoms, arriving: c.arriving })
+    })
+}
+
+/// Max of the Sequence token to `address` (in the clear), its fee in the Sequence token at `fee`:
+/// the kit's drain of exactly the coins behind the Send screen's figure, with no change output.
+/// The amount and the fee are read from the built transaction.
+#[derive(Debug, Clone)]
+pub struct DrainPlan {
+    pub pset: String,
+    pub amount: u64,
+    pub fee: u64,
+}
+
+pub fn build_drain_tx(mnemonic: String, esplora_url: String, address: String, fee: FeeAsset) -> Result<DrainPlan> {
+    let network = crate::sequentia_testnet();
+    let asset = *network.policy_asset();
+    if fee.asset_id != asset.to_string() {
+        return Err(err("Max pays its fee in tSEQ".to_string()));
+    }
+    let to = Address::parse_with_params(&address, network.address_params()).map_err(rerr)?;
+    synced_now(&mnemonic, &esplora_url, |w| {
+        let coins = crate::send_max::send_coins(w, asset)?;
+        let b = crate::send_max::drain(network, &to, &coins)?;
+        let pset = apply_fee_and_finish(b, w, None, Some(&fee))?;
+        let tx = PartiallySignedTransaction::from_str(&pset).map_err(rerr)?.extract_tx().map_err(rerr)?;
+        let (amount, fee) = crate::send_max::checked_drain(&tx, &coins, &to)?;
+        Ok(DrainPlan { pset, amount, fee })
+    })
+}
+
 /// Sign a PSET with the software signer (mnemonic read transiently, never
 /// cached). Returns the signed PSET as base64.
 pub fn sign_pset(mnemonic: String, pset: String) -> Result<String> {
@@ -1713,7 +1765,7 @@ pub fn sign_pset(mnemonic: String, pset: String) -> Result<String> {
 /// Finalize a signed PSET into a transaction and broadcast it. Returns the txid.
 pub fn finalize_and_broadcast(mnemonic: String, esplora_url: String, pset: String) -> Result<String> {
     let descriptor = crate::descriptor_from_mnemonic(&mnemonic).map_err(err)?;
-    let wollet = crate::build_wollet(&descriptor).map_err(err)?;
+    let wollet = checked_wollet(&mnemonic, &descriptor)?;
     let mut p = PartiallySignedTransaction::from_str(&pset).map_err(rerr)?;
     let tx = wollet.finalize(&mut p).map_err(rerr)?;
     let client = esplora_client(&esplora_url).map_err(rerr)?;
@@ -1817,6 +1869,16 @@ pub fn wallet_transactions(mnemonic: String, esplora_url: String) -> Result<Vec<
 /// refresh, tab switch, history view, and build. `Wollet` is not `Clone`, so
 /// operations run against the cached wallet under the lock via
 /// [`with_synced_wollet`].
+/// Every wallet the app had open, and when each was scanned, forgotten (a test build changing its
+/// chain).
+#[cfg(feature = "test-chain")]
+pub(crate) fn forget_wallets() {
+    wollet_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    if let Ok(mut m) = last_scan().lock() {
+        m.clear();
+    }
+}
+
 fn wollet_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, lwk_wollet::Wollet>> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, lwk_wollet::Wollet>>> =
         std::sync::OnceLock::new();
@@ -1838,6 +1900,13 @@ fn scanned_recently(descriptor: &str) -> bool {
         .ok()
         .and_then(|m| m.get(descriptor).map(|t| t.elapsed() < std::time::Duration::from_secs(10)))
         .unwrap_or(false)
+}
+
+/// Drop one wallet's scan time, so its next op scans.
+fn forget_scan(descriptor: &str) {
+    if let Ok(mut m) = last_scan().lock() {
+        m.remove(descriptor);
+    }
 }
 
 fn mark_scanned(descriptor: &str) {
@@ -1868,6 +1937,16 @@ fn esplora_client(url: &str) -> std::result::Result<EsploraClient, lwk_wollet::E
     builder.build_blocking()
 }
 
+/// The wallet of `mnemonic` as the app builds it: with its staking key (`m/2/0`), checked
+/// against the phrase's own signer once built (the kit's `check_staking_key`), so it never counts
+/// coins its signer cannot spend.
+fn checked_wollet(mnemonic: &str, descriptor: &str) -> Result<lwk_wollet::Wollet> {
+    let wollet = crate::build_wollet(descriptor, &crate::staker_hex(mnemonic).map_err(err)?).map_err(err)?;
+    let signer = SwSigner::new(mnemonic, false).map_err(rerr)?;
+    wollet.check_staking_key(&signer).map_err(rerr)?;
+    Ok(wollet)
+}
+
 /// Sync the cached wallet (incrementally) and run `f` against it. All blockchain
 /// reads/builds go through here so they share one persistent, incrementally
 /// scanned wallet per descriptor.
@@ -1880,7 +1959,7 @@ fn with_synced_wollet<T>(
     // Recover a poisoned lock (from a prior panic) instead of bricking every wallet op.
     let mut guard = wollet_cache().lock().unwrap_or_else(|e| e.into_inner());
     if !guard.contains_key(&descriptor) {
-        let w = crate::build_wollet(&descriptor).map_err(err)?;
+        let w = checked_wollet(&mnemonic, &descriptor)?;
         guard.insert(descriptor.clone(), w);
     }
     // Skip the network scan when this wallet was scanned moments ago: a launch
@@ -1897,7 +1976,7 @@ fn with_synced_wollet<T>(
             Err(lwk_wollet::Error::UpdateHeightTooOld { .. }) => {
                 guard.remove(&descriptor);
                 crate::clear_data_dir();
-                let w = crate::build_wollet(&descriptor).map_err(err)?;
+                let w = checked_wollet(&mnemonic, &descriptor)?;
                 guard.insert(descriptor.clone(), w);
                 scan_into(guard.get_mut(&descriptor).expect("just inserted"), &mut client).map_err(rerr)?;
             }
@@ -1978,6 +2057,15 @@ pub struct PsetFee {
 
 /// Read the network fee out of a built (unsigned) PSET so the review can show an
 /// estimate. For an any-asset-fee tx this is the chosen fee asset, not tSEQ.
+/// The coins a PSET spends, `txid:vout`, sorted: what a send was refused over can be told apart
+/// from what it was not.
+pub fn pset_spends(pset: String) -> Result<Vec<String>> {
+    let p = PartiallySignedTransaction::from_str(&pset).map_err(rerr)?;
+    let mut coins: Vec<String> = p.inputs().iter().map(|i| format!("{}:{}", i.previous_txid, i.previous_output_index)).collect();
+    coins.sort();
+    Ok(coins)
+}
+
 pub fn pset_fee(pset: String) -> Result<PsetFee> {
     let p = PartiallySignedTransaction::from_str(&pset).map_err(rerr)?;
     let tx = p.extract_tx().map_err(rerr)?;
@@ -2004,7 +2092,9 @@ pub fn build_rbf_bump_tx(
     fee_asset: Option<FeeAsset>,
 ) -> Result<String> {
     with_synced_wollet(&mnemonic, &esplora_url, |wollet| {
-        let b = wollet.bump_fee_of(Txid::from_str(&txid).map_err(rerr)?).map_err(rerr)?;
+        let id = Txid::from_str(&txid).map_err(rerr)?;
+        refuse_pool_step(&mnemonic, wollet, &id)?;
+        let b = wollet.bump_fee_of(id).map_err(rerr)?;
         apply_fee_and_finish(b, wollet, Some(fee_rate_sat_kvb), fee_asset.as_ref())
     })
 }
@@ -2023,7 +2113,9 @@ pub fn build_rbf_replace_tx(
         return Err(err("a replacement needs at least one recipient".to_string()));
     }
     with_synced_wollet(&mnemonic, &esplora_url, |wollet| {
-        let mut b = wollet.replace_tx_of(Txid::from_str(&txid).map_err(rerr)?).map_err(rerr)?;
+        let id = Txid::from_str(&txid).map_err(rerr)?;
+        refuse_pool_step(&mnemonic, wollet, &id)?;
+        let mut b = wollet.replace_tx_of(id).map_err(rerr)?;
         let params = crate::sequentia_testnet().address_params();
         for r in &new_recipients {
             let address = Address::parse_with_params(&r.address, params).map_err(rerr)?;
@@ -2039,18 +2131,54 @@ pub fn build_rbf_replace_tx(
 }
 
 /// CPFP: a child that spends the parent's unconfirmed wallet output and pays a
-/// high fee (in any accepted asset) to lift the {parent, child} package.
+/// high fee (in any accepted asset) to lift the {parent, child} package. With
+/// `max_fee`, a child whose fee (in the fee asset's atoms) would be more is not
+/// built.
 pub fn build_cpfp_tx(
     mnemonic: String,
     esplora_url: String,
     parent_txid: String,
     fee_rate_sat_kvb: f32,
     fee_asset: Option<FeeAsset>,
+    max_fee: Option<u64>,
 ) -> Result<String> {
     with_synced_wollet(&mnemonic, &esplora_url, |wollet| {
-        let b = wollet.cpfp_of(Txid::from_str(&parent_txid).map_err(rerr)?).map_err(rerr)?;
-        apply_fee_and_finish(b, wollet, Some(fee_rate_sat_kvb), fee_asset.as_ref())
+        let id = Txid::from_str(&parent_txid).map_err(rerr)?;
+        refuse_speed_up(&mnemonic, wollet, &id)?;
+        cpfp_child(wollet, id, fee_rate_sat_kvb, fee_asset.as_ref(), max_fee)
     })
+}
+
+/// [`build_cpfp_tx`] from a wallet already read: the child built, or refused when its fee would
+/// be more than `max_fee`.
+#[flutter_rust_bridge::frb(ignore)]
+pub fn cpfp_child(
+    wollet: &lwk_wollet::Wollet,
+    parent: Txid,
+    fee_rate_sat_kvb: f32,
+    fee_asset: Option<&FeeAsset>,
+    max_fee: Option<u64>,
+) -> Result<String> {
+    let b = wollet.cpfp_of(parent).map_err(rerr)?;
+    let pset = apply_fee_and_finish(b, wollet, Some(fee_rate_sat_kvb), fee_asset)?;
+    if let Some(most) = max_fee {
+        let fee: u64 = pset_fee(pset.clone())?.atoms.parse().map_err(rerr)?;
+        if fee > most {
+            return Err(err(format!("the child would pay {fee}, more than the {most} left to it")));
+        }
+    }
+    Ok(pset)
+}
+
+/// Whether the explorer's spender of a coin is in a block, corroborated
+/// ([`crate::staking::spender_in_block`]); an error is could not read.
+pub fn spender_in_block(esplora_url: String, spender: String, coin_txid: String, vout: u32) -> Result<bool> {
+    crate::staking::spender_in_block(&esplora_url, &spender, &coin_txid, vout)
+}
+
+/// The coin a transaction spends first, `txid:vout` ([`crate::staking::first_input`]).
+pub fn first_input(esplora_url: String, txid: String) -> Result<Option<String>> {
+    crate::staking::first_input(&esplora_url, &txid)
 }
 
 /// A conservative child fee rate (sat/kvb) that lifts the {parent, child}
@@ -2206,9 +2334,28 @@ fn controller_and_signer(
     Ok((secret, signer))
 }
 
-/// A fresh unblinded receive script of this wallet: where the coins of a record
-/// spend, or of a staking key coin beyond a record, come back to. Unblinded
-/// because those transactions create explicit outputs.
+/// What a pool membership's own transactions pay: the wallet's rate, in the
+/// Sequence token at `fee`'s rate, the node's rate for that token. They spend
+/// only the staking key's Sequence token, so `fee` must name that token; it is
+/// a refusal, never a substitution, when it does not.
+fn sequence_fee(fee: &FeeAsset) -> Result<crate::staking::StakeFee> {
+    let policy = *crate::sequentia_testnet().policy_asset();
+    if AssetId::from_str(&fee.asset_id).map_err(rerr)? != policy {
+        return Err(crate::staking::refusal(
+            "This step pays its fee in tSEQ, the coins it moves, and in nothing else.",
+        ));
+    }
+    debug_assert_eq!(
+        crate::staking::WALLET_REFERENCE_RATE_KVB as f32,
+        DEFAULT_FEERATE_SAT_KVB,
+        "the staking fee is the wallet's own rate"
+    );
+    crate::staking::StakeFee::at_node_rate(fee.rate)
+}
+
+/// A fresh unblinded receive script of this wallet: where the coins of a leave,
+/// an unbond's claim or the like come back to. Unblinded because those
+/// transactions create explicit outputs.
 fn fresh_unblinded_spk(mnemonic: &str, esplora_url: &str) -> Result<lwk_wollet::elements::Script> {
     with_synced_wollet(mnemonic, esplora_url, |wollet| {
         let a = wollet.address(None).map_err(rerr)?;
@@ -2216,106 +2363,909 @@ fn fresh_unblinded_spk(mnemonic: &str, esplora_url: &str) -> Result<lwk_wollet::
     })
 }
 
-/// Join a pool, step one: an unsigned PSET in which this wallet pays its
-/// staking key (m/2/0) the record's value and the fee of the transaction that
-/// creates the record, for the normal review-and-sign flow. Hand the signed
-/// PSET to [`broadcast_delegation`], which creates the record from that coin.
+/// What a join pays the staking key at the rate in force: a record that can pay
+/// for eleven moves (never less than 0.001 tSEQ) and the fee of creating it
+/// ([`crate::staking::PoolCosts::join_payment`]). `fee` as for
+/// [`broadcast_delegation`]. `esplora_url` is not read: the costs come from the
+/// sizes both Sequentia wallets share.
+pub fn join_cost(esplora_url: String, fee: FeeAsset) -> Result<u64> {
+    let _ = esplora_url;
+    let fee = sequence_fee(&fee)?;
+    Ok(crate::staking::pool_costs(&fee).join_payment(&fee))
+}
+
+/// A pool membership's thresholds at the rate in force, in atoms of the
+/// Sequence token, from the sizes both Sequentia wallets share
+/// ([`crate::staking::PoolCosts`]).
+#[derive(Debug, Clone)]
+pub struct PoolThresholds {
+    /// The fee of creating a record from a coin at the staking key.
+    pub create_fee: u64,
+    /// The fee of a move.
+    pub move_fee: u64,
+    /// The fee of a leave at the wallet's rate, and at the network's minimum.
+    pub leave_fee: u64,
+    pub floor_leave_fee: u64,
+    /// The least a membership keeps after a join or a move.
+    pub least_record: u64,
+    /// What a join puts in the membership, and what its payment pays the
+    /// staking key (that and the fee of creating it).
+    pub join_record: u64,
+    pub join_payment: u64,
+    /// The fee a join's payment leaves for the membership's creation.
+    pub join_create_fee: u64,
+    /// The least a coin an earlier join left must hold for a join to use it.
+    pub least_join_coin: u64,
+}
+
+/// [`PoolThresholds`] at `fee` (the node's rate for the Sequence token). Reads
+/// nothing from the network.
+pub fn pool_thresholds(fee: FeeAsset) -> Result<PoolThresholds> {
+    Ok(thresholds_at(&sequence_fee(&fee)?))
+}
+
+fn thresholds_at(fee: &crate::staking::StakeFee) -> PoolThresholds {
+    let c = crate::staking::pool_costs(fee);
+    PoolThresholds {
+        create_fee: c.create,
+        move_fee: c.move_,
+        leave_fee: c.leave,
+        floor_leave_fee: c.floor_leave,
+        least_record: c.least_record(),
+        join_record: c.join_record(),
+        join_payment: c.join_payment(fee),
+        join_create_fee: c.join_create_fee(fee),
+        least_join_coin: c.least_join_coin(),
+    }
+}
+
+/// A coin at the staking address, as a join's review names it.
+#[derive(Debug, Clone)]
+pub struct StakeCoin {
+    pub txid: String,
+    pub vout: u32,
+    pub value: u64,
+}
+
+/// A join as its review shows it, carried back unchanged to its Confirm
+/// ([`crate::staking::JoinShape`]): the coin at the staking address it uses, or else what its
+/// payment pays, the coins that payment spends and its own fee; what the membership holds; the
+/// record's fee; and the node's rate for the Sequence token it was priced at. The step runs
+/// exactly as this says, or is refused ([`crate::staking::STEP_CHANGED`]) and reviewed again; the
+/// fees shown are paid while they still clear the network's minimum ([`crate::staking::fee_holds`]).
+#[derive(Debug, Clone)]
+pub struct JoinPlan {
+    pub coin: Option<StakeCoin>,
+    pub payment: u64,
+    /// The coins the payment spends, `txid:vout`, sorted; empty when it cannot be made from the
+    /// chain now (its tSEQ is elsewhere, or short): it is then planned again before it is sent.
+    pub payment_coins: Vec<String>,
+    /// The payment's own fee, in tSEQ atoms; 0 with no payment coins.
+    pub payment_fee: u64,
+    /// Why the chain cannot make the payment now, when it cannot: said unless its tSEQ is moved out
+    /// of the Ark first.
+    pub payment_refused: Option<String>,
+    /// The coins of a live family the payment must spend (`txid:vout`), whatever else it spends.
+    pub family_coins: Vec<String>,
+    pub record: u64,
+    pub create_fee: u64,
+    pub rate: u64,
+    pub thresholds: PoolThresholds,
+}
+
+/// A join's payment built from `wollet` now, at `pool_fee`: the PSET, the coins it spends
+/// (`txid:vout`, sorted) and its own fee. Only confirmed, explicit tSEQ coins, the fewest that
+/// cover it; no other asset.
+fn join_payment(
+    wollet: &lwk_wollet::Wollet,
+    controller: &[u8],
+    payment: u64,
+    pool_fee: &FeeAsset,
+    forced: &[lwk_wollet::elements::OutPoint],
+) -> Result<(String, Vec<String>, u64)> {
+    let asset = *crate::sequentia_testnet().policy_asset();
+    let funds = crate::staking::payment_utxos(wollet, asset)?;
+    let least_fee = sequence_fee(pool_fee)?.atoms(crate::staking::LEAST_PAYMENT_VB);
+    // A live family's coins, spent whatever else is: each must still be the wallet's to spend.
+    let all = wollet.spendable_utxos().map_err(rerr)?;
+    let forced: Vec<(lwk_wollet::elements::OutPoint, u64)> = forced
+        .iter()
+        .map(|o| {
+            all.iter()
+                .find(|u| u.outpoint == *o)
+                .map(|u| (*o, u.unblinded.value))
+                .ok_or_else(|| crate::staking::refusal(crate::staking::FAMILY_COINS_IN_USE))
+        })
+        .collect::<Result<_>>()?;
+    let pset = crate::staking::pay_with(&forced, &funds.candidates, funds.short_because(payment), payment, least_fee, |picked| {
+        let b = crate::staking::add_delegation_authorization(TxBuilder::new(crate::sequentia_testnet()), controller, payment)
+            .set_wallet_utxos(picked);
+        apply_fee_and_finish(b, wollet, None, Some(pool_fee))
+    })?;
+    let p = PartiallySignedTransaction::from_str(&pset).map_err(rerr)?;
+    let tx = p.extract_tx().map_err(rerr)?;
+    let fee = tx.output.iter().filter(|o| o.is_fee()).filter_map(|o| o.value.explicit()).sum();
+    Ok((pset, coins_of(&tx), fee))
+}
+
+/// The coins a transaction spends, `txid:vout`, sorted.
+fn coins_of(tx: &lwk_wollet::elements::Transaction) -> Vec<String> {
+    let mut coins: Vec<String> =
+        tx.input.iter().map(|i| format!("{}:{}", i.previous_output.txid, i.previous_output.vout)).collect();
+    coins.sort();
+    coins
+}
+
+/// One join of a live family, as its note names it ([`crate::staking::FamilyJoin`]): its record's
+/// id (none while only its payment is known), the coin the record spends, its payment's id and the
+/// coins that payment spends. A join made again is planned from the newest, and must conflict with
+/// every one of them.
+#[derive(Debug, Clone)]
+pub struct FamilyJoin {
+    pub record: Option<String>,
+    pub record_coin: Option<String>,
+    pub pay: Option<String>,
+    pub pay_ins: Vec<String>,
+}
+
+fn family_of(family: &[FamilyJoin]) -> Vec<crate::staking::FamilyJoin> {
+    family
+        .iter()
+        .map(|f| crate::staking::FamilyJoin {
+            record: f.record.clone(),
+            record_coin: f.record_coin.clone(),
+            pay: f.pay.clone(),
+            pay_ins: f.pay_ins.clone(),
+        })
+        .collect()
+}
+
+fn outpoint_of(s: &str) -> Result<lwk_wollet::elements::OutPoint> {
+    let (t, v) = s.split_once(':').ok_or_else(|| err(format!("not a coin: {s}")))?;
+    Ok(lwk_wollet::elements::OutPoint::new(Txid::from_str(t).map_err(rerr)?, v.parse().map_err(rerr)?))
+}
+
+/// A join of a live family as a join made again reads it now ([`crate::staking::FamilyAnchor`]):
+/// its record coin with its value when the wallet holds it, and whether its payment can be read. A
+/// coin whose transaction is known nowhere is not the wallet's: never a failed reading.
+fn anchor_of(wollet: &lwk_wollet::Wollet, esplora_url: &str, newest: &crate::staking::FamilyJoin) -> Result<crate::staking::FamilyAnchor> {
+    let asset = *crate::sequentia_testnet().policy_asset();
+    let record_coin = match &newest.record_coin {
+        Some(c) => {
+            let o = outpoint_of(c)?;
+            wollet
+                .staking_key_coins()
+                .map_err(rerr)?
+                .into_iter()
+                .find(|k| k.outpoint == o && k.asset == asset && !k.confidential)
+                .map(|k| crate::staking::KeyCoin { txid: o.txid, vout: o.vout, value: k.value })
+        }
+        None => None,
+    };
+    let pay_readable = match &newest.pay {
+        Some(p) => crate::staking::tx_status(esplora_url, p)?.0,
+        None => false,
+    };
+    Ok(crate::staking::FamilyAnchor {
+        record_coin,
+        has_pay: newest.pay.is_some(),
+        pay_readable,
+        pay_ins: newest.pay_ins.iter().map(|c| outpoint_of(c)).collect::<Result<_>>()?,
+    })
+}
+
+/// The steps of the key `controller` the wallet holds that are not in a block yet and spend only its
+/// coins ([`crate::staking::mempool_steps`]).
+fn steps_now(w: &lwk_wollet::Wollet, controller: &[u8]) -> Result<Vec<crate::staking::MempoolStep>> {
+    let txs: Vec<_> = w
+        .transactions()
+        .map_err(rerr)?
+        .into_iter()
+        .map(|t| {
+            let own = t.inputs.iter().map(|i| i.is_some()).collect();
+            (t.txid, t.height, t.tx, own)
+        })
+        .collect();
+    Ok(crate::staking::mempool_steps(&txs, controller))
+}
+
+/// The plan of a join made now (R3): with no live family, as any join; otherwise from every live
+/// family's newest join whose coins are still the wallet's ([`crate::staking::plan_join_families`]).
+fn family_plan(
+    w: &lwk_wollet::Wollet,
+    esplora_url: &str,
+    family: &[FamilyJoin],
+    coins: &[crate::staking::KeyCoin],
+    fee: &crate::staking::StakeFee,
+) -> Result<crate::staking::JoinPlanned> {
+    let (anchors, spendable) = anchors_and_spendable(w, esplora_url, family)?;
+    crate::staking::plan_join_families(coins, &anchors, fee, &|o| spendable.contains(o))
+}
+
+/// Each live family's joins as anchors (the newest first), and the coins the wallet can spend now.
+fn anchors_and_spendable(
+    w: &lwk_wollet::Wollet,
+    esplora_url: &str,
+    family: &[FamilyJoin],
+) -> Result<(Vec<Vec<crate::staking::FamilyAnchor>>, std::collections::HashSet<lwk_wollet::elements::OutPoint>)> {
+    let mut anchors = vec![];
+    for f in crate::staking::families_of(&family_of(family)) {
+        anchors.push(f.iter().rev().map(|j| anchor_of(w, esplora_url, j)).collect::<Result<Vec<_>>>()?);
+    }
+    let spendable = w.spendable_utxos().map_err(rerr)?.into_iter().map(|u| u.outpoint).collect();
+    Ok((anchors, spendable))
+}
+
+/// [`crate::staking::plan_for_signing`] on the scan `w` the build signs from: the last check.
+fn checked_on(w: &lwk_wollet::Wollet, esplora_url: &str, mnemonic: &str, plan: &JoinPlan, family: &[FamilyJoin]) -> Result<()> {
+    let controller = crate::staking::public_bytes(&crate::staking::staker_secret(mnemonic)?);
+    let (anchors, spendable) = anchors_and_spendable(w, esplora_url, family)?;
+    crate::staking::plan_for_signing(
+        &record_coins(w)?,
+        &anchors,
+        &reviewed_fee(plan)?,
+        &|o| spendable.contains(o),
+        &steps_now(w, &controller)?,
+        &family_of(family),
+        &shape_of(plan)?,
+    )?;
+    // A record of this key in a block, mined since the reading (another device's join): this join
+    // can no longer go through, so nothing is signed or paid for it.
+    let history = crate::staking::records_in_wallet_history(w, &controller)?;
+    if crate::staking::record_in_force(esplora_url, &controller, None, history, vec![])?.is_some() {
+        return Err(crate::staking::refusal(crate::staking::STEP_CHANGED));
+    }
+    Ok(())
+}
+
+/// The fee a join's review priced it at: the wallet's rate, at the node's rate for the Sequence
+/// token when the review was made.
+fn reviewed_fee(plan: &JoinPlan) -> Result<crate::staking::StakeFee> {
+    crate::staking::StakeFee::at_node_rate(plan.rate)
+}
+
+fn shape_of(plan: &JoinPlan) -> Result<crate::staking::JoinShape> {
+    Ok(crate::staking::JoinShape {
+        coin: match &plan.coin {
+            Some(c) => Some(crate::staking::KeyCoin {
+                txid: lwk_wollet::sequentia_delegation::delegation_txid_from_hex(&c.txid).map_err(rerr)?,
+                vout: c.vout,
+                value: c.value,
+            }),
+            None => None,
+        },
+        payment: plan.payment,
+        record: plan.record,
+        fee: plan.create_fee,
+    })
+}
+
+/// The coins at the staking address a record can be made from ([`crate::staking::join_coins`]):
+/// from the kit's wallet (its staking key is part of it), explicit Sequence token coins, spendable
+/// now and confirmed. A list the kit cannot give is an error, never "no coin".
+fn record_coins(wollet: &lwk_wollet::Wollet) -> Result<Vec<crate::staking::KeyCoin>> {
+    Ok(crate::staking::join_coins(
+        wollet.staking_key_coins().map_err(rerr)?,
+        *crate::sequentia_testnet().policy_asset(),
+    ))
+}
+
+/// Refuse to replace a step with a pool, or any unconfirmed transaction it spends
+/// ([`crate::staking::pool_step_txids`]): a step with a pool is never replaced.
+fn refuse_pool_step(mnemonic: &str, wollet: &lwk_wollet::Wollet, txid: &Txid) -> Result<()> {
+    let controller = crate::staking::public_bytes(&crate::staking::staker_secret(mnemonic)?);
+    if crate::staking::pool_steps_in(wollet, &controller)?.contains(txid) {
+        return Err(crate::staking::refusal(crate::staking::POOL_STEP_NOT_REPLACED));
+    }
+    Ok(())
+}
+
+/// Refuse to speed up (by a child) a step with a pool whose coin a child could spend against the
+/// record ([`crate::staking::may_speed_up`]); a leave may be sped up.
+fn refuse_speed_up(mnemonic: &str, wollet: &lwk_wollet::Wollet, txid: &Txid) -> Result<()> {
+    let controller = crate::staking::public_bytes(&crate::staking::staker_secret(mnemonic)?);
+    let held = wollet.transactions().map_err(rerr)?;
+    if held.iter().any(|t| t.txid == *txid && !crate::staking::may_speed_up(&t.tx, &controller)) {
+        return Err(crate::staking::refusal(crate::staking::POOL_STEP_NOT_REPLACED));
+    }
+    Ok(())
+}
+
+/// The wallet as it stands now: a scan made now, never one kept from a few seconds ago, so a
+/// payment just made is known.
+fn synced_now<T>(
+    mnemonic: &str,
+    esplora_url: &str,
+    f: impl FnOnce(&lwk_wollet::Wollet) -> Result<T>,
+) -> Result<T> {
+    forget_scan(&crate::descriptor_from_mnemonic(mnemonic).map_err(err)?);
+    with_synced_wollet(mnemonic, esplora_url, f)
+}
+
+/// What a join would do now, for its review ([`crate::staking::plan_join`]): read from a fresh
+/// scan of the wallet and priced at `fee` (the node's rate for the Sequence token).
+pub fn join_plan(mnemonic: String, esplora_url: String, fee: FeeAsset, family: Vec<FamilyJoin>) -> Result<JoinPlan> {
+    let stake_fee = sequence_fee(&fee)?;
+    let asset = *crate::sequentia_testnet().policy_asset();
+    // R3: with live families, from their coins; otherwise as any join.
+    let (planned, funds) = synced_now(&mnemonic, &esplora_url, |w| {
+        let coins = record_coins(w)?;
+        Ok((family_plan(w, &esplora_url, &family, &coins, &stake_fee), crate::staking::payment_utxos(w, asset)?))
+    })?;
+    let planned = planned?;
+    let shape = planned.shape;
+    let family_coins: Vec<String> = planned.forced.iter().map(|o| format!("{}:{}", o.txid, o.vout)).collect();
+    // A payment the wallet's transparent, confirmed tSEQ cannot make although it holds enough:
+    // said before the review opens, in words that say why.
+    let (mut payment_coins, mut payment_fee, mut payment_refused) = (vec![], 0, None);
+    if shape.coin.is_none() {
+        if family_coins.is_empty() {
+            if let Some(words) = funds.short_because(shape.payment) {
+                return Err(crate::staking::refusal(words));
+            }
+        }
+        // The payment as it will be signed, so its review shows its coins and its own fee. One the
+        // chain cannot make now (its tSEQ is in the Ark, or short) is planned again before it is
+        // sent.
+        let controller = crate::staking::public_bytes(&crate::staking::staker_secret(&mnemonic)?);
+        let forced = planned.forced.clone();
+        match synced_now(&mnemonic, &esplora_url, |w| join_payment(w, &controller, shape.payment, &fee, &forced)) {
+            Ok((_, c, f)) => (payment_coins, payment_fee) = (c, f),
+            Err(e) => payment_refused = Some(e.to_string()),
+        }
+    }
+    Ok(JoinPlan {
+        coin: shape.coin.as_ref().map(|c| StakeCoin {
+            txid: c.txid.to_string(),
+            vout: c.vout,
+            value: c.value,
+        }),
+        payment: shape.payment,
+        payment_coins,
+        payment_fee,
+        payment_refused,
+        family_coins,
+        record: shape.record,
+        create_fee: shape.fee,
+        rate: fee.rate,
+        thresholds: thresholds_at(&stake_fee),
+    })
+}
+
+/// Refuse a join whose plan, made again now from a fresh scan at the rate its review was priced
+/// at, is not the one its review showed: the coin it used is gone or changed, or a coin arrived
+/// that makes a membership without the payment the review showed. A larger coin beside the one
+/// reviewed changes nothing: the smallest that serves is still the one used. Its record's fee is
+/// paid as shown while it clears the network's minimum at `fee`, the node's rate now.
+fn same_plan(mnemonic: &str, esplora_url: &str, fee: &FeeAsset, plan: &JoinPlan, family: &[FamilyJoin]) -> Result<()> {
+    crate::staking::fee_holds(plan.create_fee, crate::staking::CREATE_VB, fee.rate)?;
+    // The scan the record is signed from, taken after the prompt for the PIN or fingerprint: a step
+    // of this key that arrived since the review and that the family does not name stops it here.
+    synced_now(mnemonic, esplora_url, |w| coin_join_on(w, esplora_url, mnemonic, plan, family))
+}
+
+/// A join from a coin at the staking key, on the scan `w` its record is signed from: the last check.
+fn coin_join_on(w: &lwk_wollet::Wollet, esplora_url: &str, mnemonic: &str, plan: &JoinPlan, family: &[FamilyJoin]) -> Result<()> {
+    checked_on(w, esplora_url, mnemonic, plan, family)
+}
+
+/// A join's payment, signed from the scan `w` once the last check on that same scan holds.
+#[allow(clippy::too_many_arguments)]
+fn payment_on(
+    w: &lwk_wollet::Wollet,
+    esplora_url: &str,
+    mnemonic: &str,
+    plan: &JoinPlan,
+    family: &[FamilyJoin],
+    controller: &[u8],
+    reviewed: &FeeAsset,
+    forced: &[lwk_wollet::elements::OutPoint],
+) -> Result<(String, Vec<String>, u64)> {
+    checked_on(w, esplora_url, mnemonic, plan, family)?;
+    join_payment(w, controller, plan.payment, reviewed, forced)
+}
+
+/// A record this wallet just sent: its transaction, the expiry signed into its statement and the
+/// coin it spends, which the step's note keeps.
+#[derive(Debug, Clone)]
+pub struct SentRecord {
+    pub txid: String,
+    pub expiry: Option<u32>,
+    /// The coin the record spends, `txid:vout`: the note keeps it, so that before records expire
+    /// it ends only on a reading of that coin.
+    pub spends: String,
+}
+
+/// Who spends the coin `txid:vout` (`None`: unspent), as the explorer has it.
+pub fn coin_spender(esplora_url: String, txid: String, vout: u32) -> Result<Option<String>> {
+    crate::staking::coin_spender(&esplora_url, &txid, vout)
+}
+
+/// Put transactions this wallet has just sent into its view at once (`ids`, read back from the
+/// explorer that took them), so the coins they spend read as spent before the next scan. One the
+/// explorer does not give back is left to that scan; one the network later drops leaves at it.
+fn view_sent(mnemonic: &str, esplora_url: &str, txs: Vec<lwk_wollet::elements::Transaction>, ids: &[String]) {
+    let Ok(descriptor) = crate::descriptor_from_mnemonic(mnemonic) else { return };
+    let mut all = txs;
+    for id in ids {
+        if let Ok(Some(hex)) = crate::staking::tx_hex(esplora_url, id) {
+            if let Ok(bytes) = Vec::<u8>::from_hex(&hex) {
+                if let Ok(tx) = lwk_wollet::elements::encode::deserialize(&bytes) {
+                    all.push(tx);
+                }
+            }
+        }
+    }
+    let mut guard = wollet_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(w) = guard.get_mut(&descriptor) {
+        for tx in all {
+            let _ = w.apply_transaction(tx);
+        }
+    }
+}
+
+/// A step's transaction (a move or a leave) sent: its id once taken, or when the answer was lost
+/// and it may be out (`surely` false); a refusal by the network is an error, and nothing of it is
+/// out. Either way that is known before the wallet records anything as ended.
+#[derive(Debug, Clone)]
+pub struct StepSent {
+    pub txid: String,
+    pub surely: bool,
+}
+
+/// The id of a built transaction, before it is sent.
+pub fn tx_id_of(tx_hex: String) -> Result<String> {
+    let tx: lwk_wollet::elements::Transaction =
+        lwk_wollet::elements::encode::deserialize(&Vec::<u8>::from_hex(&tx_hex).map_err(rerr)?).map_err(rerr)?;
+    Ok(tx.txid().to_string())
+}
+
+/// Send a move or a leave ([`crate::staking::send_step`]).
+pub fn send_step(esplora_url: String, tx_hex: String) -> Result<StepSent> {
+    let id = Txid::from_str(&tx_id_of(tx_hex.clone())?).map_err(rerr)?;
+    match crate::staking::send_step(&esplora_url, &tx_hex, &id) {
+        crate::staking::Sending::Sent(txid) => Ok(StepSent { txid, surely: true }),
+        crate::staking::Sending::NotKnown(_) => Ok(StepSent { txid: id.to_string(), surely: false }),
+        crate::staking::Sending::Refused(why) => Err(crate::staking::step_refused(&why)),
+    }
+}
+
+/// Put a staking transaction this wallet just sent (a move or a leave) into its view at once.
+pub fn view_sent_tx(mnemonic: String, esplora_url: String, txid: String) {
+    view_sent(&mnemonic, &esplora_url, vec![], &[txid]);
+}
+
+/// The expiry signed into a record transaction's statement (a move's, before it is sent).
+pub fn stake_tx_expiry(tx_hex: String) -> Option<u32> {
+    crate::staking::statement_expiry_in(&tx_hex)
+}
+
+/// Join a pool from a coin already at the staking address, exactly as `plan` (its review) says:
+/// the same coin, still spendable and holding the same amount, the fee shown still above the
+/// network's minimum at `fee` (the node's rate for the Sequence token now). Builds and signs the
+/// record and sends nothing ([`JoinBuilt`]): the app writes its note from it, then hands it to
+/// [`send_join`]. An error means nothing was built.
+pub fn build_join_with_coin(
+    mnemonic: String,
+    esplora_url: String,
+    signer_pubkey: String,
+    fee: FeeAsset,
+    plan: JoinPlan,
+    family: Vec<FamilyJoin>,
+) -> Result<JoinBuilt> {
+    let shape = shape_of(&plan)?;
+    if shape.coin.is_none() {
+        return Err(crate::staking::refusal(crate::staking::STEP_CHANGED));
+    }
+    same_plan(&mnemonic, &esplora_url, &fee, &plan, &family)?;
+    // The record is checked against the network's minimum now, for the size it is built at.
+    let stake_fee = crate::staking::floor_at(fee.rate)?;
+    let (secret, signer) = controller_and_signer(&mnemonic, &signer_pubkey)?;
+    let built = crate::staking::build_join_from_coin(
+        &crate::staking::StakeChain::testnet(),
+        &esplora_url,
+        &secret,
+        &signer,
+        &stake_fee,
+        &shape,
+    )?;
+    Ok(join_built(built))
+}
+
+/// A join built and signed, nothing of it sent ([`crate::staking::JoinBuilt`]): its record (id,
+/// expiry, the coin it spends, and its bytes), and for a join funded by its own payment, that
+/// payment (id, bytes, the coins it spends). The note is written whole from this before
+/// [`send_join`] sends exactly these bytes.
+#[derive(Debug, Clone)]
+pub struct JoinBuilt {
+    pub record: SentRecord,
+    pub record_hex: String,
+    pub coin_value: u64,
+    pub payment_hex: Option<String>,
+    pub payment_txid: Option<String>,
+    pub payment_coins: Vec<String>,
+}
+
+fn join_built(b: crate::staking::JoinBuilt) -> JoinBuilt {
+    JoinBuilt {
+        record: SentRecord { txid: b.record, expiry: b.expiry, spends: format!("{}:{}", b.coin.txid, b.coin.vout) },
+        record_hex: b.record_hex,
+        coin_value: b.coin.value,
+        payment_hex: b.payment_hex,
+        payment_txid: b.payment_txid,
+        payment_coins: b.payment_coins,
+    }
+}
+
+/// Send a join exactly as it was built ([`build_join_with_coin`], [`build_join_with_payment`]):
+/// its payment, when it has one, then its record, each checked to be the transaction built
+/// ([`crate::staking::send_join`]). The answer says what became of each ([`JoinSent`]); an error
+/// means nothing was sent.
+pub fn send_join(mnemonic: String, esplora_url: String, built: JoinBuilt, family: Vec<FamilyJoin>) -> Result<JoinSent> {
+    let (txid, vout) = built.record.spends.split_once(':').ok_or_else(|| err("no coin".to_string()))?;
+    let core_built = crate::staking::JoinBuilt {
+        record_hex: built.record_hex.clone(),
+        record: built.record.txid.clone(),
+        expiry: built.record.expiry,
+        coin: crate::staking::KeyCoin {
+            txid: Txid::from_str(txid).map_err(rerr)?,
+            vout: vout.parse().map_err(rerr)?,
+            value: built.coin_value,
+        },
+        payment_hex: built.payment_hex.clone(),
+        payment_txid: built.payment_txid.clone(),
+        payment_coins: built.payment_coins.clone(),
+    };
+    let tried = crate::staking::send_join(&esplora_url, &core_built, &family_of(&family));
+    // Whether or not the record went out, the payment may have: the next scan reads the wallet
+    // afresh.
+    clear_scan_marks();
+    let sent = join_sent(tried?);
+    // Applied to the view only when what was sent was taken; otherwise the next scan reads it.
+    let payment_ok = matches!(sent.payment, StepOutcome::Accepted | StepOutcome::NotAttempted);
+    if payment_ok && sent.record_outcome == StepOutcome::Accepted {
+        let pay: Vec<lwk_wollet::elements::Transaction> = built
+            .payment_hex
+            .iter()
+            .filter_map(|h| Vec::<u8>::from_hex(h).ok())
+            .filter_map(|b| lwk_wollet::elements::encode::deserialize(&b).ok())
+            .collect();
+        view_sent(&mnemonic, &esplora_url, pay, &[sent.record.txid.clone()]);
+    }
+    Ok(sent)
+}
+
+/// What became of one transaction of a join ([`crate::staking::StepOutcome`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepOutcome {
+    NotAttempted,
+    Refused,
+    Accepted,
+    Unknown,
+}
+
+impl From<crate::staking::StepOutcome> for StepOutcome {
+    fn from(o: crate::staking::StepOutcome) -> Self {
+        match o {
+            crate::staking::StepOutcome::NotAttempted => StepOutcome::NotAttempted,
+            crate::staking::StepOutcome::Refused => StepOutcome::Refused,
+            crate::staking::StepOutcome::Accepted => StepOutcome::Accepted,
+            crate::staking::StepOutcome::Unknown => StepOutcome::Unknown,
+        }
+    }
+}
+
+/// A join once something of it was built ([`crate::staking::JoinTry`]): the record (its
+/// transaction, expiry and the coin it spends), what became of the payment and of the record, the
+/// payment's id and the coins it spends, and what the wallet says when either was not taken. A join
+/// call that returns an error handed nothing to the network.
+#[derive(Debug, Clone)]
+pub struct JoinSent {
+    pub record: SentRecord,
+    /// The node's own reason when it refused the payment or the record.
+    pub reason: Option<String>,
+    /// That refusal was a conflict with a step the node holds ([`crate::staking::EARLIER_WAITS`]).
+    pub conflict: bool,
+    pub payment: StepOutcome,
+    pub record_outcome: StepOutcome,
+    pub payment_txid: Option<String>,
+    pub payment_coins: Vec<String>,
+}
+
+fn join_sent(t: crate::staking::JoinTry) -> JoinSent {
+    JoinSent {
+        record: SentRecord { txid: t.record, expiry: t.expiry, spends: format!("{}:{}", t.coin.txid, t.coin.vout) },
+        reason: t.reason,
+        conflict: t.conflict,
+        payment: t.payment.into(),
+        record_outcome: t.record_outcome.into(),
+        payment_txid: t.payment_txid,
+        payment_coins: t.payment_coins,
+    }
+}
+
+/// Join a pool, step one, when its review said a payment funds it: an unsigned PSET in which this
+/// wallet pays its staking address `plan.payment` (the membership and its creation's fee, as
+/// reviewed), for the normal sign flow; `fee_asset` is the payment's own fee. Refused when the rate
+/// moved since the review. Hand the signed PSET and the same `plan` to [`broadcast_delegation`].
 ///
-/// This creates a FIRST delegation. Moving to another pool must spend the old
-/// record and create the new one in one transaction, because consensus permits
-/// at most one live record per staking key; use [`build_delegation_spend`].
+/// This creates a FIRST delegation. Moving to another pool must spend the old record and create
+/// the new one in one transaction, because consensus permits at most one live record per staking
+/// key; use [`build_delegation_spend`].
 pub fn build_delegate_tx(
     mnemonic: String,
     esplora_url: String,
     signer_pubkey: String,
     fee_rate_sat_kvb: Option<f32>,
     fee_asset: Option<FeeAsset>,
+    pool_fee: FeeAsset,
+    plan: JoinPlan,
+    family: Vec<FamilyJoin>,
 ) -> Result<String> {
+    if plan.coin.is_some() || plan.payment == 0 || plan.payment_coins.is_empty() {
+        return Err(crate::staking::refusal(crate::staking::STEP_CHANGED));
+    }
+    crate::staking::fee_holds(plan.create_fee, crate::staking::CREATE_VB, pool_fee.rate)?;
+    let forced: Vec<lwk_wollet::elements::OutPoint> = plan.family_coins.iter().map(|c| outpoint_of(c)).collect::<Result<_>>()?;
     let (secret, _signer) = controller_and_signer(&mnemonic, &signer_pubkey)?;
     let controller = crate::staking::public_bytes(&secret);
-    with_synced_wollet(&mnemonic, &esplora_url, |wollet| {
-        let b = crate::staking::add_delegation_authorization(
-            TxBuilder::new(crate::sequentia_testnet()),
-            &controller,
-        );
-        apply_fee_and_finish(b, wollet, fee_rate_sat_kvb, fee_asset.as_ref())
-    })
+    // The payment pays its fee in tSEQ, at the rate its review was priced at: it spends tSEQ coins
+    // only.
+    let _ = (fee_asset, fee_rate_sat_kvb);
+    let reviewed = FeeAsset { asset_id: pool_fee.asset_id.clone(), rate: plan.rate };
+    // One scan, made now: the last check runs on it, and the payment is signed from it. A coin
+    // mined since reads as confirmed; a step of this key that arrived since stops the join here.
+    let (pset, coins, fee) =
+        synced_now(&mnemonic, &esplora_url, |w| payment_on(w, &esplora_url, &mnemonic, &plan, &family, &controller, &reviewed, &forced))?;
+    // The payment as its review showed it: the same coins, and no more than the fee shown.
+    if !crate::staking::payment_as_reviewed(&plan.payment_coins, plan.payment_fee, &coins, fee) {
+        return Err(crate::staking::refusal(crate::staking::STEP_CHANGED));
+    }
+    Ok(pset)
 }
 
-/// Join a pool, step two: finalize the signed PSET from [`build_delegate_tx`],
-/// build the record from the coin it pays the staking key, and broadcast both,
-/// the payment first. Returns the record transaction's id.
-///
-/// Nothing is broadcast unless the record can be built. Should the payment go
-/// out and the record not, [`delegate_with_key_coin`] finishes the join from
-/// the coin the payment left at the staking key.
-pub fn broadcast_delegation(
+/// Join a pool, step two: finalize the signed PSET from [`build_delegate_tx`] (the payment) and
+/// build the record from the coin it pays the staking address, exactly as `plan` says, the payment
+/// checked to be the one reviewed (its coins, a fee no higher than shown and still above the
+/// network's minimum now). Builds and signs both and sends nothing ([`JoinBuilt`]): the app writes
+/// its note from it, then hands it to [`send_join`]. An error means nothing was built.
+pub fn build_join_with_payment(
     mnemonic: String,
     esplora_url: String,
     pset: String,
     signer_pubkey: String,
-) -> Result<String> {
+    fee: FeeAsset,
+    plan: JoinPlan,
+) -> Result<JoinBuilt> {
+    let shape = shape_of(&plan)?;
+    crate::staking::fee_holds(plan.create_fee, crate::staking::CREATE_VB, fee.rate)?;
+    // The record is checked against the network's minimum now, for the size it is built at.
+    let stake_fee = crate::staking::floor_at(fee.rate)?;
     let (secret, signer) = controller_and_signer(&mnemonic, &signer_pubkey)?;
     let descriptor = crate::descriptor_from_mnemonic(&mnemonic).map_err(err)?;
-    let wollet = crate::build_wollet(&descriptor).map_err(err)?;
+    let wollet = checked_wollet(&mnemonic, &descriptor)?;
     let mut p = PartiallySignedTransaction::from_str(&pset).map_err(rerr)?;
     let authorization = wollet.finalize(&mut p).map_err(rerr)?;
-    let change = fresh_unblinded_spk(&mnemonic, &esplora_url)?;
-    let txid = crate::staking::join_with_signed(
+    let coins = coins_of(&authorization);
+    let hex = lwk_wollet::elements::encode::serialize_hex(&authorization);
+    let paid = crate::staking::fee_paid(&hex)?;
+    if !crate::staking::payment_as_reviewed(&plan.payment_coins, plan.payment_fee, &coins, paid) {
+        return Err(crate::staking::refusal(crate::staking::STEP_CHANGED));
+    }
+    crate::staking::fee_holds(paid, crate::staking::vsize_of(&hex)?, fee.rate)?;
+    let built = crate::staking::build_join_with_signed(
         &crate::staking::StakeChain::testnet(),
         &esplora_url,
         &authorization,
         &secret,
         &signer,
-        change,
+        &stake_fee,
+        &shape,
     )?;
-    clear_scan_marks(); // spent UTXOs changed; make the next sync actually rescan
-    Ok(txid)
+    Ok(join_built(built))
 }
 
-/// Finish a join whose record never went out, from the coin its payment left
-/// at the staking key's `P2WPKH`. Returns the record transaction's id, or
-/// `None` when there is no such coin and the join starts with
-/// [`build_delegate_tx`].
-pub fn delegate_with_key_coin(
+/// The fee a staking transaction built here pays (its explicit fee output), in atoms: what a
+/// move's or a leave's confirmation shows.
+pub fn stake_tx_fee(tx_hex: String) -> Result<u64> {
+    crate::staking::fee_paid(&tx_hex)
+}
+
+/// A record of this key waiting for the network ([`crate::staking::WaitingRecord`]).
+#[derive(Debug, Clone)]
+pub struct WaitingRecordInfo {
+    pub txid: String,
+    pub signer: String,
+    /// The expiry height signed into its statement; `None` when it carries none.
+    pub expiry: Option<u32>,
+    /// It moves an existing membership (else it joins).
+    pub moves: bool,
+    /// The record's output and what it holds, counted at the staking key while it waits.
+    pub vout: u32,
+    pub value: u64,
+}
+
+/// Where this wallet stands with pools, read from the chain and the mempool
+/// ([`crate::staking::read_staking`]): the record in force, a record waiting, and the explorer's
+/// tip. An error means "could not read", never "in no pool". `probe_signers` as for
+/// [`find_delegation`].
+#[derive(Debug, Clone)]
+pub struct StakingStateRead {
+    pub live: Option<DelegationRecord>,
+    pub waiting: Option<WaitingRecordInfo>,
+    pub tip: u32,
+    /// Steps of this key the wallet holds that are not in a block yet and spend only its coins
+    /// ([`crate::staking::mempool_steps`]): each is treated as a noted step.
+    pub steps: Vec<MempoolStep>,
+    /// Every record of this key in the wallet's history, in a block or not
+    /// ([`crate::staking::records_in_wallet_history`]): a transaction among them is this key's own
+    /// record, never "another payment".
+    pub records: Vec<String>,
+    /// Every join of this key waiting in the mempool (`waiting` names one of them, or a move).
+    pub joins: Vec<WaitingRecordInfo>,
+    /// A leave of the record in force waiting in the mempool: its transaction.
+    pub leaving: Option<String>,
+    /// The first block from which a record needs its statement and an expired one is refused; 0:
+    /// not on this chain ([`crate::staking::StakeChain::statements_from`]).
+    pub statements_from: u32,
+}
+
+/// A step of this wallet's staking key not in a block yet ([`crate::staking::MempoolStep`]).
+#[derive(Debug, Clone)]
+pub struct MempoolStep {
+    pub kind: String,
+    pub txid: String,
+    pub signer: Option<String>,
+    pub coin: Option<String>,
+    pub pay_ins: Vec<String>,
+}
+
+pub fn staking_state(
     mnemonic: String,
     esplora_url: String,
-    signer_pubkey: String,
-) -> Result<Option<String>> {
-    let (secret, signer) = controller_and_signer(&mnemonic, &signer_pubkey)?;
-    let change = fresh_unblinded_spk(&mnemonic, &esplora_url)?;
-    crate::staking::join_with_key_coin(
-        &crate::staking::StakeChain::testnet(),
-        &esplora_url,
-        &secret,
-        &signer,
-        change,
-    )
+    probe_signers: Vec<String>,
+    known_record: Option<String>,
+) -> Result<StakingStateRead> {
+    let controller = crate::staking::public_bytes(&crate::staking::staker_secret(&mnemonic)?);
+    let (history, steps) = with_synced_wollet(&mnemonic, &esplora_url, |wollet| {
+        Ok((crate::staking::records_in_wallet_history(wollet, &controller)?, steps_now(wollet, &controller)?))
+    })?;
+    let records: Vec<String> = history.iter().map(|(_, r)| r.txid.clone()).collect();
+    let r = crate::staking::read_staking(&esplora_url, &controller, known_of(known_record.as_deref())?, history, probe_signers)?;
+    let info = |w: crate::staking::WaitingRecord| WaitingRecordInfo {
+        txid: w.txid,
+        signer: w.signer,
+        expiry: w.expiry,
+        moves: w.moves,
+        vout: w.vout,
+        value: w.value,
+    };
+    Ok(StakingStateRead {
+        records,
+        live: r.live,
+        waiting: r.waiting.map(info),
+        joins: r.joins.into_iter().map(info).collect(),
+        leaving: r.leaving,
+        statements_from: crate::staking::StakeChain::testnet().statements_from,
+        tip: r.tip,
+        steps: steps
+            .into_iter()
+            .map(|m| MempoolStep { kind: m.kind, txid: m.txid, signer: m.signer, coin: m.coin, pay_ins: m.pay_ins })
+            .collect(),
+    })
+}
+
+/// Whether the explorer knows transaction `txid` (in a block or in its mempool), and if so whether
+/// it is mined: (known, mined). Each note of a step sent is checked against this.
+pub fn tx_status(esplora_url: String, txid: String) -> Result<(bool, bool)> {
+    crate::staking::tx_status(&esplora_url, &txid)
 }
 
 /// This wallet's live delegation, or `None`.
 ///
-/// Looks in the wallet's own history, in the history of the staking key's
-/// `P2WPKH` (a join's record spends the coin paid there), and asks the explorer
-/// for an unspent record under each of `probe_signers`, in order, which finds
-/// the record a move created. `probe_signers` is a HINT (the pool board's
-/// signers, plus any this device has used before), never a source of truth.
+/// Queries `<origin>/delegation/<controller>` first and corroborates any named
+/// signer on-chain against `sequentia_delegation_script(controller, signer)`.
+/// When the explorer does not serve that route (`404` or `405`), falls back to
+/// `known_record`, `probe_signers` (a hint from the pool board and signers this
+/// device has used before, never a source of truth), the wallet's own history,
+/// and the staking key's `P2WPKH` history.
 /// The details are in [`crate::staking::find_delegation_from`].
 pub fn find_delegation(
     mnemonic: String,
     esplora_url: String,
     probe_signers: Vec<String>,
+    known_record: Option<String>,
 ) -> Result<Option<DelegationRecord>> {
     let controller = crate::staking::public_bytes(&crate::staking::staker_secret(&mnemonic)?);
     let history = with_synced_wollet(&mnemonic, &esplora_url, |wollet| {
         crate::staking::records_in_wallet_history(wollet, &controller)
     })?;
-    crate::staking::find_delegation_from(&esplora_url, &controller, history, probe_signers)
+    // The balance counts the record in force, or else a join's record waiting (its coin is spent
+    // in the mempool, so the record holds that value until the network takes it).
+    let r = crate::staking::read_staking(&esplora_url, &controller, known_of(known_record.as_deref())?, history, probe_signers)?;
+    let joined = r.waiting.filter(|w| !w.moves);
+    Ok(r.live.or(joined.map(|w| DelegationRecord { txid: w.txid, vout: w.vout, value: w.value, signer: w.signer, confirmed: false })))
 }
 
-/// Spend this wallet's delegation record: move to another pool (`rotate_to`
-/// set), or leave (`rotate_to` empty). Returns the raw signed transaction hex to
-/// broadcast with [`xchain_seq_broadcast`].
+/// A record named `txid:vout` (the record a device last read in force, or the one a review showed).
+fn known_of(record: Option<&str>) -> Result<Option<(String, u32)>> {
+    let Some(r) = record.map(str::trim).filter(|r| !r.is_empty()) else {
+        return Ok(None);
+    };
+    let (txid, vout) = r.split_once(':').ok_or_else(|| anyhow::anyhow!("not a record: {r}"))?;
+    Txid::from_str(txid).map_err(|e| anyhow::anyhow!("not a record: {e}"))?;
+    Ok(Some((txid.to_string(), vout.parse().map_err(|e| anyhow::anyhow!("not a record: {e}"))?)))
+}
+
+/// The record in force, the only one a move or a leave spends: in a block, no block having spent
+/// it ([`crate::staking::record_in_force`]), read from `known` first. One waiting in the mempool is
+/// never spent.
+fn record_in_force(mnemonic: &str, esplora_url: &str, known: Option<(String, u32)>, probe_signers: Vec<String>) -> Result<Option<DelegationRecord>> {
+    let controller = crate::staking::public_bytes(&crate::staking::staker_secret(mnemonic)?);
+    let history = with_synced_wollet(mnemonic, esplora_url, |wollet| crate::staking::records_in_wallet_history(wollet, &controller))?;
+    crate::staking::record_in_force(esplora_url, &controller, known, history, probe_signers)
+}
+
+/// The record a review showed (`record`, `txid:vout`), still the one in force now, else
+/// [`crate::staking::STEP_CHANGED`]: a move or a leave is signed against it alone.
+fn reviewed_record(mnemonic: &str, esplora_url: &str, record: &str, probe_signers: Vec<String>) -> Result<DelegationRecord> {
+    let known = known_of(Some(record))?.ok_or_else(|| anyhow::anyhow!("no record named"))?;
+    match record_in_force(mnemonic, esplora_url, Some(known.clone()), probe_signers)? {
+        Some(r) if (r.txid.as_str(), r.vout) == (known.0.as_str(), known.1) => Ok(r),
+        _ => Err(crate::staking::refusal(crate::staking::STEP_CHANGED)),
+    }
+}
+
+/// What a move to `rotate_to` (or a leave, `rotate_to` empty) of the reviewed record `record`
+/// pays, for its review ([`crate::staking::quote_delegation_spend`]): nothing is signed by the
+/// staking key.
+pub fn quote_delegation_spend(
+    mnemonic: String,
+    esplora_url: String,
+    record: String,
+    rotate_to: Option<String>,
+    probe_signers: Vec<String>,
+    fee: FeeAsset,
+) -> Result<u64> {
+    let fee = sequence_fee(&fee)?;
+    let rec = reviewed_record(&mnemonic, &esplora_url, &record, probe_signers)?;
+    let (rotate_bytes, reclaim_spk) = spend_ends(&mnemonic, &esplora_url, rotate_to)?;
+    crate::staking::quote_delegation_spend(
+        &crate::staking::StakeChain::testnet(),
+        &rec,
+        rotate_bytes,
+        reclaim_spk,
+        crate::staking::tip_height(&esplora_url),
+        &fee,
+    )
+}
+
+/// Where a spend goes: the new pool's signer (a move), or the wallet's own fresh address (a leave).
+fn spend_ends(mnemonic: &str, esplora_url: &str, rotate_to: Option<String>) -> Result<(Option<Vec<u8>>, lwk_wollet::elements::Script)> {
+    let rotate_bytes = match rotate_to.as_deref().map(str::trim) {
+        Some(s) if !s.is_empty() => Some(
+            lwk_wollet::sequentia_delegation::delegation_pubkey_from_hex(s, "new pool signer")
+                .map_err(rerr)?,
+        ),
+        _ => None,
+    };
+    // Leaving needs somewhere to put the record's coins; moving puts them
+    // straight back into the new record.
+    let reclaim_spk = if rotate_bytes.is_some() {
+        lwk_wollet::elements::Script::new()
+    } else {
+        fresh_unblinded_spk(mnemonic, esplora_url)?
+    };
+    Ok((rotate_bytes, reclaim_spk))
+}
+
+/// Spend this wallet's delegation record `record` (`txid:vout`, the one its review showed): move to
+/// another pool (`rotate_to` set), or leave (`rotate_to` empty). Called after Confirm: refused
+/// ([`crate::staking::STEP_CHANGED`]) unless `record` is still the record in force, and paying
+/// exactly `fee_atoms`, the fee the review showed ([`quote_delegation_spend`]), refused the same way
+/// when that no longer clears `fee`, the rate now. Returns the raw signed transaction hex to
+/// broadcast at once: a move carries the staking key's statement over its new record, valid for
+/// 144 blocks from the tip it was built at. The fee comes out of the record.
 ///
 /// Moving spends the old record and creates the new one in ONE transaction.
 /// Consensus permits at most one live record per staking key, so leaving and
@@ -2331,32 +3281,26 @@ pub fn find_delegation(
 pub fn build_delegation_spend(
     mnemonic: String,
     esplora_url: String,
+    record: String,
     rotate_to: Option<String>,
     probe_signers: Vec<String>,
+    fee: FeeAsset,
+    fee_atoms: u64,
 ) -> Result<String> {
-    let rec = find_delegation(mnemonic.clone(), esplora_url.clone(), probe_signers)?
-        .ok_or_else(|| err("this wallet is not delegating".to_string()))?;
-    let rotate_bytes = match rotate_to.as_deref().map(str::trim) {
-        Some(s) if !s.is_empty() => Some(
-            lwk_wollet::sequentia_delegation::delegation_pubkey_from_hex(s, "new pool signer")
-                .map_err(rerr)?,
-        ),
-        _ => None,
-    };
-    // Leaving needs somewhere to put the record's coins; moving puts them
-    // straight back into the new record.
-    let reclaim_spk = if rotate_bytes.is_some() {
-        lwk_wollet::elements::Script::new()
-    } else {
-        fresh_unblinded_spk(&mnemonic, &esplora_url)?
-    };
-    let (raw_hex, _txid) = crate::staking::spend_delegation(
+    let fee = sequence_fee(&fee)?;
+    // Signed after Confirm, against the record the review showed and nothing else, paying the fee
+    // it showed.
+    let rec = reviewed_record(&mnemonic, &esplora_url, &record, probe_signers)?;
+    let (rotate_bytes, reclaim_spk) = spend_ends(&mnemonic, &esplora_url, rotate_to)?;
+    let (raw_hex, _txid) = crate::staking::build_delegation_spend_paying(
         &crate::staking::StakeChain::testnet(),
-        &esplora_url,
         &rec,
         &crate::staking::staker_secret(&mnemonic)?,
         rotate_bytes,
         reclaim_spk,
+        crate::staking::tip_height(&esplora_url),
+        &fee,
+        fee_atoms,
     )?;
     Ok(raw_hex)
 }
@@ -2447,34 +3391,41 @@ fn own_stake(
 
 /// Unbond the stake at `txid:vout` once its lock has passed: the raw signed
 /// transaction moving it into the unbonding output of the same key, its fee
-/// taken out of the stake. Broadcast it with [`broadcast_stake_step`].
+/// (its size at the wallet's rate, in tSEQ at `fee`'s rate, at most 1% of the
+/// stake) taken out of the stake. Broadcast it with [`broadcast_stake_step`].
 pub fn build_unbond(
     mnemonic: String,
     esplora_url: String,
     anchor_url: String,
     txid: String,
     vout: u32,
+    fee: FeeAsset,
 ) -> Result<String> {
+    let fee = sequence_fee(&fee)?;
     let stake = own_stake(&mnemonic, &esplora_url, &anchor_url, &txid, vout)?;
     let (raw, _) = crate::staking::build_unbond(
         &crate::staking::StakeChain::testnet(),
         &esplora_url,
         &crate::staking::staker_secret(&mnemonic)?,
         &stake,
+        &fee,
     )?;
     Ok(raw)
 }
 
 /// Claim the unbonding output at `txid:vout` back into the wallet once the
 /// unbonding depth has passed: the raw signed transaction paying it to a fresh
-/// address of the wallet. Broadcast it with [`broadcast_stake_step`].
+/// address of the wallet, its fee (its size at the wallet's rate, in tSEQ at
+/// `fee`'s rate) taken out of it. Broadcast it with [`broadcast_stake_step`].
 pub fn build_unbond_claim(
     mnemonic: String,
     esplora_url: String,
     anchor_url: String,
     txid: String,
     vout: u32,
+    fee: FeeAsset,
 ) -> Result<String> {
+    let fee = sequence_fee(&fee)?;
     let unbonding = own_stake(&mnemonic, &esplora_url, &anchor_url, &txid, vout)?;
     let destination = fresh_unblinded_spk(&mnemonic, &esplora_url)?;
     let (raw, _) = crate::staking::build_claim(
@@ -2483,6 +3434,7 @@ pub fn build_unbond_claim(
         &crate::staking::staker_secret(&mnemonic)?,
         &unbonding,
         destination,
+        &fee,
     )?;
     Ok(raw)
 }
@@ -2938,6 +3890,102 @@ mod covenant_byte_order_tests {
 }
 
 #[cfg(test)]
+mod last_scan_tests {
+    use super::*;
+    use lwk_wollet::elements::hashes::Hash;
+    use lwk_wollet::elements::{confidential, OutPoint, Script, Transaction, TxIn, TxOut, TxOutWitness};
+
+    const WORDS: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+    fn out(value: u64, spk: Script) -> TxOut {
+        TxOut {
+            asset: confidential::Asset::Explicit(*crate::sequentia_testnet().policy_asset()),
+            value: confidential::Value::Explicit(value),
+            nonce: confidential::Nonce::Null,
+            script_pubkey: spk,
+            witness: TxOutWitness::default(),
+        }
+    }
+
+    fn tx(from: OutPoint, outs: Vec<TxOut>) -> Transaction {
+        Transaction {
+            version: 2,
+            lock_time: lwk_wollet::elements::LockTime::ZERO,
+            input: vec![TxIn { previous_output: from, ..Default::default() }],
+            output: outs,
+        }
+    }
+
+    /// The wallet as the app scans it, holding one payment of this key to the staking address that
+    /// no block has taken yet, made from a coin another device spent (a step the review never saw).
+    fn wallet_with_a_step() -> lwk_wollet::Wollet {
+        let descriptor = crate::descriptor_from_mnemonic(WORDS).unwrap();
+        let mut w = checked_wollet(WORDS, &descriptor).unwrap();
+        // The wallet's first address, as a scan registers it.
+        let first = w.address(Some(0)).unwrap().address().script_pubkey();
+        let n = lwk_wollet::bitcoin::bip32::ChildNumber::from_normal_idx(0).unwrap();
+        w.apply_update(lwk_wollet::Update {
+            version: 4,
+            wollet_status: w.status(),
+            new_txs: lwk_wollet::DownloadTxResult::default(),
+            txid_height_new: vec![],
+            txid_height_delete: vec![],
+            timestamps: vec![],
+            scripts_with_blinding_pubkey: vec![(lwk_wollet::Chain::External, n, first, None)],
+            tip: lwk_wollet::elements::BlockHeader {
+                version: 0,
+                prev_blockhash: lwk_wollet::elements::BlockHash::all_zeros(),
+                merkle_root: lwk_wollet::elements::TxMerkleNode::all_zeros(),
+                time: 0,
+                height: 0,
+                ext: lwk_wollet::elements::BlockExtData::default(),
+                bitcoin_anchor: Some((0, lwk_wollet::elements::BlockHash::all_zeros())),
+            },
+            unspent: vec![],
+            last_unused: lwk_wollet::clients::LastUnused::default(),
+        })
+        .unwrap();
+        let mine = w.address(Some(0)).unwrap().address().script_pubkey();
+        let controller = crate::staking::public_bytes(&crate::staking::staker_secret(WORDS).unwrap());
+        let key = lwk_wollet::sequentia_delegation::p2wpkh_script_pubkey(&controller);
+        let funding = tx(OutPoint::new(lwk_wollet::elements::Txid::all_zeros(), 7), vec![out(10_000_000, mine)]);
+        let payment = tx(OutPoint::new(funding.txid(), 0), vec![out(9_000_000, key), out(1_000, Script::new())]);
+        w.apply_transaction(funding).unwrap();
+        w.apply_transaction(payment).unwrap();
+        w
+    }
+
+    fn plan(coin: bool) -> JoinPlan {
+        JoinPlan {
+            coin: coin.then(|| StakeCoin { txid: "11".repeat(32), vout: 0, value: 4_000_000_000_000 }),
+            payment: if coin { 0 } else { 4_000_000_000_000 },
+            payment_coins: if coin { vec![] } else { vec![format!("{}:0", "22".repeat(32))] },
+            payment_fee: 0,
+            payment_refused: None,
+            family_coins: vec![],
+            record: 4_000_000_000_000,
+            create_fee: 1_000,
+            rate: 100_000_000,
+            thresholds: thresholds_at(&crate::staking::StakeFee::at_node_rate(100_000_000).unwrap()),
+        }
+    }
+
+    #[test]
+    fn the_scan_a_join_is_signed_from_is_the_one_checked() {
+        let w = wallet_with_a_step();
+        let controller = crate::staking::public_bytes(&crate::staking::staker_secret(WORDS).unwrap());
+        let steps = steps_now(&w, &controller).unwrap();
+        assert_eq!(steps.iter().map(|s| s.kind.as_str()).collect::<Vec<_>>(), vec!["payment"], "the step the review never saw");
+        let fee = FeeAsset { asset_id: crate::sequentia_testnet().policy_asset().to_string(), rate: 100_000_000 };
+        let refused = |r: Result<()>| r.unwrap_err().to_string().contains(crate::staking::STEP_CHANGED);
+        // From a payment: refused on the scan the payment would be signed from, before anything is built.
+        assert!(refused(payment_on(&w, "http://127.0.0.1:9", WORDS, &plan(false), &[], &controller, &fee, &[]).map(|_| ())));
+        // From a coin at the staking key: the same.
+        assert!(refused(coin_join_on(&w, "http://127.0.0.1:9", WORDS, &plan(true), &[])));
+    }
+}
+
+#[cfg(test)]
 mod fee_rate_tests {
     use super::policy_native_rate;
 
@@ -3376,5 +4424,49 @@ mod coinjoin_tests {
         let spk = address_script_pubkey(info.address).unwrap();
         assert!(spk.starts_with("0014"), "a v0 witness program: {spk}");
         assert_eq!(spk.len(), 44); // OP_0 PUSH20 <20 bytes>
+    }
+}
+
+#[cfg(test)]
+mod join_retry_tests {
+    use super::*;
+
+    const MNEMONIC: &str =
+        "legal winner thank year wave sausage worth useful legal winner thank yellow";
+
+    /// An explorer that is away: it takes each connection and closes it at once, so any scan
+    /// fails quickly. Bound in the session's own port range.
+    fn away_explorer() -> String {
+        let listener = (19_900u16..19_999)
+            .find_map(|p| std::net::TcpListener::bind(("127.0.0.1", p)).ok())
+            .expect("a free port");
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for s in listener.incoming() {
+                drop(s);
+            }
+        });
+        url
+    }
+
+    /// A join's plan, and its step at Confirm, read the wallet afresh, never the scan kept from
+    /// seconds before, which may not hold a payment just made. Shown by an explorer that is away: the kept scan answers without asking it;
+    /// the retry's reading asks it, so it fails rather than answer from the old scan.
+    #[test]
+    fn a_retried_join_reads_the_wallet_afresh() {
+        let url = away_explorer();
+        let descriptor = crate::descriptor_from_mnemonic(MNEMONIC).unwrap();
+        {
+            let mut cache = wollet_cache().lock().unwrap_or_else(|e| e.into_inner());
+            cache.insert(descriptor.clone(), crate::build_wollet(&descriptor, &crate::staker_hex(MNEMONIC).unwrap()).unwrap());
+        }
+        mark_scanned(&descriptor);
+        let kept = with_synced_wollet(MNEMONIC, &url, |w| Ok(w.transactions().map_err(rerr)?.len()));
+        assert!(kept.is_ok(), "the kept scan answers without the explorer: {kept:?}");
+        mark_scanned(&descriptor);
+        let fresh = synced_now(MNEMONIC, &url, |w| Ok(w.transactions().map_err(rerr)?.len()));
+        assert!(fresh.is_err(), "a retry must scan now, not answer from the kept scan");
+        forget_scan(&descriptor);
+        wollet_cache().lock().unwrap_or_else(|e| e.into_inner()).remove(&descriptor);
     }
 }

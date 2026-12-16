@@ -1,3 +1,4 @@
+import 'pool_refusal.dart';
 import 'pretty_error.dart';
 
 /// Format an atom amount (integer string) to a human decimal string at the
@@ -32,10 +33,16 @@ BigInt? parseAtoms(String input, int precision) {
 /// Map a raw core/network error to a short, user-friendly message. Transient
 /// connectivity failures (the common case on a flaky link) become a calm
 /// "retry" message rather than a wall of Reqwest/hyper internals.
+///
+/// A refusal ([refusalText]) is shown as written, before anything else: it says why, in plain
+/// words, and is never a connection fault. The bare word "network" is not taken for one either:
+/// refusals speak of the network's fees.
 String friendlyError(Object e, {bool pullToRefresh = true}) {
+  final refused = refusalText(e);
+  if (refused != null) return refused;
   final low = e.toString().toLowerCase();
   const net = ['reqwest', 'connectionaborted', 'connection abort', 'connectionreset',
-    'connect', 'timed out', 'timeout', 'dns', 'network', 'unreachable', 'broken pipe', 'os { code'];
+    'connect', 'timed out', 'timeout', 'dns', 'network is unreachable', 'unreachable', 'broken pipe', 'os { code'];
   if (net.any(low.contains)) {
     return pullToRefresh
         ? "Couldn't reach the network. Check your connection and pull down to retry."

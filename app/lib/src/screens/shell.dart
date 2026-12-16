@@ -20,6 +20,7 @@ import '../data/dev_mode.dart';
 import '../data/fee_asset_rule.dart';
 import '../data/address_payments.dart';
 import '../data/format.dart';
+import '../data/send_request.dart';
 import '../data/home_coins.dart';
 import '../data/pretty_error.dart';
 import '../data/hidden_assets.dart';
@@ -47,6 +48,8 @@ import '../data/registry_service.dart';
 import '../data/seqln_keys.dart' as lnkeys;
 import '../data/site_link.dart' show SiteLinkWords;
 import '../data/site_service.dart';
+import '../data/idle_stake.dart';
+import '../data/stake_words.dart';
 import '../data/stakes.dart';
 import '../data/subasset_buy_service.dart';
 import '../data/subasset_sell_service.dart';
@@ -104,6 +107,15 @@ class _ShellState extends State<Shell> {
     DevMode.instance.addListener(_onMode);
     _loadMode();
     _loadTab();
+    SendRequest.instance.addListener(_onSendRequest);
+  }
+
+  /// Another screen asked the Send tab to review a payment: the screens above the shell close and
+  /// the Send tab opens with it.
+  void _onSendRequest() {
+    if (!mounted || !SendRequest.instance.pending) return;
+    Navigator.of(context).popUntil((r) => r.isFirst);
+    _setTab(1);
   }
 
   // The tab shown is kept, so an app the system closed in the background opens where the person
@@ -132,6 +144,7 @@ class _ShellState extends State<Shell> {
   @override
   void dispose() {
     DevMode.instance.removeListener(_onMode);
+    SendRequest.instance.removeListener(_onSendRequest);
     unawaited(AmbraSites.instance.stop());
     super.dispose();
   }
@@ -266,6 +279,68 @@ class BalanceTab extends StatefulWidget {
 }
 
 class _BalanceTabState extends State<BalanceTab> {
+  /// Whether the question about a stake in no pool has had its one chance this run.
+  static bool _idleAskedThisRun = false;
+
+  /// Once per run, after the stakes are first read: a stake in no pool whose question has never
+  /// been answered is asked about here (Sequentia #446), by the same [IdleFlow] as the Stake screen,
+  /// from a fresh reading in which every lookup answered, and only while the wallet is unlocked and
+  /// Balance is in front. Joining or taking back opens the Stake screen, which carries the choice
+  /// out with its own confirmation and remembers it only once done; "Not now" is remembered here; a
+  /// dismissed question is not, and is asked at the next opening.
+  /// [_askIdleAtStartup] as a test starts it, once more this run.
+  @visibleForTesting
+  Future<void> debugAskIdleAtStartup(String m) {
+    _idleAskedThisRun = false;
+    return _askIdleAtStartup(m);
+  }
+
+  Future<void> _askIdleAtStartup(String m) async {
+    final h = StakeHoldings.instance;
+    if (_idleAskedThisRun || h.readAt == null || h.error != null || h.stakes.isEmpty) return;
+    _idleAskedThisRun = true;
+    try {
+      final reminders = await PrefsIdleAnswers.reminders();
+      final flow = IdleFlow(
+        read: () => readIdleLive(m),
+        store: await PrefsIdleAnswers.open(),
+        canAsk: idleCanAskIn(this, active: () => widget.isActive),
+        ask: (idle, offered, r) => askAboutIdleStake(context, idle: idle, offered: offered, reading: r),
+        join: (pool) => _carryOut(IdleChoice.join(pool)),
+        takeBack: (stake) => _carryOut(IdleChoice.takeBack(stake)),
+        reminders: reminders,
+        remind: (step) => _carryOutReminder(step),
+      );
+      debugIdleFlowMade?.call(flow);
+      final outcome = await flow.run();
+      debugPrint('[balance] the question about a stake in no pool at start-up: ${outcome.name}');
+      if (outcome == IdleOutcome.remindLater && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(ambraSnack(StakeWords.idleSet));
+      }
+      // Not asked (locked, or another screen in front): it may be asked again later this run. A
+      // reading that failed is not retried until the next opening.
+      if (outcome == IdleOutcome.notAsked) _idleAskedThisRun = false;
+    } catch (_) {
+      _idleAskedThisRun = false;
+    }
+  }
+
+  /// Open the Stake screen to carry out [choice]; it remembers the answer once the step is done.
+  Future<bool> _carryOut(IdleChoice choice) async {
+    if (!mounted) return false;
+    unawaited(Navigator.of(context).push(MaterialPageRoute(builder: (_) => StakeScreen(then: choice))));
+    return false;
+  }
+
+  /// Open the Stake screen on a reminder that is due: that step's confirmation shows there, on the
+  /// stake's own line, once per opening of the app.
+  Future<bool> _carryOutReminder(ReminderStep step) async {
+    if (!mounted) return false;
+    unawaited(Navigator.of(context).push(MaterialPageRoute(builder: (_) => StakeScreen(remind: step))));
+    return false;
+  }
+
+
   core.WalletSync? _sync;
   /// When the scan that gave [_sync] began: a board the leaf wallet broadcast before it is held
   /// in that reading (LeafService.onchainLessBoards).
@@ -410,7 +485,7 @@ class _BalanceTabState extends State<BalanceTab> {
       if (s.balances.any((b) => !named.contains(b.assetId))) unawaited(_refreshLn(m, s.balances));
       // What is staked is the holder's Sequence token and counts in its figure; read
       // from the explorer at most every few minutes (the stake screen reads it at once).
-      unawaited(StakeHoldings.instance.refresh(m));
+      unawaited(StakeHoldings.instance.refresh(m).then((_) => _askIdleAtStartup(m)));
       if (mounted) {
         setState(() {
           _sync = s;

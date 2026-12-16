@@ -6,6 +6,7 @@ import '../data/asset_picker.dart';
 import '../data/config.dart';
 import '../data/fee_asset_rule.dart';
 import '../data/format.dart';
+import '../data/pool_refusal.dart';
 import '../data/wallet_repository.dart';
 import '../theme/theme.dart';
 import '../widgets/asset_sheet.dart';
@@ -196,7 +197,7 @@ class _RescueFeeSheetState extends State<_RescueFeeSheet> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          _error = _pretty(e);
+          _error = rescueErrorText(e);
           _loading = false;
         });
       }
@@ -244,7 +245,7 @@ class _RescueFeeSheetState extends State<_RescueFeeSheet> {
             mnemonic: m, esploraUrl: Backend.esplora, txid: widget.tx.txid, feeRateSatKvb: rate, feeAsset: feeAsset);
       } else {
         pset = await core.buildCpfpTx(
-            mnemonic: m, esploraUrl: Backend.esplora, parentTxid: widget.tx.txid, feeRateSatKvb: rate, feeAsset: feeAsset);
+            mnemonic: m, esploraUrl: Backend.esplora, parentTxid: widget.tx.txid, feeRateSatKvb: rate, feeAsset: feeAsset, maxFee: null);
       }
       final signed = await core.signPset(mnemonic: m, pset: pset);
       final txid = await core.finalizeAndBroadcast(mnemonic: m, esploraUrl: Backend.esplora, pset: signed);
@@ -253,7 +254,7 @@ class _RescueFeeSheetState extends State<_RescueFeeSheet> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = _pretty(e);
+          _error = rescueErrorText(e);
         });
       }
     }
@@ -395,7 +396,7 @@ class _RescueReplaceSheetState extends State<_RescueReplaceSheet> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          _error = _pretty(e);
+          _error = rescueErrorText(e);
           _loading = false;
         });
       }
@@ -488,7 +489,7 @@ class _RescueReplaceSheetState extends State<_RescueReplaceSheet> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = _pretty(e);
+          _error = rescueErrorText(e);
         });
       }
     }
@@ -547,7 +548,11 @@ class _RescueReplaceSheetState extends State<_RescueReplaceSheet> {
   }
 }
 
-String _pretty(Object e) {
+/// What Rescue says when a bump, a replacement or a child cannot be made: a refusal as written (a
+/// step with a pool is never replaced here), else the network's answer in words.
+String rescueErrorText(Object e) {
+  final refused = refusalText(e);
+  if (refused != null) return refused;
   final s = e.toString().replaceFirst('Exception: ', '');
   final low = s.toLowerCase();
   if (low.contains('not enough additional fees') ||

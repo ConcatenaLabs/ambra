@@ -15,6 +15,10 @@ crate-type = ["cdylib", "staticlib", "lib"]
 # RBF/CPFP, non-confidential-as-first-class funds, staking) is compiled in.
 # Unlike lwk_bindings, which builds lwk_wollet with DEFAULT features (sequentia
 # OFF), this crate reaches those code paths.
+[features]
+# The app-facing functions on a regtest node's chain, for the node cases only; never in the app.
+test-chain = []
+
 [dependencies]
 log = "0.4"
 # esplora = the blocking EsploraClient (reqwest + rustls — cross-compiles to

@@ -1,0 +1,81 @@
+{
+  "note": {
+    "at": 3,
+    "coin": "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af:0",
+    "expiry": 5,
+    "kind": "join",
+    "pay": "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af",
+    "payIns": [
+      "2f5e8f2ab09e243adf9c649ee3da055b5d5741c82d06c1b7333e4cccb26155d5:1"
+    ],
+    "signer": "03719139abed1850fbf5c907c4bdb0bd66ba959b3d6d7108a95ebcbaeb3fc0a6fa",
+    "txid": "fbf751b426694af77eef559b408796e39d8df933cc84b0cf9bda691e52418ef6"
+  },
+  "phases": [
+    {
+      "inBlock": null,
+      "phase": "lost",
+      "read": {
+        "live": null,
+        "tip": 3,
+        "waiting": null
+      },
+      "spender": null,
+      "status": {
+        "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af": [
+          false,
+          false
+        ],
+        "fbf751b426694af77eef559b408796e39d8df933cc84b0cf9bda691e52418ef6": [
+          false,
+          false
+        ]
+      }
+    },
+    {
+      "inBlock": null,
+      "phase": "past",
+      "read": {
+        "live": null,
+        "tip": 5,
+        "waiting": null
+      },
+      "spender": null,
+      "status": {
+        "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af": [
+          false,
+          false
+        ],
+        "fbf751b426694af77eef559b408796e39d8df933cc84b0cf9bda691e52418ef6": [
+          false,
+          false
+        ]
+      }
+    },
+    {
+      "inBlock": true,
+      "phase": "drained",
+      "read": {
+        "live": null,
+        "tip": 6,
+        "waiting": null
+      },
+      "spender": "e9152e3b67310420d2d00e01872edb96601da24149ff00dc47e20541b9cc7caa",
+      "status": {
+        "b548fc0f303de135e0c7877b67ca33bf93dec629ffbd4e1c9db6f866c9d943af": [
+          false,
+          false
+        ],
+        "e9152e3b67310420d2d00e01872edb96601da24149ff00dc47e20541b9cc7caa": [
+          true,
+          true
+        ],
+        "fbf751b426694af77eef559b408796e39d8df933cc84b0cf9bda691e52418ef6": [
+          false,
+          false
+        ]
+      }
+    }
+  ],
+  "rule": "no rule"
+}

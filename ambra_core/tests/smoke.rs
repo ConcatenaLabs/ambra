@@ -25,7 +25,10 @@ fn sequentia_core_is_reachable() {
     // 3. A watch-only wallet builds and yields a non-confidential tb1 address by
     //    default (Sequentia testnet default), with the confidential tsqb1 form
     //    available as the opt-in private-receive path.
-    let wollet = build_wollet(&desc).expect("wollet");
+    // Built as the app builds it: with the staking key, whose coins are the wallet's own.
+    let staker = ambra_core::staker_hex(MNEMONIC).expect("staking key");
+    let wollet = build_wollet(&desc, &staker).expect("wollet");
+    assert!(wollet.staking_key_script().is_some(), "the staking key is part of the wallet");
     let addr = receive_address(&wollet, 0).expect("address");
     assert!(addr.starts_with("tb1"), "expected non-confidential tb1 address, got: {addr}");
     let caddr = confidential_receive_address(&wollet, 0).expect("confidential address");

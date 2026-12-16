@@ -101,10 +101,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FeeAsset dco_decode_box_autoadd_fee_asset(dynamic raw);
 
   @protected
+  JoinBuilt dco_decode_box_autoadd_join_built(dynamic raw);
+
+  @protected
+  JoinPlan dco_decode_box_autoadd_join_plan(dynamic raw);
+
+  @protected
+  StakeCoin dco_decode_box_autoadd_stake_coin(dynamic raw);
+
+  @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
 
   @protected
   BigInt dco_decode_box_autoadd_u_64(dynamic raw);
+
+  @protected
+  WaitingRecordInfo dco_decode_box_autoadd_waiting_record_info(dynamic raw);
 
   @protected
   BtcBalance dco_decode_btc_balance(dynamic raw);
@@ -143,6 +155,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DelegationRecord dco_decode_delegation_record(dynamic raw);
 
   @protected
+  DrainPlan dco_decode_drain_plan(dynamic raw);
+
+  @protected
   EnclaveDecodedInput dco_decode_enclave_decoded_input(dynamic raw);
 
   @protected
@@ -161,10 +176,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   double dco_decode_f_64(dynamic raw);
 
   @protected
+  FamilyJoin dco_decode_family_join(dynamic raw);
+
+  @protected
   FeeAsset dco_decode_fee_asset(dynamic raw);
 
   @protected
+  int dco_decode_i_32(dynamic raw);
+
+  @protected
   PlatformInt64 dco_decode_i_64(dynamic raw);
+
+  @protected
+  JoinBuilt dco_decode_join_built(dynamic raw);
+
+  @protected
+  JoinPlan dco_decode_join_plan(dynamic raw);
+
+  @protected
+  JoinSent dco_decode_join_sent(dynamic raw);
 
   @protected
   List<String> dco_decode_list_String(dynamic raw);
@@ -196,6 +226,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<EnclavePrevout> dco_decode_list_enclave_prevout(dynamic raw);
 
   @protected
+  List<FamilyJoin> dco_decode_list_family_join(dynamic raw);
+
+  @protected
+  List<MempoolStep> dco_decode_list_mempool_step(dynamic raw);
+
+  @protected
   Uint32List dco_decode_list_prim_u_32_strict(dynamic raw);
 
   @protected
@@ -214,7 +250,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<TxRow> dco_decode_list_tx_row(dynamic raw);
 
   @protected
+  List<WaitingRecordInfo> dco_decode_list_waiting_record_info(dynamic raw);
+
+  @protected
   LnNodeKeys dco_decode_ln_node_keys(dynamic raw);
+
+  @protected
+  MempoolStep dco_decode_mempool_step(dynamic raw);
 
   @protected
   String? dco_decode_opt_String(dynamic raw);
@@ -229,10 +271,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FeeAsset? dco_decode_opt_box_autoadd_fee_asset(dynamic raw);
 
   @protected
+  StakeCoin? dco_decode_opt_box_autoadd_stake_coin(dynamic raw);
+
+  @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
 
   @protected
   BigInt? dco_decode_opt_box_autoadd_u_64(dynamic raw);
+
+  @protected
+  WaitingRecordInfo? dco_decode_opt_box_autoadd_waiting_record_info(
+    dynamic raw,
+  );
 
   @protected
   OwnershipProof dco_decode_ownership_proof(dynamic raw);
@@ -244,10 +294,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PairingMessage dco_decode_pairing_message(dynamic raw);
 
   @protected
+  PoolThresholds dco_decode_pool_thresholds(dynamic raw);
+
+  @protected
   PsetFee dco_decode_pset_fee(dynamic raw);
 
   @protected
   Recipient dco_decode_recipient(dynamic raw);
+
+  @protected
+  (bool, bool) dco_decode_record_bool_bool(dynamic raw);
+
+  @protected
+  SendReady dco_decode_send_ready(dynamic raw);
+
+  @protected
+  SentRecord dco_decode_sent_record(dynamic raw);
 
   @protected
   SeqHtlcInfo dco_decode_seq_htlc_info(dynamic raw);
@@ -262,10 +324,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SignedMessage dco_decode_signed_message(dynamic raw);
 
   @protected
+  StakeCoin dco_decode_stake_coin(dynamic raw);
+
+  @protected
   StakeEntry dco_decode_stake_entry(dynamic raw);
 
   @protected
   StakerSignedMessage dco_decode_staker_signed_message(dynamic raw);
+
+  @protected
+  StakingStateRead dco_decode_staking_state_read(dynamic raw);
+
+  @protected
+  StepOutcome dco_decode_step_outcome(dynamic raw);
+
+  @protected
+  StepSent dco_decode_step_sent(dynamic raw);
 
   @protected
   TxRow dco_decode_tx_row(dynamic raw);
@@ -284,6 +358,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BigInt dco_decode_usize(dynamic raw);
+
+  @protected
+  WaitingRecordInfo dco_decode_waiting_record_info(dynamic raw);
 
   @protected
   WalletSync dco_decode_wallet_sync(dynamic raw);
@@ -360,10 +437,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FeeAsset sse_decode_box_autoadd_fee_asset(SseDeserializer deserializer);
 
   @protected
+  JoinBuilt sse_decode_box_autoadd_join_built(SseDeserializer deserializer);
+
+  @protected
+  JoinPlan sse_decode_box_autoadd_join_plan(SseDeserializer deserializer);
+
+  @protected
+  StakeCoin sse_decode_box_autoadd_stake_coin(SseDeserializer deserializer);
+
+  @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
   BigInt sse_decode_box_autoadd_u_64(SseDeserializer deserializer);
+
+  @protected
+  WaitingRecordInfo sse_decode_box_autoadd_waiting_record_info(
+    SseDeserializer deserializer,
+  );
 
   @protected
   BtcBalance sse_decode_btc_balance(SseDeserializer deserializer);
@@ -410,6 +501,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DelegationRecord sse_decode_delegation_record(SseDeserializer deserializer);
 
   @protected
+  DrainPlan sse_decode_drain_plan(SseDeserializer deserializer);
+
+  @protected
   EnclaveDecodedInput sse_decode_enclave_decoded_input(
     SseDeserializer deserializer,
   );
@@ -434,10 +528,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   double sse_decode_f_64(SseDeserializer deserializer);
 
   @protected
+  FamilyJoin sse_decode_family_join(SseDeserializer deserializer);
+
+  @protected
   FeeAsset sse_decode_fee_asset(SseDeserializer deserializer);
 
   @protected
+  int sse_decode_i_32(SseDeserializer deserializer);
+
+  @protected
   PlatformInt64 sse_decode_i_64(SseDeserializer deserializer);
+
+  @protected
+  JoinBuilt sse_decode_join_built(SseDeserializer deserializer);
+
+  @protected
+  JoinPlan sse_decode_join_plan(SseDeserializer deserializer);
+
+  @protected
+  JoinSent sse_decode_join_sent(SseDeserializer deserializer);
 
   @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
@@ -481,6 +590,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<FamilyJoin> sse_decode_list_family_join(SseDeserializer deserializer);
+
+  @protected
+  List<MempoolStep> sse_decode_list_mempool_step(SseDeserializer deserializer);
+
+  @protected
   Uint32List sse_decode_list_prim_u_32_strict(SseDeserializer deserializer);
 
   @protected
@@ -499,7 +614,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<TxRow> sse_decode_list_tx_row(SseDeserializer deserializer);
 
   @protected
+  List<WaitingRecordInfo> sse_decode_list_waiting_record_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   LnNodeKeys sse_decode_ln_node_keys(SseDeserializer deserializer);
+
+  @protected
+  MempoolStep sse_decode_mempool_step(SseDeserializer deserializer);
 
   @protected
   String? sse_decode_opt_String(SseDeserializer deserializer);
@@ -516,10 +639,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FeeAsset? sse_decode_opt_box_autoadd_fee_asset(SseDeserializer deserializer);
 
   @protected
+  StakeCoin? sse_decode_opt_box_autoadd_stake_coin(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
   BigInt? sse_decode_opt_box_autoadd_u_64(SseDeserializer deserializer);
+
+  @protected
+  WaitingRecordInfo? sse_decode_opt_box_autoadd_waiting_record_info(
+    SseDeserializer deserializer,
+  );
 
   @protected
   OwnershipProof sse_decode_ownership_proof(SseDeserializer deserializer);
@@ -531,10 +664,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PairingMessage sse_decode_pairing_message(SseDeserializer deserializer);
 
   @protected
+  PoolThresholds sse_decode_pool_thresholds(SseDeserializer deserializer);
+
+  @protected
   PsetFee sse_decode_pset_fee(SseDeserializer deserializer);
 
   @protected
   Recipient sse_decode_recipient(SseDeserializer deserializer);
+
+  @protected
+  (bool, bool) sse_decode_record_bool_bool(SseDeserializer deserializer);
+
+  @protected
+  SendReady sse_decode_send_ready(SseDeserializer deserializer);
+
+  @protected
+  SentRecord sse_decode_sent_record(SseDeserializer deserializer);
 
   @protected
   SeqHtlcInfo sse_decode_seq_htlc_info(SseDeserializer deserializer);
@@ -551,12 +696,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SignedMessage sse_decode_signed_message(SseDeserializer deserializer);
 
   @protected
+  StakeCoin sse_decode_stake_coin(SseDeserializer deserializer);
+
+  @protected
   StakeEntry sse_decode_stake_entry(SseDeserializer deserializer);
 
   @protected
   StakerSignedMessage sse_decode_staker_signed_message(
     SseDeserializer deserializer,
   );
+
+  @protected
+  StakingStateRead sse_decode_staking_state_read(SseDeserializer deserializer);
+
+  @protected
+  StepOutcome sse_decode_step_outcome(SseDeserializer deserializer);
+
+  @protected
+  StepSent sse_decode_step_sent(SseDeserializer deserializer);
 
   @protected
   TxRow sse_decode_tx_row(SseDeserializer deserializer);
@@ -577,13 +734,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt sse_decode_usize(SseDeserializer deserializer);
 
   @protected
+  WaitingRecordInfo sse_decode_waiting_record_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   WalletSync sse_decode_wallet_sync(SseDeserializer deserializer);
 
   @protected
   XchainSecret sse_decode_xchain_secret(SseDeserializer deserializer);
-
-  @protected
-  int sse_decode_i_32(SseDeserializer deserializer);
 
   @protected
   void sse_encode_AnyhowException(
@@ -670,10 +829,34 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_join_built(
+    JoinBuilt self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_join_plan(
+    JoinPlan self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_stake_coin(
+    StakeCoin self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_box_autoadd_u_64(BigInt self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_waiting_record_info(
+    WaitingRecordInfo self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_btc_balance(BtcBalance self, SseSerializer serializer);
@@ -730,6 +913,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_drain_plan(DrainPlan self, SseSerializer serializer);
+
+  @protected
   void sse_encode_enclave_decoded_input(
     EnclaveDecodedInput self,
     SseSerializer serializer,
@@ -760,10 +946,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_f_64(double self, SseSerializer serializer);
 
   @protected
+  void sse_encode_family_join(FamilyJoin self, SseSerializer serializer);
+
+  @protected
   void sse_encode_fee_asset(FeeAsset self, SseSerializer serializer);
 
   @protected
+  void sse_encode_i_32(int self, SseSerializer serializer);
+
+  @protected
   void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_join_built(JoinBuilt self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_join_plan(JoinPlan self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_join_sent(JoinSent self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
@@ -817,6 +1018,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_family_join(
+    List<FamilyJoin> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_mempool_step(
+    List<MempoolStep> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_prim_u_32_strict(
     Uint32List self,
     SseSerializer serializer,
@@ -847,7 +1060,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_tx_row(List<TxRow> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_waiting_record_info(
+    List<WaitingRecordInfo> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_ln_node_keys(LnNodeKeys self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_mempool_step(MempoolStep self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);
@@ -868,10 +1090,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_stake_coin(
+    StakeCoin? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_box_autoadd_u_64(BigInt? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_waiting_record_info(
+    WaitingRecordInfo? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_ownership_proof(
@@ -889,10 +1123,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_pool_thresholds(
+    PoolThresholds self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_pset_fee(PsetFee self, SseSerializer serializer);
 
   @protected
   void sse_encode_recipient(Recipient self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_record_bool_bool((bool, bool) self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_send_ready(SendReady self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_sent_record(SentRecord self, SseSerializer serializer);
 
   @protected
   void sse_encode_seq_htlc_info(SeqHtlcInfo self, SseSerializer serializer);
@@ -910,6 +1159,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_signed_message(SignedMessage self, SseSerializer serializer);
 
   @protected
+  void sse_encode_stake_coin(StakeCoin self, SseSerializer serializer);
+
+  @protected
   void sse_encode_stake_entry(StakeEntry self, SseSerializer serializer);
 
   @protected
@@ -917,6 +1169,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     StakerSignedMessage self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_staking_state_read(
+    StakingStateRead self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_step_outcome(StepOutcome self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_step_sent(StepSent self, SseSerializer serializer);
 
   @protected
   void sse_encode_tx_row(TxRow self, SseSerializer serializer);
@@ -937,13 +1201,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_usize(BigInt self, SseSerializer serializer);
 
   @protected
+  void sse_encode_waiting_record_info(
+    WaitingRecordInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_wallet_sync(WalletSync self, SseSerializer serializer);
 
   @protected
   void sse_encode_xchain_secret(XchainSecret self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_i_32(int self, SseSerializer serializer);
 }
 
 // Section: wire_class

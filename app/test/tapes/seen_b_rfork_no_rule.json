@@ -1,0 +1,400 @@
+{
+  "phases": [
+    {
+      "add": [
+        {
+          "at": 3,
+          "coin": "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0",
+          "expiry": 147,
+          "kind": "join",
+          "pay": "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12",
+          "payIns": [
+            "2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1"
+          ],
+          "signer": "03bbdfeaee4efa02f317ee12dd514b3fcefb185f604f188924e9c0b38d583133a5",
+          "txid": "75c1174c3bb3902322312eec8ebb87ca1a1399b27d1864a3f1e8407a3fbeee33"
+        }
+      ],
+      "inBlock": {
+        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12|2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1": false
+      },
+      "phase": "payment_held",
+      "read": {
+        "live": null,
+        "tip": 3,
+        "waiting": null
+      },
+      "spender": {
+        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0": null,
+        "2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1": "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12"
+      },
+      "status": {
+        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12": [
+          true,
+          false
+        ],
+        "75c1174c3bb3902322312eec8ebb87ca1a1399b27d1864a3f1e8407a3fbeee33": [
+          false,
+          false
+        ]
+      },
+      "steps": [
+        {
+          "coin": "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0",
+          "kind": "payment",
+          "payIns": [
+            "2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1"
+          ],
+          "signer": null,
+          "txid": "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12"
+        }
+      ]
+    },
+    {
+      "add": [
+        {
+          "at": 3,
+          "coin": "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0",
+          "expiry": 147,
+          "kind": "join",
+          "pay": "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12",
+          "payIns": [
+            "2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1"
+          ],
+          "signer": "038fe441513340f8a0209d12b983723275d4e4290398e4199f52378b2b72638cba",
+          "txid": "6ebfcbaf87b3c91787f9da115cd27e6959921bf588114934542524ee1c7720ca"
+        }
+      ],
+      "inBlock": {
+        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12|2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1": false
+      },
+      "phase": "again_lost",
+      "read": {
+        "live": null,
+        "tip": 3,
+        "waiting": null
+      },
+      "spender": {
+        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0": null,
+        "2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1": "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12"
+      },
+      "status": {
+        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12": [
+          true,
+          false
+        ],
+        "6ebfcbaf87b3c91787f9da115cd27e6959921bf588114934542524ee1c7720ca": [
+          false,
+          false
+        ],
+        "75c1174c3bb3902322312eec8ebb87ca1a1399b27d1864a3f1e8407a3fbeee33": [
+          false,
+          false
+        ]
+      },
+      "steps": [
+        {
+          "coin": "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0",
+          "kind": "payment",
+          "payIns": [
+            "2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1"
+          ],
+          "signer": null,
+          "txid": "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12"
+        }
+      ]
+    },
+    {
+      "add": [],
+      "inBlock": {},
+      "phase": "payment_left",
+      "read": {
+        "live": null,
+        "tip": 3,
+        "waiting": null
+      },
+      "spender": {
+        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0": null,
+        "2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1": null
+      },
+      "status": {
+        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12": [
+          false,
+          false
+        ],
+        "6ebfcbaf87b3c91787f9da115cd27e6959921bf588114934542524ee1c7720ca": [
+          false,
+          false
+        ],
+        "75c1174c3bb3902322312eec8ebb87ca1a1399b27d1864a3f1e8407a3fbeee33": [
+          false,
+          false
+        ]
+      },
+      "steps": []
+    },
+    {
+      "add": [
+        {
+          "at": 3,
+          "coin": "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0",
+          "expiry": 147,
+          "kind": "join",
+          "pay": "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12",
+          "payIns": [
+            "2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1"
+          ],
+          "signer": "031a17f4c1a36745f9af31ff5a3a395eb560f54f697beebc01f195dd1e6787afe0",
+          "txid": "88b215d298327779d065f1dc86e1920234979444fc13b6b888296157adc1a2b4"
+        }
+      ],
+      "inBlock": {
+        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12|2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1": true,
+        "88b215d298327779d065f1dc86e1920234979444fc13b6b888296157adc1a2b4|068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0": true
+      },
+      "phase": "joined_again",
+      "read": {
+        "live": {
+          "confirmed": true,
+          "signer": "031a17f4c1a36745f9af31ff5a3a395eb560f54f697beebc01f195dd1e6787afe0",
+          "txid": "88b215d298327779d065f1dc86e1920234979444fc13b6b888296157adc1a2b4",
+          "value": 100000,
+          "vout": 0
+        },
+        "tip": 4,
+        "waiting": null
+      },
+      "spender": {
+        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0": "88b215d298327779d065f1dc86e1920234979444fc13b6b888296157adc1a2b4",
+        "2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1": "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12"
+      },
+      "status": {
+        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12": [
+          true,
+          true
+        ],
+        "6ebfcbaf87b3c91787f9da115cd27e6959921bf588114934542524ee1c7720ca": [
+          false,
+          false
+        ],
+        "75c1174c3bb3902322312eec8ebb87ca1a1399b27d1864a3f1e8407a3fbeee33": [
+          false,
+          false
+        ],
+        "88b215d298327779d065f1dc86e1920234979444fc13b6b888296157adc1a2b4": [
+          true,
+          true
+        ]
+      },
+      "steps": []
+    },
+    {
+      "add": [
+        {
+          "at": 4,
+          "coin": "88b215d298327779d065f1dc86e1920234979444fc13b6b888296157adc1a2b4:0",
+          "expiry": 148,
+          "kind": "move",
+          "signer": "0220f587d6ec6324224432a84a3cf1e042c677493c4aa6ef225170b702e2cd17ad",
+          "txid": "0f404dbcbe959e7d14983d894588895b759dc994465b01f6b860eeefe371b96b"
+        }
+      ],
+      "inBlock": {
+        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12|2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1": true,
+        "0f404dbcbe959e7d14983d894588895b759dc994465b01f6b860eeefe371b96b|88b215d298327779d065f1dc86e1920234979444fc13b6b888296157adc1a2b4:0": true,
+        "88b215d298327779d065f1dc86e1920234979444fc13b6b888296157adc1a2b4|068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0": true
+      },
+      "phase": "moved",
+      "read": {
+        "live": {
+          "confirmed": true,
+          "signer": "0220f587d6ec6324224432a84a3cf1e042c677493c4aa6ef225170b702e2cd17ad",
+          "txid": "0f404dbcbe959e7d14983d894588895b759dc994465b01f6b860eeefe371b96b",
+          "value": 99174,
+          "vout": 0
+        },
+        "tip": 5,
+        "waiting": null
+      },
+      "spender": {
+        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0": "88b215d298327779d065f1dc86e1920234979444fc13b6b888296157adc1a2b4",
+        "2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1": "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12",
+        "88b215d298327779d065f1dc86e1920234979444fc13b6b888296157adc1a2b4:0": "0f404dbcbe959e7d14983d894588895b759dc994465b01f6b860eeefe371b96b"
+      },
+      "status": {
+        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12": [
+          true,
+          true
+        ],
+        "0f404dbcbe959e7d14983d894588895b759dc994465b01f6b860eeefe371b96b": [
+          true,
+          true
+        ],
+        "6ebfcbaf87b3c91787f9da115cd27e6959921bf588114934542524ee1c7720ca": [
+          false,
+          false
+        ],
+        "75c1174c3bb3902322312eec8ebb87ca1a1399b27d1864a3f1e8407a3fbeee33": [
+          false,
+          false
+        ],
+        "88b215d298327779d065f1dc86e1920234979444fc13b6b888296157adc1a2b4": [
+          true,
+          true
+        ]
+      },
+      "steps": []
+    },
+    {
+      "add": [],
+      "inBlock": {
+        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12|2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1": true,
+        "75c1174c3bb3902322312eec8ebb87ca1a1399b27d1864a3f1e8407a3fbeee33|068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0": true
+      },
+      "phase": "b_wins",
+      "read": {
+        "live": {
+          "confirmed": true,
+          "signer": "03bbdfeaee4efa02f317ee12dd514b3fcefb185f604f188924e9c0b38d583133a5",
+          "txid": "75c1174c3bb3902322312eec8ebb87ca1a1399b27d1864a3f1e8407a3fbeee33",
+          "value": 100000,
+          "vout": 0
+        },
+        "tip": 6,
+        "waiting": null
+      },
+      "spender": {
+        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0": "75c1174c3bb3902322312eec8ebb87ca1a1399b27d1864a3f1e8407a3fbeee33",
+        "2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1": "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12",
+        "88b215d298327779d065f1dc86e1920234979444fc13b6b888296157adc1a2b4:0": null
+      },
+      "status": {
+        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12": [
+          true,
+          true
+        ],
+        "0f404dbcbe959e7d14983d894588895b759dc994465b01f6b860eeefe371b96b": [
+          false,
+          false
+        ],
+        "6ebfcbaf87b3c91787f9da115cd27e6959921bf588114934542524ee1c7720ca": [
+          false,
+          false
+        ],
+        "75c1174c3bb3902322312eec8ebb87ca1a1399b27d1864a3f1e8407a3fbeee33": [
+          true,
+          true
+        ],
+        "88b215d298327779d065f1dc86e1920234979444fc13b6b888296157adc1a2b4": [
+          false,
+          false
+        ]
+      },
+      "steps": []
+    },
+    {
+      "add": [
+        {
+          "at": 6,
+          "coin": "75c1174c3bb3902322312eec8ebb87ca1a1399b27d1864a3f1e8407a3fbeee33:0",
+          "expiry": null,
+          "kind": "leave",
+          "signer": "03bbdfeaee4efa02f317ee12dd514b3fcefb185f604f188924e9c0b38d583133a5",
+          "txid": "780e562f1e0b4975221098f920687c7b67aec3da78e7ca62e1c4963947538323"
+        }
+      ],
+      "inBlock": {
+        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12|2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1": true,
+        "75c1174c3bb3902322312eec8ebb87ca1a1399b27d1864a3f1e8407a3fbeee33|068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0": true,
+        "780e562f1e0b4975221098f920687c7b67aec3da78e7ca62e1c4963947538323|75c1174c3bb3902322312eec8ebb87ca1a1399b27d1864a3f1e8407a3fbeee33:0": true
+      },
+      "phase": "left",
+      "read": {
+        "live": null,
+        "tip": 7,
+        "waiting": null
+      },
+      "spender": {
+        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0": "75c1174c3bb3902322312eec8ebb87ca1a1399b27d1864a3f1e8407a3fbeee33",
+        "2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1": "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12",
+        "75c1174c3bb3902322312eec8ebb87ca1a1399b27d1864a3f1e8407a3fbeee33:0": "780e562f1e0b4975221098f920687c7b67aec3da78e7ca62e1c4963947538323",
+        "88b215d298327779d065f1dc86e1920234979444fc13b6b888296157adc1a2b4:0": null
+      },
+      "status": {
+        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12": [
+          true,
+          true
+        ],
+        "0f404dbcbe959e7d14983d894588895b759dc994465b01f6b860eeefe371b96b": [
+          false,
+          false
+        ],
+        "6ebfcbaf87b3c91787f9da115cd27e6959921bf588114934542524ee1c7720ca": [
+          false,
+          false
+        ],
+        "75c1174c3bb3902322312eec8ebb87ca1a1399b27d1864a3f1e8407a3fbeee33": [
+          true,
+          true
+        ],
+        "780e562f1e0b4975221098f920687c7b67aec3da78e7ca62e1c4963947538323": [
+          true,
+          true
+        ],
+        "88b215d298327779d065f1dc86e1920234979444fc13b6b888296157adc1a2b4": [
+          false,
+          false
+        ]
+      },
+      "steps": []
+    },
+    {
+      "add": [],
+      "inBlock": {
+        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12|2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1": true,
+        "75c1174c3bb3902322312eec8ebb87ca1a1399b27d1864a3f1e8407a3fbeee33|068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0": true,
+        "780e562f1e0b4975221098f920687c7b67aec3da78e7ca62e1c4963947538323|75c1174c3bb3902322312eec8ebb87ca1a1399b27d1864a3f1e8407a3fbeee33:0": true
+      },
+      "phase": "later",
+      "read": {
+        "live": null,
+        "tip": 10,
+        "waiting": null
+      },
+      "spender": {
+        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0": "75c1174c3bb3902322312eec8ebb87ca1a1399b27d1864a3f1e8407a3fbeee33",
+        "2285ee98cfa426051dcb3c53e775ad4b3db65e62e7a0473ef0cfbca58dbda803:1": "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12",
+        "75c1174c3bb3902322312eec8ebb87ca1a1399b27d1864a3f1e8407a3fbeee33:0": "780e562f1e0b4975221098f920687c7b67aec3da78e7ca62e1c4963947538323",
+        "88b215d298327779d065f1dc86e1920234979444fc13b6b888296157adc1a2b4:0": null
+      },
+      "status": {
+        "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12": [
+          true,
+          true
+        ],
+        "0f404dbcbe959e7d14983d894588895b759dc994465b01f6b860eeefe371b96b": [
+          false,
+          false
+        ],
+        "6ebfcbaf87b3c91787f9da115cd27e6959921bf588114934542524ee1c7720ca": [
+          false,
+          false
+        ],
+        "75c1174c3bb3902322312eec8ebb87ca1a1399b27d1864a3f1e8407a3fbeee33": [
+          true,
+          true
+        ],
+        "780e562f1e0b4975221098f920687c7b67aec3da78e7ca62e1c4963947538323": [
+          true,
+          true
+        ],
+        "88b215d298327779d065f1dc86e1920234979444fc13b6b888296157adc1a2b4": [
+          false,
+          false
+        ]
+      },
+      "steps": []
+    }
+  ],
+  "rule": "no rule"
+}

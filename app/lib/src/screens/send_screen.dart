@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../rust/api.dart' as core;
+import '../data/pool_state.dart';
+import '../data/stake_words.dart';
 import '../data/api_client.dart';
 import '../data/ark_btc_service.dart';
 import '../data/asset_picker.dart';
@@ -24,6 +26,7 @@ import '../data/pay_code.dart';
 import '../data/price_service.dart';
 import '../data/seqln_keys.dart' as lnkeys;
 import '../data/subswap_service.dart' show bolt11AmountMsat;
+import '../data/send_request.dart';
 import '../data/wallet_cache.dart';
 import '../data/wallet_repository.dart';
 import '../theme/theme.dart';
@@ -37,6 +40,12 @@ import '../data/confidential_pay.dart';
 import '../data/on_chain_need.dart';
 import '../data/address_payments.dart';
 import '../data/pretty_error.dart';
+
+/// Whether a payment of [asset] to [addr] for [amount] (as typed) is the one Max set ([maxFor]):
+/// only for the asset the fee is paid in, and only while neither the address nor the amount has
+/// changed since. Such a payment is reviewed as Max's drain, with no change.
+bool isMaxPayment(String asset, ({String addr, String amount})? maxFor, String addr, String amount) =>
+    asset == SeqAssets.policy && maxFor != null && maxFor.addr == addr && maxFor.amount == amount;
 
 class SendTab extends StatefulWidget {
   const SendTab({super.key, this.isActive = false});
@@ -61,6 +70,52 @@ class _SendTabState extends State<SendTab> {
   bool _sendingInTree = false; // a payment to a receive code is on its way
   /// What the screen says while coins move out of the Ark for a confidential payment.
   String? _moveSay;
+
+  /// The Sequence token ready to send (in a block, or the wallet's own change) and arriving from
+  /// others ([core.sendReady]): the figure Max sends, less its fee. Null until read.
+  core.SendReady? _ready;
+
+  /// What Max filled: the address and the amount it set, and the drain behind them. The payment is
+  /// reviewed as that drain while both are unchanged.
+  ({String addr, String amount})? _maxFor;
+
+  bool get _isFeeAsset => _assetId == SeqAssets.policy;
+
+  /// Max: the drain of every coin behind the figure to the address entered, less the fee, the
+  /// amount read from the built transaction.
+  Future<void> _max() async {
+    final addr = _addr.text.trim();
+    if (addr.isEmpty) return _snack(DefaultWords.maxNeedsAddress);
+    if (isConfidentialAddress(addr)) return _snack(DefaultWords.maxInTheClear);
+    final rate = _rateFor(SeqAssets.policy);
+    if (rate == null) return _snack(DefaultWords.maxNoFee);
+    final m = await WalletRepository.instance.readMnemonic();
+    if (m == null) return;
+    try {
+      final plan = await core.buildDrainTx(
+          mnemonic: m, esploraUrl: Backend.esplora, address: addr, fee: feeAssetParam(SeqAssets.policy, rate));
+      if (!mounted) return;
+      final amount = formatAtoms(plan.amount.toString(), 8);
+      setState(() {
+        _amount.text = amount;
+        _maxFor = (addr: addr, amount: amount);
+      });
+    } catch (e) {
+      _snack(friendlyError(e));
+    }
+  }
+
+  /// Whether the payment on the form is the one Max set.
+  bool get _isMax => isMaxPayment(_assetId, _maxFor, _addr.text.trim(), _amount.text);
+
+  Future<void> _readReady() async {
+    final m = await WalletRepository.instance.readMnemonic();
+    if (m == null) return;
+    try {
+      final r = await core.sendReady(mnemonic: m, esploraUrl: Backend.esplora);
+      if (mounted) setState(() => _ready = r);
+    } catch (_) {/* the figure stays as last read */}
+  }
 
   /// The way chosen out of a receive code in the recipient field (its receive request,
   /// its ark address or its address), for the payment being reviewed; null when the field
@@ -161,6 +216,12 @@ class _SendTabState extends State<SendTab> {
     _btc = BtcState.instance.last; // show BTC at once if the Balance tab already scanned
     _loadCached(); // render the form from last-known balances at once
     _load(); // eager: load at launch (also reloads on activation)
+    SendRequest.instance.addListener(_onRequest);
+  }
+
+  /// A request while this tab is already shown; one made while it is not is taken when it opens.
+  void _onRequest() {
+    if (widget.isActive && SendRequest.instance.pending) unawaited(_allToSelf());
   }
 
   /// Show the send form instantly using the last-known balances (shared with the
@@ -182,11 +243,35 @@ class _SendTabState extends State<SendTab> {
     super.didUpdateWidget(oldWidget);
     // Re-sync when the tab is opened so newly-received assets are sendable
     // without restarting the app. Form fields are preserved across the reload.
-    if (widget.isActive && !oldWidget.isActive) _load();
+    if (widget.isActive && !oldWidget.isActive) {
+      if (SendRequest.instance.pending) {
+        unawaited(_allToSelf());
+      } else {
+        _load();
+      }
+    }
+  }
+
+  /// All of the wallet's tSEQ to its own address in the clear, as another screen asked: filled as
+  /// Max fills it, then the ordinary review.
+  Future<void> _allToSelf() async {
+    final to = SendRequest.instance.take();
+    if (to == null) return;
+    await _load();
+    if (!mounted) return;
+    setState(() {
+      _assetId = SeqAssets.policy;
+      _addr.text = to;
+      _amount.clear();
+      _maxFor = null;
+    });
+    await _max();
+    if (mounted && _isMax) await _review();
   }
 
   @override
   void dispose() {
+    SendRequest.instance.removeListener(_onRequest);
     _addr.dispose();
     _amount.dispose();
     _feeRateCtl.dispose();
@@ -263,6 +348,7 @@ class _SendTabState extends State<SendTab> {
         final rates = await ApiClient.feeRates();
         if (mounted && rates.isNotEmpty) setState(() => _feeRates = rates);
       } catch (_) {/* fee-rate list unavailable; the default fee still works */}
+      unawaited(_readReady());
       // Scan the parent chain concurrently; a BTC failure must not block sending
       // Sequentia assets, so it resolves to null on error.
       final btcF = () async {
@@ -575,6 +661,8 @@ class _SendTabState extends State<SendTab> {
     if (addr.isEmpty) return _snack('Enter a recipient address');
     if (atoms == null || atoms <= BigInt.zero) return _snack('Enter a valid amount');
     if (atoms >= (BigInt.one << 64)) return _snack('Amount is too large.'); // u64 FFI guard
+    // Max: reviewed as the drain it set, whatever the mode: every coin behind the figure, no change.
+    if (_isMax) return _reviewMax(addr, label.ticker);
     final notVested = _notVested(atoms);
     if (notVested != null) return _snack(notVested);
     final read = BigInt.tryParse(_selected?.atoms ?? '0') ?? BigInt.zero;
@@ -725,6 +813,49 @@ class _SendTabState extends State<SendTab> {
           onPressed: () => Clipboard.setData(ClipboardData(text: txid)),
         ),
       ));
+      _load();
+    }
+  }
+
+  /// Review + send Max: the drain of the coins behind the figure, the amount and the fee read from
+  /// the transaction built for the review.
+  Future<void> _reviewMax(String addr, String ticker) async {
+    final rate = _rateFor(SeqAssets.policy);
+    if (rate == null) return _snack(DefaultWords.maxNoFee);
+    final txid = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AmbraColors.panel,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(AmbraRadii.card))),
+      builder: (_) => _ReviewSheet(
+        address: addr,
+        assetId: SeqAssets.policy,
+        atoms: BigInt.zero,
+        ticker: ticker,
+        amountStr: _amount.text,
+        feeAsset: feeAssetParam(SeqAssets.policy, rate),
+        feeLabel: ticker,
+        feeRateSatKvb: null,
+        drain: true,
+        note: _addressNote(DefaultWords.arrivesNextBlock),
+        // Max read again at Review: when the drain pays another amount now, the field shows it.
+        onDrainAmount: (amount) {
+          if (!mounted) return;
+          setState(() {
+            _amount.text = amount;
+            _maxFor = (addr: addr, amount: amount);
+          });
+        },
+      ),
+    );
+    if (txid != null && mounted) {
+      final sent = _amount.text;
+      _addr.clear();
+      _amount.clear();
+      _maxFor = null;
+      ScaffoldMessenger.of(context).showSnackBar(ambraSnack(DevMode.instance.on
+          ? 'Sent · ${txid.substring(0, 16)}…'
+          : DefaultWords.sentThen(sent, ticker, DefaultWords.arrivesNextBlock)));
       _load();
     }
   }
@@ -1240,6 +1371,23 @@ class _SendTabState extends State<SendTab> {
               ),
               const SizedBox(height: 18),
               AmbraField(label: 'Amount (${_isBtc ? 'BTC' : label.ticker})', controller: _amount, hint: '0.0'),
+              if (_isFeeAsset && _ready != null) ...[
+                const SizedBox(height: 6),
+                Row(children: [
+                  Expanded(
+                    child: Text(
+                      [
+                        DefaultWords.sendReady(formatAtoms(_ready!.atoms.toString(), 8), label.ticker),
+                        if (_ready!.arriving > BigInt.zero)
+                          DefaultWords.sendArriving(formatAtoms(_ready!.arriving.toString(), 8), label.ticker),
+                      ].join(' '),
+                      key: const Key('send-ready'),
+                      style: AmbraText.sub,
+                    ),
+                  ),
+                  TextButton(key: const Key('send-max'), onPressed: _max, child: const Text(DefaultWords.max)),
+                ]),
+              ],
               const SizedBox(height: 18),
               if (_isRestricted) ...[
                 // Restricted (OpenAMP) assets move inside the enclave; the fee is
@@ -1347,7 +1495,14 @@ class _ReviewSheet extends StatefulWidget {
     this.note,
     this.extra = const [],
     this.dev,
+    this.drain = false,
+    this.onDrainAmount,
   });
+  /// Max: told the drain's amount when it is not the one the form shows.
+  final void Function(String amount)? onDrainAmount;
+  /// Max: the payment is the drain of the coins behind the Send screen's figure, its amount read
+  /// from the transaction built here.
+  final bool drain;
   /// Outputs beside the payment: a confidential payment's own output to the wallet.
   final List<core.Recipient> extra;
   /// A plain sentence over the figures (a receive code paid at its address, and why).
@@ -1367,6 +1522,26 @@ class _ReviewSheet extends StatefulWidget {
   State<_ReviewSheet> createState() => _ReviewSheetState();
 }
 
+/// Max's drain, as a test builds it (null: the core builds it).
+@visibleForTesting
+Future<core.DrainPlan> Function(String address, core.FeeAsset fee)? drainForTest;
+
+/// Max's review, for a widget test: [amountStr] is what the form shows.
+@visibleForTesting
+Widget maxReviewSheetForTest({required String amountStr, required void Function(String) onDrainAmount, required bool dev}) =>
+    _ReviewSheet(
+        address: 'tb1qtest',
+        assetId: SeqAssets.policy,
+        atoms: BigInt.zero,
+        ticker: 'tSEQ',
+        amountStr: amountStr,
+        feeAsset: core.FeeAsset(assetId: SeqAssets.policy, rate: BigInt.from(100000000)),
+        feeLabel: 'tSEQ',
+        feeRateSatKvb: null,
+        drain: true,
+        onDrainAmount: onDrainAmount,
+        dev: dev);
+
 /// The review of a payment on the chain from the wallet's own coins, for a widget test.
 @visibleForTesting
 Widget chainReviewSheetForTest({required String address, required String amountStr, required String ticker, required bool dev}) =>
@@ -1379,6 +1554,10 @@ class _ReviewSheetState extends State<_ReviewSheet> {
   String? _error;
   String? _pset; // built up front so the fee estimate is the exact tx we send
   core.PsetFee? _feeEst;
+  String? _drainAmount; // Max: what the built drain pays
+  bool _drainChanged = false; // Max: the coins behind the figure changed since Max was pressed
+
+  String get _amountStr => _drainAmount ?? widget.amountStr;
 
   @override
   void initState() {
@@ -1390,6 +1569,30 @@ class _ReviewSheetState extends State<_ReviewSheet> {
   /// the chosen asset), then reuse that exact PSET on confirm.
   Future<void> _prepare() async {
     try {
+      if (widget.drain) {
+        final test = drainForTest;
+        final core.DrainPlan plan;
+        if (test != null) {
+          plan = await test(widget.address, widget.feeAsset!);
+        } else {
+          final m = await WalletRepository.instance.readMnemonic();
+          if (m == null) throw Exception('wallet unavailable');
+          plan = await core.buildDrainTx(mnemonic: m, esploraUrl: Backend.esplora, address: widget.address, fee: widget.feeAsset!);
+        }
+        final amount = formatAtoms(plan.amount.toString(), 8);
+        if (amount != widget.amountStr) widget.onDrainAmount?.call(amount);
+        if (mounted) {
+          setState(() {
+            _pset = plan.pset;
+            // The drain's own fee, from the transaction built here.
+            _feeEst = core.PsetFee(assetId: widget.feeAsset!.assetId, atoms: plan.fee.toString());
+            _drainAmount = amount;
+            _drainChanged = amount != widget.amountStr;
+            _loading = false;
+          });
+        }
+        return;
+      }
       final m = await WalletRepository.instance.readMnemonic();
       if (m == null) throw Exception('wallet unavailable');
       final pset = await core.buildSendTx(
@@ -1452,10 +1655,11 @@ class _ReviewSheetState extends State<_ReviewSheet> {
       final txid = await core.finalizeAndBroadcast(mnemonic: m, esploraUrl: Backend.esplora, pset: signed);
       if (mounted) Navigator.pop(context, txid);
     } catch (e) {
+      final words = await _sendError(e, pset);
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = _pretty(e);
+          _error = words;
         });
       }
     }
@@ -1481,12 +1685,16 @@ class _ReviewSheetState extends State<_ReviewSheet> {
       child: Padding(
         padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Text(DefaultWords.review(widget.amountStr, widget.ticker), key: const Key('send-review-title'), style: AmbraText.h1),
+          Text(DefaultWords.review(_amountStr, widget.ticker), key: const Key('send-review-title'), style: AmbraText.h1),
           const SizedBox(height: 10),
           if (widget.note != null)
             Text(widget.note!, key: const Key('send-by-address-note'), style: AmbraText.sub)
           else
             const Text(DefaultWords.arrivesNextBlock, style: AmbraText.sub),
+          if (_drainChanged) ...[
+            const SizedBox(height: 8),
+            const Text(DefaultWords.maxAmountChanged, key: Key('send-max-changed'), style: AmbraText.sub),
+          ],
           const SizedBox(height: 18),
           AmbraCard(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -1520,6 +1728,10 @@ class _ReviewSheetState extends State<_ReviewSheet> {
         padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           const Text('Confirm payment', style: AmbraText.h1),
+          if (_drainChanged) ...[
+            const SizedBox(height: 10),
+            const Text(DefaultWords.maxAmountChanged, key: Key('send-max-changed'), style: AmbraText.sub),
+          ],
           if (widget.note != null) ...[
             const SizedBox(height: 10),
             Text(widget.note!, key: const Key('send-by-address-note'), style: AmbraText.sub),
@@ -1528,7 +1740,7 @@ class _ReviewSheetState extends State<_ReviewSheet> {
           AmbraCard(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             child: Column(children: [
-              _Row('Amount', '${widget.amountStr} ${widget.ticker}'),
+              _Row('Amount', '$_amountStr ${widget.ticker}'),
               _Row('To', widget.address, mono: true),
               _Row('Network', 'sequentia-testnet'),
               _Row('Fee paid in', widget.feeLabel),
@@ -1872,8 +2084,34 @@ class _Row extends StatelessWidget {
       );
 }
 
-String _pretty(Object e) {
+/// What a send's error says, as the Send tab shows it ([_pretty]). [heldStep]: the send spends a
+/// coin a live step with a pool stands on ([stepStandsOn]).
+String sendErrorText(Object e, {bool heldStep = false}) => _pretty(e, heldStep: heldStep);
+
+/// Whether the network refused a send for a transaction it already holds on the same coins.
+/// The core's one list of the node's words for it ([core.isConflictRefusal]), the Stake screen's too.
+bool _isConflict(String s) => core.isConflictRefusal(why: s);
+
+/// [_pretty] for a broadcast that failed: a conflict over a coin a held step with a pool stands on
+/// (the way out while that step waits) says so, naming the Stake screen.
+Future<String> _sendError(Object e, String pset) async {
+  var held = false;
+  if (_isConflict(e.toString())) {
+    try {
+      held = stepStandsOn(await PrefsNoteStore.open(), await core.psetSpends(pset: pset));
+    } catch (_) {}
+  }
+  return _pretty(e, heldStep: held);
+}
+
+String _pretty(Object e, {bool heldStep = false}) {
   final s = e.toString().replaceFirst('Exception: ', '');
+  if (_isConflict(s)) {
+    // Never "not enough funds": a step with a pool that the network holds, or the ordinary refusal.
+    if (heldStep) return StakeWords.sendHeldStep;
+    final p = plainErr(s);
+    return p.length > 200 ? '${p.substring(0, 200)}…' : p;
+  }
   if (s.toLowerCase().contains('insufficient') || s.contains('InsufficientFunds')) {
     return 'Not enough funds to cover the amount plus the network fee. Try a smaller amount.';
   }
