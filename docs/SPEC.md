@@ -269,17 +269,20 @@ Generated bindings live in `app/lib/src/rust/`; the Rust source of truth is
   read in force (`known_record`, a hint checked every time), the probes at the board's pools,
   the newest record in the wallet's own history, and the staking address's history newest first
   (`staking::KEY_HISTORY_PAGES` pages at most, finishing all transactions of an ended record's
-  block and verifying page anchors across page boundaries), each candidate followed forward
+  block, snapshotting `blocks/tip/hash` and `blocks/tip/height` before page 1 and verifying both
+  alongside page anchors before every multi-page return), each candidate followed forward
   along its own membership only (`staking::MEMBERSHIP_HOPS` steps at most, following unconfirmed
-  spends to the mempool tip); once a live record is verified, 50 or more unconfirmed
-  transactions at the staking `P2WPKH` address never block reading, moving or leaving (waiting
-  joins are still collected from the wallet's history and, on a best-effort basis, the staking
-  address's first mempool page), whereas with no live record 50 or more unconfirmed transactions
-  at the staking address, a `5xx` or malformed answer, a spender named by `/outspend` that `/tx`
-  cannot serve, or `staking::KEY_HISTORY_PAGES` reached on the fallback scan is an error, could
-  not read, never "in no pool"; a move or a leave of the live record waiting in the mempool
-  (`leaving` for a leave); every join of the
-  key waiting in the mempool (`joins`), never in force, each with its expiry; the statements
+  spends to the mempool tip); on the `404`/`405` fallback the confirmed history scan runs before
+  enforcing the 50-unconfirmed limit; once a live record is verified, neither 50 or more unconfirmed
+  transactions nor an unavailable or malformed first mempool page at the staking `P2WPKH` address
+  blocks reading, moving or leaving (waiting joins are discovered from the wallet's history and, on
+  a best-effort basis, the staking address's first mempool page), whereas with no live record 50 or
+  more unconfirmed transactions at the staking address, a `5xx` or malformed answer, a spender named
+  by `/outspend` that `/tx` cannot serve, or `staking::KEY_HISTORY_PAGES` reached on the fallback
+  scan is an error, could not read, never "in no pool"; a move or a leave of the live record waiting
+  in the mempool (`leaving` for a leave); waiting joins of the key discovered from the wallet's
+  history and, on a best-effort basis, the staking address's first mempool page (`joins`), never in
+  force, each with its expiry; the statements
   rule's height (`statements_from`, 0 where the chain has none); the tip, and the steps of this key the wallet holds that are not
   in a block yet and spend only its coins, `staking::mempool_steps`; an error is "could not
   read"), `tx_status` whether
@@ -299,8 +302,10 @@ Generated bindings live in `app/lib/src/rust/`; the Rust source of truth is
   bare-script signature, `staking::MAX_RECORD_SIG_SCRIPT`, never this wallet's key: nothing is
   signed for a review), `build_delegation_spend` (after Confirm: the move or leave of exactly
   that record, `txid:vout`, refused with `staking::STEP_CHANGED` unless it is still the record
-  in force, paying exactly the fee quoted, refused the same way when that no longer clears the
-  network's minimum at the rate now; signed the way the next block's height requires; refuses when the chain tip cannot
+  in force, paying exactly the fee quoted, refused the same way without returning or sending a
+  transaction when `fee_holds` rejects the built transaction against the network's minimum at the
+  rate now; on `STEP_CHANGED` the app re-reads and retries up to 3 times while the step remains
+  allowed; signed the way the next block's height requires; refuses when the chain tip cannot
   be read, and refuses, before signing, a move that would leave the record less than the dust
   floor and one move's fee; a leave pays the wallet's rate when the record holds it, else all
   above the dust floor down to the network's minimum, 100 reference atoms per 1000 vbytes, and

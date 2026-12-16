@@ -686,6 +686,80 @@ void main() {
       expect(portsMade, 1, reason: 'second tap while rates() loads must not start a second flow');
       expect(port.reviews, hasLength(1));
     });
+
+    testWidgets('Leave and Move stop cleanly at _maxAgainRetries (3) when canMoveOrLeave stays true and every quote throws STEP_CHANGED',
+        (tester) async {
+      FlutterSecureStorage.setMockInitialValues({'ambra.mnemonic': mnemonic});
+      SharedPreferences.setMockInitialValues({});
+      StakeHoldings.instance.debugSet([bondedStake], delegation: record(sig('aa')));
+      addTearDown(() {
+        debugPoolStepPort = null;
+        StakeHoldings.instance.clear();
+      });
+
+      // 1. Leave: readNow() keeps returning rowFour (canMoveOrLeave == true) while every quote
+      // throws STEP_CHANGED. Runs 1 initial attempt + 3 retries (_maxAgainRetries = 3) and stops.
+      final leavePort = _ScreenDelegatingPort(readings: [rowFour], failQuotes: 10);
+      debugPoolStepPort = (screen) => leavePort..attach(screen);
+
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: PoolSection(
+              key: const ValueKey('leaveRetryCap'),
+              plain: true,
+              autoLoad: false,
+              initialState: rowFour,
+              initialPoolSigners: [sig('aa'), sig('bb')],
+            ),
+          ),
+        ),
+      ));
+
+      await tester.tap(find.byKey(ValueKey('rowButton-${StakeWords.rowLeave}')));
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 4; i++) {
+        expect(find.text(StakeWords.stepChanged), findsOneWidget, reason: 'Leave notice dialog #${i + 1}');
+        await tester.tap(find.text(StakeWords.ok));
+        await tester.pumpAndSettle();
+      }
+      expect(find.text(StakeWords.stepChanged), findsNothing, reason: 'Leave stops cleanly at 3 retries');
+      expect(leavePort.quotes, 4, reason: '1 initial quote + 3 retries');
+      expect(leavePort.log.where((e) => e == 'read'), hasLength(4));
+      expect(leavePort.reviews, isEmpty);
+
+      // 2. Move: same steady canMoveOrLeave with every quote throwing STEP_CHANGED stops at 3 retries.
+      final movePort = _ScreenDelegatingPort(readings: [rowFour], failQuotes: 10);
+      debugPoolStepPort = (screen) => movePort..attach(screen);
+
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: PoolSection(
+              key: const ValueKey('moveRetryCap'),
+              plain: true,
+              autoLoad: false,
+              initialState: rowFour,
+              initialPoolSigners: [sig('aa'), sig('bb')],
+            ),
+          ),
+        ),
+      ));
+
+      await tester.tap(find.byKey(ValueKey('pool-${sig('bb').substring(0, 8)}')));
+      await tester.pump();
+      await tester.tap(find.byKey(ValueKey('rowButton-${StakeWords.rowMove}')));
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 4; i++) {
+        expect(find.text(StakeWords.stepChanged), findsOneWidget, reason: 'Move notice dialog #${i + 1}');
+        await tester.tap(find.text(StakeWords.ok));
+        await tester.pumpAndSettle();
+      }
+      expect(find.text(StakeWords.stepChanged), findsNothing, reason: 'Move stops cleanly at 3 retries');
+      expect(movePort.quotes, 4, reason: '1 initial quote + 3 retries');
+      expect(movePort.log.where((e) => e == 'read'), hasLength(4));
+      expect(movePort.reviews, isEmpty);
+    });
   });
 }
 

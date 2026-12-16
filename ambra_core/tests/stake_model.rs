@@ -85,12 +85,23 @@ struct Chain {
     reorg_on_chain_page: bool,
     /// Keep confirmed transactions within a block in forward insertion order on `/scripthash/:h/txs`.
     forward_within_block: bool,
+    /// Block hash served at `/block-height/0` (genesis).
+    genesis_hash: String,
+    /// Optional override `(scripthash, status, body)` for `/scripthash/:hash/txs`.
+    custom_scripthash_txs: Option<(String, u16, String)>,
+    /// Return HTTP 500 on `/blocks/tip/hash`.
+    fail_tip_hash: bool,
+    /// After serving page 1 of `/scripthash/:hash/txs`, replace the tip block at the same height
+    /// with a new block hash (keeping earlier blocks / the 25th-tx anchor intact), optionally
+    /// adding a confirmed Join `(controller, pool)` on the replacement chain.
+    reorg_after_page1: Option<(Vec<u8>, Option<Vec<u8>>)>,
 }
 
 impl Chain {
     /// A chain past its first block, as every real one is.
     fn new() -> Chain {
         let mut c = Chain::default();
+        c.genesis_hash = c.txid();
         let genesis_plus_one = c.txid();
         c.blocks.push(Block { hash: genesis_plus_one, txs: vec![] });
         c
@@ -394,7 +405,46 @@ impl Chain {
             self.reorg_on_chain_page = false;
             self.take_back();
         }
+        if let ["scripthash", hash, "txs"] = esplora_parts.as_slice() {
+            if let Some((target, code, body)) = &self.custom_scripthash_txs {
+                if *hash == target.as_str() {
+                    return (*code, body.clone());
+                }
+            }
+        }
         let (code, body) = self.answer_well(&esplora_parts);
+        if matches!(esplora_parts.as_slice(), ["scripthash", _, "txs"]) {
+            if let Some((controller, pool)) = self.reorg_after_page1.take() {
+                // Replace the tip block at the same height with a new block hash while keeping
+                // earlier blocks (and any 25th-tx anchor in them) untouched.
+                self.blocks.pop();
+                let new_hash = self.txid();
+                let mut txs = vec![];
+                if let Some(p) = pool {
+                    let coin = self.outside_coin();
+                    let pay = Tx {
+                        txid: self.txid(),
+                        ins: vec![coin],
+                        outs: vec![Out { spk: p2wpkh_script_pubkey(&controller), value: 100_000 }],
+                    };
+                    let rec = Tx {
+                        txid: self.txid(),
+                        ins: vec![(pay.txid.clone(), 0)],
+                        outs: vec![Out { spk: sequentia_delegation_script(&controller, &p), value: 99_000 }],
+                    };
+                    txs.push(pay);
+                    txs.push(rec);
+                } else {
+                    let coin = self.outside_coin();
+                    txs.push(Tx {
+                        txid: self.txid(),
+                        ins: vec![coin],
+                        outs: vec![Out { spk: p2wpkh_script_pubkey(&controller), value: 600 }],
+                    });
+                }
+                self.blocks.push(Block { hash: new_hash, txs });
+            }
+        }
         match (self.bad, esplora_parts.as_slice()) {
             (Some("no spent"), ["tx", _, "outspend", _]) => (200, json!({ "txid": "00" }).to_string()),
             (Some("not a list"), ["scripthash", _, ..]) => (200, json!({ "error": "busy" }).to_string()),
@@ -422,9 +472,18 @@ impl Chain {
     fn answer_well(&self, parts: &[&str]) -> (u16, String) {
         match parts {
             ["blocks", "tip", "height"] => (200, self.blocks.len().to_string()),
-            ["blocks", "tip", "hash"] => (200, self.blocks.last().unwrap().hash.clone()),
+            ["blocks", "tip", "hash"] => {
+                if self.fail_tip_hash {
+                    (500, "Internal Server Error".into())
+                } else {
+                    (200, self.blocks.last().unwrap().hash.clone())
+                }
+            }
             ["block-height", h] => {
                 let Ok(h) = h.parse::<usize>() else { return (404, "Not Found".into()) };
+                if h == 0 {
+                    return (200, self.genesis_hash.clone());
+                }
                 match h.checked_sub(1).and_then(|i| self.blocks.get(i)) {
                     Some(b) => (200, b.hash.clone()),
                     None => (404, "Block not found".into()),
@@ -595,12 +654,12 @@ fn check_with(
         let c = chain.lock().unwrap();
         let w = c.in_force(k);
         let s = w.as_ref().and_then(|r| c.spend_waiting(r));
-        // The explorer lists 50 of the staking address's transactions waiting at most: with
-        // `/delegation/<controller>` enabled, a live record is still always read; only `live == None`
-        // (or a `404` fallback explorer without probes/known) fails on >= 50 waiting transactions.
+        // The explorer lists 50 of the staking address's transactions waiting at most: once a live
+        // record is found (via `/delegation/<controller>`, hints/probes/history, or the fallback
+        // history scan), >= 50 waiting transactions never block reading; only `live == None` fails.
         let hash = staking::scripthash(&p2wpkh_script_pubkey(k));
         let crowded = c.mempool.iter().filter(|t| c.touches(t, &hash)).count() >= 50;
-        let may_fail = crowded && (w.is_none() || matches!(c.delegation, DelegationMode::Absent(_)));
+        let may_fail = crowded && w.is_none();
         (w, s, if own { c.wallet_history(k) } else { vec![] }, may_fail)
     };
     let got = read(url, k, known.clone(), history, probes);
@@ -920,9 +979,18 @@ fn an_answer_that_cannot_be_read_is_never_none() {
             }
             chain.lock().unwrap().bad = Some(bad);
             for (name, known) in [("remembers", known), ("restored", None)] {
-                let got = read(&url, &k, known, vec![], &pools[..1]);
+                let got = read(&url, &k, known.clone(), vec![], &pools[..1]);
                 println!("{mode:?}, {bad}, {name}: {got:?}");
-                assert!(matches!(got, Reading::Failed(_)), "{mode:?}, {bad}, {name}: could not read, never an answer: {got:?}");
+                if matches!(mode, DelegationMode::Absent(_)) && bad == "not a list" && name == "remembers" {
+                    // With `known` verified live via valid `/tx` + `/outspend`, only the best-effort
+                    // P2WPKH mempool page hits `/scripthash`, so the verified live record is returned.
+                    assert!(
+                        matches!(got, Reading::Stands { live: Some(ref l), .. } if Some(l.clone()) == known),
+                        "{mode:?}, {bad}, {name}: verified live record must survive best-effort P2WPKH failure: {got:?}"
+                    );
+                } else {
+                    assert!(matches!(got, Reading::Failed(_)), "{mode:?}, {bad}, {name}: could not read, never an answer: {got:?}");
+                }
             }
         }
     }
@@ -1172,6 +1240,11 @@ fn delegation_502_and_malformed_answers_return_err_never_not_in_pool() {
             json!({"controller": k_hex, "signer": null, "tip": {"height": 1, "hash": "zz".repeat(32)}}).to_string(),
             "non-hex tip.hash",
         ),
+        (
+            200,
+            json!({"controller": k_hex, "signer": null, "tip": {"height": 1, "hash": valid_hash.to_uppercase()}}).to_string(),
+            "uppercase tip.hash",
+        ),
     ];
     for (code, body, label) in bad_cases {
         let chain = Arc::new(Mutex::new(Chain::with_delegation(DelegationMode::Custom(code, body))));
@@ -1341,7 +1414,7 @@ fn stale_delegation_cache_after_fresh_join_or_leave() {
     let st_b = staking::read_staking(&url_b, &k, None, vec![], vec![])
         .expect("stale P1 right after confirmed Leave resolves cleanly without hitting 3,000-payout cap");
     assert!(st_b.live.is_none(), "membership ended at H + 1: {:?}", st_b.live);
-    assert!(chain_b.lock().unwrap().requests.len() <= 9, "resolved in constant requests");
+    assert!(chain_b.lock().unwrap().requests.len() <= 11, "resolved in constant requests");
 
     // If a new Join2 to P2 ALSO confirmed after Leave in the stale window, it is found!
     let j2 = {
@@ -1386,15 +1459,30 @@ fn stale_delegation_cache_after_fresh_join_or_leave() {
 fn strict_utxo_json_and_waiting_statement_vout() {
     let k = key(1);
     let p1 = key(71);
-    for bad_utxo in [
-        r#"{"error":"busy"}"#,
-        r#"[{}]"#,
-        r#"[{"txid":"aa","vout":0,"status":{"confirmed":false}}]"#,
-        r#"[{"txid":"aa","vout":0,"value":1000}]"#,
-        r#"[{"txid":"aa","vout":0,"value":1000,"status":{"confirmed":true}}]"#,
-    ] {
+    let valid_txid = "aa".repeat(32);
+    let upper_txid = "AA".repeat(32);
+    let short_txid = "aa".repeat(31);
+    let long_txid = "aa".repeat(33);
+    let bad_utxos = [
+        r#"{"error":"busy"}"#.to_string(),
+        r#"[{}]"#.to_string(),
+        format!(r#"[{{"txid":"{valid_txid}","vout":0,"status":{{"confirmed":false}}}}]"#),
+        format!(r#"[{{"txid":"{valid_txid}","vout":0,"value":1000}}]"#),
+        format!(r#"[{{"txid":"{valid_txid}","vout":0,"value":1000,"status":{{"confirmed":true}}}}]"#),
+        r#"[{"txid":"x","vout":0,"value":1000,"status":{"confirmed":true,"block_height":1}}]"#.to_string(),
+        r#"[{"txid":"x","vout":0,"value":1000,"status":{"confirmed":false}}]"#.to_string(),
+        r#"[{"txid":"../foo","vout":0,"value":1000,"status":{"confirmed":true,"block_height":1}}]"#.to_string(),
+        r#"[{"txid":"../foo","vout":0,"value":1000,"status":{"confirmed":false}}]"#.to_string(),
+        format!(r#"[{{"txid":"{upper_txid}","vout":0,"value":1000,"status":{{"confirmed":true,"block_height":1}}}}]"#),
+        format!(r#"[{{"txid":"{upper_txid}","vout":0,"value":1000,"status":{{"confirmed":false}}}}]"#),
+        format!(r#"[{{"txid":"{short_txid}","vout":0,"value":1000,"status":{{"confirmed":true,"block_height":1}}}}]"#),
+        format!(r#"[{{"txid":"{short_txid}","vout":0,"value":1000,"status":{{"confirmed":false}}}}]"#),
+        format!(r#"[{{"txid":"{long_txid}","vout":0,"value":1000,"status":{{"confirmed":true,"block_height":1}}}}]"#),
+        format!(r#"[{{"txid":"{long_txid}","vout":0,"value":1000,"status":{{"confirmed":false}}}}]"#),
+    ];
+    for bad_utxo in &bad_utxos {
         let chain = Arc::new(Mutex::new(Chain::with_delegation(DelegationMode::Absent(404))));
-        chain.lock().unwrap().custom_utxo = Some(bad_utxo.to_string());
+        chain.lock().unwrap().custom_utxo = Some(bad_utxo.clone());
         let url = serve(chain);
         let res = staking::read_staking(&url, &k, None, vec![], vec![p1.to_hex()]);
         assert!(res.is_err(), "bad /utxo {bad_utxo} must return Err, got {res:?}");
@@ -1537,6 +1625,244 @@ fn leave_floor_signature_margin_holds_for_longer_real_signature() {
     assert_eq!(quoted_100, 25);
     staking::build_delegation_spend_paying(&chain, &rec(100_000), &real_sk, None, reclaim_28, tip, &floor_rate, quoted_100)
         .expect("Confirm with the real key succeeds at NETWORK_FLOOR_KVB");
+}
+
+/// Once a live delegation record is verified, a failing or malformed best-effort
+/// `scripthash/{p2wpkh}/txs` page must NEVER fail `read_staking` or block Move/Leave.
+#[test]
+fn best_effort_p2wpkh_mempool_page_never_fails_verified_live_record() {
+    let k = key(1);
+    let p1 = key(82);
+    let p2wpkh_hash = staking::scripthash(&p2wpkh_script_pubkey(&k));
+    for mode in [DelegationMode::Enabled, DelegationMode::Absent(404)] {
+        for (code, body, label) in [
+            (500u16, "Internal Server Error".to_string(), "HTTP 500"),
+            (200u16, json!({"error": "busy"}).to_string(), "non-list JSON"),
+        ] {
+            let chain = Arc::new(Mutex::new(Chain::with_delegation(mode.clone())));
+            let url = format!("{}/api", serve(chain.clone()));
+            let joined = {
+                let mut c = chain.lock().unwrap();
+                let j = c.join(&k, &p1);
+                c.mine();
+                c.custom_scripthash_txs = Some((p2wpkh_hash.clone(), code, body));
+                j
+            };
+            let known = if matches!(mode, DelegationMode::Absent(_)) { Some(joined.clone()) } else { None };
+            let st = staking::read_staking(&url, &k, known, vec![], vec![])
+                .unwrap_or_else(|e| panic!("{mode:?} ({label}): best-effort P2WPKH page must not fail verified live record: {e}"));
+            assert_eq!(st.live.as_ref().map(|r| (r.txid.clone(), r.vout)), Some(joined));
+            assert_eq!(st.live.unwrap().signer, p1.to_hex());
+        }
+    }
+}
+
+/// Multi-page fallback history scan snapshots `(blocks/tip/hash, blocks/tip/height)` BEFORE page 1,
+/// fails strictly if `blocks/tip/hash` fails, and verifies tip + anchor before every page 2+ return
+/// (both `Ok(None)` and `Ok(Some(_))`).
+#[test]
+fn fallback_multipage_reorg_after_page1_and_failed_tip_hash_return_err() {
+    let k = key(1);
+    let p1 = key(83);
+
+    // (a) Same-height reorg right after page 1 that keeps the 25th-tx anchor intact in block 2
+    // while replacing block 3 with a newer Join: must return Err, never Ok(live: None).
+    let chain_reorg_join = Arc::new(Mutex::new(Chain::with_delegation(DelegationMode::Absent(404))));
+    let url_a = serve(chain_reorg_join.clone());
+    {
+        let mut c = chain_reorg_join.lock().unwrap();
+        c.payout(&k); // tx #25 (anchor), stays intact in block 2
+        c.mine();
+        for _ in 0..24 {
+            c.payout(&k); // txs #1..24 in block 3
+        }
+        c.mine();
+        c.reorg_after_page1 = Some((k.clone(), Some(p1.clone())));
+    }
+    let res_a = staking::read_staking(&url_a, &k, None, vec![], vec![]);
+    assert!(
+        res_a.is_err(),
+        "reorg after page 1 adding a newer Join above intact anchor must return Err, got {res_a:?}"
+    );
+
+    // (b) Failed `blocks/tip/hash` (HTTP 500) during a multi-page scan must return Err.
+    let chain_tip_500 = Arc::new(Mutex::new(Chain::with_delegation(DelegationMode::Absent(404))));
+    let url_b = serve(chain_tip_500.clone());
+    {
+        let mut c = chain_tip_500.lock().unwrap();
+        for _ in 0..25 {
+            c.payout(&k);
+        }
+        c.mine();
+        c.fail_tip_hash = true;
+    }
+    let res_b = staking::read_staking(&url_b, &k, None, vec![], vec![]);
+    assert!(
+        res_b.is_err(),
+        "HTTP 500 on blocks/tip/hash during multi-page scan must return Err, got {res_b:?}"
+    );
+
+    // (c) Same-height reorg right after page 1 when page 2 finds an InForce record: verify_paging
+    // runs before Ok(Some(_)) on page 2+ and returns Err.
+    let chain_reorg_inforce = Arc::new(Mutex::new(Chain::with_delegation(DelegationMode::Absent(404))));
+    let url_c = serve(chain_reorg_inforce.clone());
+    {
+        let mut c = chain_reorg_inforce.lock().unwrap();
+        c.join(&k, &p1); // on page 2 (block 2)
+        c.payout(&k);    // tx #25 anchor (block 2)
+        c.mine();
+        for _ in 0..24 {
+            c.payout(&k); // txs #1..24 (block 3)
+        }
+        c.mine();
+        c.reorg_after_page1 = Some((k.clone(), None));
+    }
+    let res_c = staking::read_staking(&url_c, &k, None, vec![], vec![]);
+    assert!(
+        res_c.is_err(),
+        "reorg after page 1 must fail verify_paging even on page 2 InForce return, got {res_c:?}"
+    );
+}
+
+/// On a `404`/`405` fallback explorer, confirmed P2WPKH history is scanned BEFORE checking the
+/// 50-unconfirmed limit so a confirmed Join on page 1 still succeeds under 60 unconfirmed dust txs,
+/// while no live record under 60 unconfirmed txs still fails with "too many transactions waiting".
+#[test]
+fn fallback_404_405_scans_confirmed_history_before_50_unconfirmed_refusal() {
+    let k = key(1);
+    let p1 = key(84);
+    for code in [404u16, 405u16] {
+        let chain = Arc::new(Mutex::new(Chain::with_delegation(DelegationMode::Absent(code))));
+        let url = serve(chain.clone());
+        let joined = {
+            let mut c = chain.lock().unwrap();
+            let j = c.join(&k, &p1);
+            c.mine();
+            for _ in 0..60 {
+                c.payout(&k);
+            }
+            j
+        };
+        let st = staking::read_staking(&url, &k, None, vec![], vec![])
+            .unwrap_or_else(|e| panic!("Absent({code}) with live join on page 1 + 60 unconfirmed dust must succeed: {e}"));
+        assert_eq!(st.live.as_ref().map(|r| (r.txid.clone(), r.vout)), Some(joined.clone()));
+
+        // After confirmed Leave (no live record), 60 unconfirmed dust txs still fail.
+        {
+            let mut c = chain.lock().unwrap();
+            c.mempool.clear();
+            c.leave(&joined);
+            c.mine();
+            for _ in 0..60 {
+                c.payout(&k);
+            }
+        }
+        let err = staking::read_staking(&url, &k, None, vec![], vec![])
+            .expect_err("Absent fallback with live == None and >= 50 unconfirmed txs must return Err");
+        assert!(err.to_string().contains("too many transactions waiting"), "{err}");
+    }
+}
+
+/// `/delegation/<controller>` validates `tip.hash` against `/block-height/0` even at `height: 0`
+/// (both `signer: null` and stale `signer: Some` after Leave) and requires lowercase 64-hex.
+#[test]
+fn delegation_tip_hash_validated_at_height_zero_and_lowercase_hex() {
+    let k = key(1);
+    let p1 = key(85);
+    let wrong_hash = "cd".repeat(32);
+
+    // (a) `signer: null` with `height: 0` and MATCHING genesis hash succeeds.
+    let chain_ok = Arc::new(Mutex::new(Chain::new()));
+    let url_ok = format!("{}/api", serve(chain_ok.clone()));
+    let joined = {
+        let mut c = chain_ok.lock().unwrap();
+        let ghash = c.genesis_hash.clone();
+        c.delegation = DelegationMode::Custom(
+            200,
+            json!({
+                "controller": k.to_hex(),
+                "signer": null,
+                "tip": { "height": 0, "hash": ghash },
+                "age_s": 0,
+            })
+            .to_string(),
+        );
+        let j = c.join(&k, &p1);
+        c.mine();
+        j
+    };
+    let st_ok = staking::read_staking(&url_ok, &k, None, vec![], vec![])
+        .expect("matching genesis hash at height 0 succeeds");
+    assert_eq!(st_ok.live.as_ref().map(|r| (r.txid.clone(), r.vout)), Some(joined));
+
+    // (b) `signer: null` with `height: 0` and MISMATCHED genesis hash returns Err.
+    let chain_bad_null = Arc::new(Mutex::new(Chain::new()));
+    let url_bad_null = format!("{}/api", serve(chain_bad_null.clone()));
+    chain_bad_null.lock().unwrap().delegation = DelegationMode::Custom(
+        200,
+        json!({
+            "controller": k.to_hex(),
+            "signer": null,
+            "tip": { "height": 0, "hash": wrong_hash },
+            "age_s": 0,
+        })
+        .to_string(),
+    );
+    assert!(
+        staking::read_staking(&url_bad_null, &k, None, vec![], vec![]).is_err(),
+        "mismatched genesis hash at height 0 (signer: null) must return Err"
+    );
+
+    // (c) Stale `signer: P1` with `height: 0` and MISMATCHED genesis hash after Leave returns Err.
+    let chain_bad_some = Arc::new(Mutex::new(Chain::new()));
+    let url_bad_some = format!("{}/api", serve(chain_bad_some.clone()));
+    {
+        let mut c = chain_bad_some.lock().unwrap();
+        let r = c.join(&k, &p1);
+        c.mine();
+        c.leave(&r);
+        c.mine();
+        c.delegation = DelegationMode::Custom(
+            200,
+            json!({
+                "controller": k.to_hex(),
+                "signer": p1.to_hex(),
+                "tip": { "height": 0, "hash": wrong_hash },
+                "age_s": 0,
+            })
+            .to_string(),
+        );
+    }
+    assert!(
+        staking::read_staking(&url_bad_some, &k, None, vec![], vec![]).is_err(),
+        "mismatched genesis hash at height 0 (stale signer: Some) must return Err"
+    );
+
+    // (d) Uppercase `tip.hash` with a live `signer: Some(p1)` (where `block_hash_at` is not called)
+    // must still be rejected by `parse_delegation_answer`.
+    let chain_upper = Arc::new(Mutex::new(Chain::new()));
+    let url_upper = format!("{}/api", serve(chain_upper.clone()));
+    {
+        let mut c = chain_upper.lock().unwrap();
+        c.join(&k, &p1);
+        c.mine();
+        let h = c.blocks.len() as u32;
+        let upper_hash = c.blocks.last().unwrap().hash.to_uppercase();
+        c.delegation = DelegationMode::Custom(
+            200,
+            json!({
+                "controller": k.to_hex(),
+                "signer": p1.to_hex(),
+                "tip": { "height": h, "hash": upper_hash },
+                "age_s": 0,
+            })
+            .to_string(),
+        );
+    }
+    assert!(
+        staking::read_staking(&url_upper, &k, None, vec![], vec![]).is_err(),
+        "uppercase tip.hash must be rejected by parse_delegation_answer"
+    );
 }
 
 #[test]

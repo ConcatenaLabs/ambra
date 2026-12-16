@@ -1872,6 +1872,21 @@ enum DelegationRoute {
     Absent,
 }
 
+fn is_lower_hex64(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn chain_tip_snapshot(esplora_url: &str) -> Result<(String, u32)> {
+    let tip_hash = get_text(esplora_url, "blocks/tip/hash")?;
+    if !is_lower_hex64(&tip_hash) {
+        return Err(anyhow!("the explorer's tip hash is invalid"));
+    }
+    let tip_height = get_text(esplora_url, "blocks/tip/height")?
+        .parse::<u32>()
+        .map_err(|_| anyhow!("the explorer's tip height is not a number"))?;
+    Ok((tip_hash, tip_height))
+}
+
 fn parse_delegation_answer(v: &serde_json::Value, controller_hex: &str) -> Result<DelegationAnswer> {
     let obj = v.as_object().ok_or_else(|| anyhow!("the explorer's delegation answer is not an object"))?;
     if obj.get("controller").and_then(|c| c.as_str()) != Some(controller_hex) {
@@ -1889,7 +1904,7 @@ fn parse_delegation_answer(v: &serde_json::Value, controller_hex: &str) -> Resul
     let tip_hash = tip
         .get("hash")
         .and_then(|h| h.as_str())
-        .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        .filter(|h| is_lower_hex64(h))
         .ok_or_else(|| anyhow!("the explorer's delegation answer has no tip hash"))?
         .to_string();
     if let Some(age) = obj.get("age_s") {
@@ -1983,23 +1998,22 @@ fn unspent_waiting_tip(
 
 /// Scan the staking address's confirmed history newest first down to `min_height` (inclusive;
 /// `None`: the whole history), checking every join at the same block height before stopping on an
-/// ended membership, and corroborating page anchors across page boundaries.
+/// ended membership, and corroborating page anchors and the pre-page-1 chain tip snapshot across
+/// page boundaries before every multi-page return.
 fn scan_key_history_for_live(
     esplora_url: &str,
     controller: &[u8],
     hash: &str,
     first_page: Vec<serde_json::Value>,
     min_height: Option<u32>,
+    tip_before: (String, u32),
 ) -> Result<Option<(DelegationRecord, Option<MempoolSpend>)>> {
-    let mut tip_before: Option<(Option<String>, u32)> = None;
     let mut page = first_page;
     let mut pages = 1usize;
     let mut ended_height: Option<u32> = None;
     let mut prev_anchor: Option<(String, u32, Option<String>)> = None;
 
-    let verify_paging = |prev_anchor: &Option<(String, u32, Option<String>)>,
-                         tip_before: &Option<(Option<String>, u32)>|
-     -> Result<()> {
+    let verify_paging = |prev_anchor: &Option<(String, u32, Option<String>)>| -> Result<()> {
         if let Some((anchor_txid, anchor_h, anchor_hash)) = prev_anchor {
             let ltx = tx_json(esplora_url, anchor_txid)?
                 .ok_or_else(|| anyhow!("history page anchor {anchor_txid} vanished"))?;
@@ -2012,14 +2026,9 @@ fn scan_key_history_for_live(
                 }
             }
         }
-        if let Some((th, height_before)) = tip_before {
-            if let Some(th) = th {
-                if get_text(esplora_url, "blocks/tip/hash")? != *th {
-                    return Err(anyhow!("the chain tip changed across history pages"));
-                }
-            } else if tip_height(esplora_url) != *height_before {
-                return Err(anyhow!("the chain tip height changed across history pages"));
-            }
+        let (hash_now, height_now) = chain_tip_snapshot(esplora_url)?;
+        if hash_now != tip_before.0 || height_now != tip_before.1 {
+            return Err(anyhow!("the chain tip changed across history pages"));
         }
         Ok(())
     };
@@ -2042,7 +2051,12 @@ fn scan_key_history_for_live(
             }
             for (_, join) in records_in_tx(tx, controller) {
                 match membership_from(esplora_url, controller, &join)? {
-                    Membership::InForce(r, s) => return Ok(Some((r, s))),
+                    Membership::InForce(r, s) => {
+                        if pages > 1 {
+                            verify_paging(&prev_anchor)?;
+                        }
+                        return Ok(Some((r, s)));
+                    }
                     Membership::Ended(_) => {
                         ended_height = Some(ended_height.map_or(tx_h, |eh| eh.max(tx_h)));
                     }
@@ -2053,14 +2067,13 @@ fn scan_key_history_for_live(
             }
         }
         if stop_cleanly || confirmed < 25 {
-            verify_paging(&prev_anchor, &tip_before)?;
+            if pages > 1 {
+                verify_paging(&prev_anchor)?;
+            }
             return Ok(None);
         }
         if pages >= KEY_HISTORY_PAGES {
             return Err(refusal(HISTORY_TOO_LONG));
-        }
-        if tip_before.is_none() {
-            tip_before = Some((get_text(esplora_url, "blocks/tip/hash").ok(), tip_height(esplora_url)));
         }
         let anchor = last_confirmed.ok_or_else(|| anyhow!("a history page with no transaction in a block"))?;
         let (next_page, _) = raw_history_page(esplora_url, &format!("scripthash/{hash}/txs/chain/{}", anchor.0))?;
@@ -2222,9 +2235,7 @@ fn find_where_it_stands(
                             ans.tip_height
                         ));
                     };
-                    if ans.tip_height > 0
-                        && block_hash_at(esplora_url, ans.tip_height).ok().as_deref() != Some(ans.tip_hash.as_str())
-                    {
+                    if block_hash_at(esplora_url, ans.tip_height).ok().as_deref() != Some(ans.tip_hash.as_str()) {
                         return Err(anyhow!("the explorer's delegation map names a replaced block"));
                     }
                     if let Some((txid, vout)) = known {
@@ -2244,23 +2255,31 @@ fn find_where_it_stands(
                             }
                         }
                     }
-                    let (first_txs, unconfirmed) = load_p2wpkh_first(&mut p2wpkh_page, &mut waiting)?;
                     if live.is_none() {
-                        live = scan_key_history_for_live(esplora_url, controller, &p2wpkh_hash, first_txs, Some(eh))?;
-                    }
-                    if live.is_none() && unconfirmed >= 50 {
-                        return Err(anyhow!("the staking address has too many transactions waiting to read them all"));
+                        let tip_before = chain_tip_snapshot(esplora_url)?;
+                        let (first_txs, unconfirmed) = load_p2wpkh_first(&mut p2wpkh_page, &mut waiting)?;
+                        live = scan_key_history_for_live(
+                            esplora_url,
+                            controller,
+                            &p2wpkh_hash,
+                            first_txs,
+                            Some(eh),
+                            tip_before,
+                        )?;
+                        if live.is_none() && unconfirmed >= 50 {
+                            return Err(anyhow!("the staking address has too many transactions waiting to read them all"));
+                        }
+                    } else if need_waiting {
+                        let _ = load_p2wpkh_first(&mut p2wpkh_page, &mut waiting);
                     }
                 } else if need_waiting {
                     // Live record verified: read waiting joins on a best-effort basis without
-                    // letting 50+ unconfirmed stranger dust txs block Move or Leave.
-                    let _ = load_p2wpkh_first(&mut p2wpkh_page, &mut waiting)?;
+                    // letting an unavailable/malformed page or 50+ unconfirmed dust txs block Move or Leave.
+                    let _ = load_p2wpkh_first(&mut p2wpkh_page, &mut waiting);
                 }
             }
             None => {
-                if ans.tip_height > 0
-                    && block_hash_at(esplora_url, ans.tip_height).ok().as_deref() != Some(ans.tip_hash.as_str())
-                {
+                if block_hash_at(esplora_url, ans.tip_height).ok().as_deref() != Some(ans.tip_hash.as_str()) {
                     return Err(anyhow!("the explorer's delegation map names a replaced block"));
                 }
                 if let Some((txid, vout)) = known {
@@ -2280,18 +2299,22 @@ fn find_where_it_stands(
                         }
                     }
                 }
-                let (first_txs, unconfirmed) = load_p2wpkh_first(&mut p2wpkh_page, &mut waiting)?;
                 if live.is_none() {
+                    let tip_before = chain_tip_snapshot(esplora_url)?;
+                    let (first_txs, unconfirmed) = load_p2wpkh_first(&mut p2wpkh_page, &mut waiting)?;
                     live = scan_key_history_for_live(
                         esplora_url,
                         controller,
                         &p2wpkh_hash,
                         first_txs,
                         Some(ans.tip_height.saturating_add(1)),
+                        tip_before,
                     )?;
-                }
-                if live.is_none() && unconfirmed >= 50 {
-                    return Err(anyhow!("the staking address has too many transactions waiting to read them all"));
+                    if live.is_none() && unconfirmed >= 50 {
+                        return Err(anyhow!("the staking address has too many transactions waiting to read them all"));
+                    }
+                } else if need_waiting {
+                    let _ = load_p2wpkh_first(&mut p2wpkh_page, &mut waiting);
                 }
             }
         },
@@ -2353,13 +2376,21 @@ fn find_where_it_stands(
             // 4. The staking address's history: first page for waiting joins, and when `live` is
             // still unknown, the full confirmed history newest first.
             if live.is_none() {
+                let tip_before = chain_tip_snapshot(esplora_url)?;
                 let (first_txs, unconfirmed) = load_p2wpkh_first(&mut p2wpkh_page, &mut waiting)?;
-                if unconfirmed >= 50 {
+                live = scan_key_history_for_live(
+                    esplora_url,
+                    controller,
+                    &p2wpkh_hash,
+                    first_txs,
+                    None,
+                    tip_before,
+                )?;
+                if live.is_none() && unconfirmed >= 50 {
                     return Err(anyhow!("the staking address has too many transactions waiting to read them all"));
                 }
-                live = scan_key_history_for_live(esplora_url, controller, &p2wpkh_hash, first_txs, None)?;
             } else if need_waiting {
-                let _ = load_p2wpkh_first(&mut p2wpkh_page, &mut waiting)?;
+                let _ = load_p2wpkh_first(&mut p2wpkh_page, &mut waiting);
             }
         }
     }
@@ -3265,8 +3296,8 @@ fn parse_scripthash_utxos(list: &serde_json::Value) -> Result<Vec<Utxo>> {
         let txid = u
             .get("txid")
             .and_then(|v| v.as_str())
-            .filter(|t| !t.is_empty())
-            .ok_or_else(|| anyhow!("a coin in the explorer's list has no txid"))?
+            .filter(|t| is_lower_hex64(t))
+            .ok_or_else(|| anyhow!("a coin in the explorer's list has an invalid txid"))?
             .to_string();
         let vout = u
             .get("vout")
@@ -4488,12 +4519,16 @@ mod tests {
         .unwrap();
         assert!(ok_none.signer.is_none());
 
+        let upper_hash = "AA".repeat(32);
+        let short_hash = "aa".repeat(31);
+        let long_hash = "aa".repeat(33);
         for bad in [
             serde_json::json!([]),
             serde_json::json!({"controller": sig, "signer": null, "tip": {"height": 1, "hash": hash}}),
             serde_json::json!({"controller": ctrl, "tip": {"height": 1, "hash": hash}}),
             serde_json::json!({"controller": ctrl, "signer": "0211", "tip": {"height": 1, "hash": hash}}),
             serde_json::json!({"controller": ctrl, "signer": null, "tip": {"height": 1, "hash": "12"}}),
+            serde_json::json!({"controller": ctrl, "signer": null, "tip": {"height": 1, "hash": upper_hash}}),
             serde_json::json!({"controller": ctrl, "signer": null, "tip": {"height": 1, "hash": hash}, "age_s": -1}),
         ] {
             assert!(parse_delegation_answer(&bad, &ctrl).is_err(), "{bad}");
@@ -4514,6 +4549,16 @@ mod tests {
             serde_json::json!([{"txid": hash, "vout": 0, "status": {"confirmed": false}}]),
             serde_json::json!([{"txid": hash, "vout": 0, "value": 1}]),
             serde_json::json!([{"txid": hash, "vout": 0, "value": 1, "status": {"confirmed": true}}]),
+            serde_json::json!([{"txid": "x", "vout": 0, "value": 1, "status": {"confirmed": true, "block_height": 10}}]),
+            serde_json::json!([{"txid": "x", "vout": 0, "value": 1, "status": {"confirmed": false}}]),
+            serde_json::json!([{"txid": "../foo", "vout": 0, "value": 1, "status": {"confirmed": true, "block_height": 10}}]),
+            serde_json::json!([{"txid": "../foo", "vout": 0, "value": 1, "status": {"confirmed": false}}]),
+            serde_json::json!([{"txid": upper_hash, "vout": 0, "value": 1, "status": {"confirmed": true, "block_height": 10}}]),
+            serde_json::json!([{"txid": upper_hash, "vout": 0, "value": 1, "status": {"confirmed": false}}]),
+            serde_json::json!([{"txid": short_hash, "vout": 0, "value": 1, "status": {"confirmed": true, "block_height": 10}}]),
+            serde_json::json!([{"txid": short_hash, "vout": 0, "value": 1, "status": {"confirmed": false}}]),
+            serde_json::json!([{"txid": long_hash, "vout": 0, "value": 1, "status": {"confirmed": true, "block_height": 10}}]),
+            serde_json::json!([{"txid": long_hash, "vout": 0, "value": 1, "status": {"confirmed": false}}]),
         ] {
             assert!(parse_scripthash_utxos(&bad_utxos).is_err(), "{bad_utxos}");
         }
