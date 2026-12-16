@@ -59,6 +59,8 @@ class AmbraSecretStorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                 ({ result.success(value) })
             } catch (e: NotReady) {
                 ({ result.error("not_ready", e.message, null) })
+            } catch (e: CommitPending) {
+                ({ result.error("commit_pending", e.message, null) })
             } catch (e: StoreUnavailable) {
                 ({ result.error("unavailable", e.message, null) })
             } catch (e: Refused) {
@@ -213,7 +215,11 @@ class AmbraSecretStorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                 // only where the store holds exactly their bytes. The marker is Dart's, after this.
                 val s = current()
                 s.commit(emptyMap(), listOf("ambra.mnemonic", "ambra.lock.enabled"))
-                KeptFiles.removeKept(s, AndroidReader.files(context))
+                try {
+                    KeptFiles.removeKept(s, AndroidReader.files(context))
+                } catch (e: Exception) {
+                    throw CommitPending("an earlier file could not be removed yet: ${e.javaClass.simpleName}")
+                }
             }
             "pluginFileCount" -> AndroidReader.bytes(context).size
             "pluginFingerprints" -> AndroidReader.files(context).mapValues { fingerprint(readOrNull(it.value)) }

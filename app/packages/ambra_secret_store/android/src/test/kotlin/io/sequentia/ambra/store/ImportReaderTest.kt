@@ -264,4 +264,43 @@ class ImportReaderTest {
         assertEquals("ambra.node.origin", u.name)
         assertEquals("the key file does not parse", u.why)
     }
+
+    @Test fun non_string_readable_entries_strip_the_prefix_and_stay_unmoved() {
+        val xml = "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n" +
+            "    <boolean name=\"${prefix}ambra.mnemonic\" value=\"true\" />\n" +
+            "    <int name=\"${prefix}ambra.dex.placed\" value=\"1\" />\n" +
+            "    <boolean name=\"plain_other\" value=\"false\" />\n</map>\n"
+        val doc = PluginFiles.parse(xml.toByteArray())!!
+        val got = ImportReader.read(doc, null, null).map { it as Found.Unread }.associateBy { it.storedName }
+        val phrase = got.getValue("${prefix}ambra.mnemonic")
+        assertEquals("ambra.mnemonic", phrase.name)
+        assertFalse(phrase.esp)
+        assertFalse(phrase.moved)
+        assertTrue(phrase.mayBePhrase)
+
+        val orders = got.getValue("${prefix}ambra.dex.placed")
+        assertEquals("ambra.dex.placed", orders.name)
+        assertFalse(orders.esp)
+        assertFalse(orders.moved)
+        assertFalse(orders.mayBePhrase)
+
+        val other = got.getValue("plain_other")
+        assertEquals("plain_other", other.name)
+        assertTrue(other.esp)
+        assertTrue(other.moved)
+        assertTrue(other.mayBePhrase)
+    }
+
+    @Test fun invalid_or_odd_length_hex_keysets_map_to_KeysetsUnread() {
+        val f = fixture(esp = mapOf("ambra.mnemonic" to "p"), readable = emptyMap())
+        for (key in listOf(PluginFormat.KEY_KEYSET, PluginFormat.VALUE_KEYSET)) {
+            val validHex = f.entries.getValue(key)
+            for (bad in listOf("no", "zzzz", "+100", "-100", "a", "abc", validHex + "a")) {
+                try {
+                    EspDecoder(f.entries + (key to bad), f.master)
+                    fail("accepted bad keyset hex '$bad' for $key")
+                } catch (_: KeysetsUnread) {}
+            }
+        }
+    }
 }

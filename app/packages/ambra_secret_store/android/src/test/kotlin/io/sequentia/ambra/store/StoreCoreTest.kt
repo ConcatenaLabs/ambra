@@ -541,4 +541,85 @@ class StoreCoreTest {
         assertFalse(root.importing())
         assertEquals(emptyList<Int>(), root.dirs(Kind.STAGING))
     }
+
+    @Test fun a_failed_pending_apply_closes_the_opening_and_subsequent_operations_fail() {
+        // Case 1: corrupt journal (finishCommit throws StoreUnavailable) on both open() and an already-open store.
+        val dir1 = newDir()
+        val keys1 = MemKeys()
+        EnvelopeStore(dir1, "a1", keys1).apply { create(); write("a", "1".toByteArray()) }
+        val alreadyOpen = EnvelopeStore(dir1, "a1", keys1).apply { open() }
+        assertTrue(alreadyOpen.isOpen)
+        File(dir1, EnvelopeStore.JOURNAL_FILE).writeBytes(ByteArray(32) { 9 })
+
+        val fresh = EnvelopeStore(dir1, "a1", keys1)
+        try {
+            fresh.open()
+            fail("opened with a corrupt journal")
+        } catch (_: StoreUnavailable) {}
+        assertFalse(fresh.isOpen)
+
+        assertEquals(Read.Unavailable, alreadyOpen.read("a"))
+        assertFalse(alreadyOpen.isOpen)
+        // Even after the corrupt journal is removed from disk, the closed opening stays closed and refuses calls.
+        File(dir1, EnvelopeStore.JOURNAL_FILE).delete()
+        assertFalse(alreadyOpen.isOpen)
+        assertEquals(Read.Unavailable, alreadyOpen.read("a"))
+        for (op in listOf<() -> Unit>(
+            { alreadyOpen.write("a", "2".toByteArray()) },
+            { alreadyOpen.delete("a") },
+            { alreadyOpen.entries() },
+            { alreadyOpen.commit(mapOf("a" to "2".toByteArray()), emptyList()) },
+        )) {
+            try {
+                op()
+                fail("operated on an opening closed by a failed pending() apply")
+            } catch (_: StoreUnavailable) {}
+        }
+
+        // Case 2: I/O failure during pending() apply on an already-open store also closes the opening.
+        val dir2 = newDir()
+        val keys2 = MemKeys()
+        EnvelopeStore(dir2, "a1", keys2).apply { create(); write("x", "old".toByteArray()) }
+        val open2 = EnvelopeStore(dir2, "a1", keys2).apply { open() }
+        val writer = EnvelopeStore(dir2, "a1", keys2, step = {
+            if (it == "journal written") throw RuntimeException("cut after journal")
+        }).apply { open() }
+        try {
+            writer.commit(mapOf("x" to "new".toByteArray()), emptyList())
+        } catch (_: Exception) {}
+        dir2.setWritable(false)
+        try {
+            try {
+                open2.write("y", "1".toByteArray())
+                fail("wrote while pending journal could not be applied")
+            } catch (_: StoreUnavailable) {}
+            assertFalse(open2.isOpen)
+        } finally {
+            dir2.setWritable(true)
+        }
+        assertFalse(open2.isOpen)
+        assertEquals(Read.Unavailable, open2.read("x"))
+        try {
+            open2.write("y", "1".toByteArray())
+            fail("wrote on a closed opening after dir became writable again")
+        } catch (_: StoreUnavailable) {}
+    }
+
+    @Test fun a_commit_failing_during_apply_throws_CommitPending_and_recovers_on_reopen() {
+        val dir = newDir()
+        val keys = MemKeys()
+        EnvelopeStore(dir, "a1", keys).apply { create(); write("a", "1".toByteArray()) }
+        var afterJournal = false
+        val dying = EnvelopeStore(dir, "a1", keys, step = {
+            if (afterJournal) throw java.io.IOException("apply write failed")
+            if (it == "journal written") afterJournal = true
+        }).apply { open() }
+        try {
+            dying.commit(mapOf("a" to "2".toByteArray()), emptyList())
+            fail("commit did not throw on apply failure")
+        } catch (_: CommitPending) {}
+        assertFalse(dying.isOpen)
+        val reopened = EnvelopeStore(dir, "a1", keys).apply { open() }
+        assertEquals("2", reopened.read("a").text())
+    }
 }

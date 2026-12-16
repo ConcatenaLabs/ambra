@@ -16,6 +16,9 @@ enum SecretStoreError {
   /// The keystore gives no key, the unwrap fails, the check value does not open, or a file does not read.
   unavailable,
 
+  /// A journal commit is on disk, and applying its changes did not finish: the next open finishes it.
+  commitPending,
+
   /// The value's file exists and does not open under a key whose check value does.
   damaged,
 
@@ -79,6 +82,7 @@ abstract final class SecretStore {
       final error = switch (e.code) {
         'no_store' => SecretStoreError.noStore,
         'unavailable' => SecretStoreError.unavailable,
+        'commit_pending' => SecretStoreError.commitPending,
         'damaged' => SecretStoreError.damaged,
         'refused' => SecretStoreError.refused,
         'not_ready' => SecretStoreError.notReady,

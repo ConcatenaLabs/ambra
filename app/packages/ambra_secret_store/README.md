@@ -27,7 +27,8 @@ the phone, so the app can bring it over.
 - **Several changes as one commit.** `commit` writes a journal of every write and delete (sealed, synced,
   read back, renamed: the rename is the commit), applies it, then removes it. Every read, write, listing
   and commit of any opening first applies a journal it finds, under the lock; a kill leaves all of the
-  changes or none, and one that cannot be applied leaves the store *unavailable*, never half-applied.
+  changes or none, and one that cannot be applied leaves that opening closed and the store *unavailable*
+  (`commit` answers *commit pending* when its journal is already on disk), never half-applied.
 - **One lock.** A process-wide lock and, inside it, an exclusive file lock on `secret_store/lock`, so
   neither two engines nor two processes interleave. While `secret_store/importing` exists, every call
   but the import's own is answered *not ready*.

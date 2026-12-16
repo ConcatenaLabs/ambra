@@ -48,7 +48,10 @@ sealed class Read {
 }
 
 /** The store cannot be used: no key, the unwrap fails, the check value does not open, or a file or a listing does not read. */
-class StoreUnavailable(message: String) : Exception(message)
+open class StoreUnavailable(message: String) : Exception(message)
+
+/** A journal commit is on disk, and applying its changes did not finish: the next open applies it whole. */
+class CommitPending(message: String) : StoreUnavailable(message)
 
 /** A write or a delete over a value that read as damaged or unavailable in this process. */
 class Refused(message: String) : Exception(message)
@@ -233,7 +236,15 @@ class EnvelopeStore(
             data.write(nb)
         }
         data.flush()
-        writeFile(JOURNAL_FILE, seal(dk, JOURNAL_FILE, out.toByteArray()))
+        try {
+            writeFile(JOURNAL_FILE, seal(dk, JOURNAL_FILE, out.toByteArray()))
+        } catch (e: Exception) {
+            if (File(dir, JOURNAL_FILE).exists()) {
+                dataKey = null
+                throw CommitPending("a commit could not be finished: ${e.javaClass.simpleName}")
+            }
+            throw e
+        }
         step("journal written")
         try {
             finishCommit()
@@ -241,8 +252,7 @@ class EnvelopeStore(
             // Committed but not all applied: this opening is closed, so nothing reads a half-applied state;
             // the next opening applies the journal again.
             dataKey = null
-            if (e is StoreUnavailable) throw e
-            throw StoreUnavailable("a commit could not be finished: ${e.javaClass.simpleName}")
+            throw CommitPending("a commit could not be finished: ${e.javaClass.simpleName}")
         }
     }
 

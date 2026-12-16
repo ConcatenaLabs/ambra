@@ -186,6 +186,8 @@ class EspDecoder(entries: Map<String, String>, masterKey: Aead) {
             throw KeysetsUnread("the keysets do not open: ${e.javaClass.simpleName}")
         } catch (e: java.io.IOException) {
             throw KeysetsUnread("the keysets do not parse: ${e.javaClass.simpleName}")
+        } catch (e: IllegalArgumentException) {
+            throw KeysetsUnread("the keysets do not parse: ${e.javaClass.simpleName}")
         }
     }
 
@@ -209,7 +211,15 @@ class EspDecoder(entries: Map<String, String>, masterKey: Aead) {
     }
 
     companion object {
-        fun hex(s: String): ByteArray = ByteArray(s.length / 2) { i -> s.substring(2 * i, 2 * i + 2).toInt(16).toByte() }
+        fun hex(s: String): ByteArray {
+            if (s.length % 2 != 0) throw IllegalArgumentException("odd-length hex")
+            return ByteArray(s.length / 2) { i ->
+                val hi = Character.digit(s[2 * i], 16)
+                val lo = Character.digit(s[2 * i + 1], 16)
+                if (hi < 0 || lo < 0) throw IllegalArgumentException("not hex")
+                ((hi shl 4) or lo).toByte()
+            }
+        }
     }
 }
 
@@ -311,7 +321,9 @@ object ImportReader {
             }
         }
         for ((stored, value) in doc.others) {
-            out += Found.Unread(stored, stored, esp = !stored.startsWith(prefix), raw = value, mayBePhrase = true, why = "not a string entry")
+            val isEsp = !stored.startsWith(prefix)
+            val name = if (isEsp) stored else stored.removePrefix(prefix)
+            out += Found.Unread(name, stored, esp = isEsp, raw = value, mayBePhrase = isEsp || name == PHRASE, why = "not a string entry", moved = isEsp)
         }
         return out
     }
