@@ -259,7 +259,12 @@ bool _wellTyped(Map<String, dynamic> n) {
 }
 
 Future<void> _writeNotes(NoteStore notes, List<Map<String, dynamic>> list) async {
-  await notes.set(kPoolNotesKey, list.isEmpty ? null : jsonEncode(list));
+  if (list.isEmpty) {
+    if (notes.get(kLastRecordKey) != null) await notes.set(kLastRecordKey, null);
+    await notes.set(kPoolNotesKey, null);
+    return;
+  }
+  await notes.set(kPoolNotesKey, jsonEncode(list));
   if (notes.get(kLastRecordKey) != null) await notes.set(kLastRecordKey, null);
 }
 
@@ -459,7 +464,10 @@ Future<void> clearNotesForKey(NoteStore notes, String key) async {
   }
   final kept = [for (final n in list) if (n['key'] != key) n];
   if (kept.length != list.length) {
-    await notes.set(kPoolNotesKey, kept.isEmpty ? null : jsonEncode(kept));
+    final value = kept.isNotEmpty
+        ? jsonEncode(kept)
+        : (notes.get(kLastRecordKey) != null ? '[]' : null);
+    await notes.set(kPoolNotesKey, value);
   }
 }
 

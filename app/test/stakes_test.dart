@@ -1,6 +1,9 @@
 import 'dart:async';
 
+import 'package:ambra/src/data/app_store.dart';
+import 'package:ambra/src/data/leaf_service.dart';
 import 'package:ambra/src/data/stakes.dart';
+import 'package:ambra/src/data/wallet_cache.dart';
 import 'package:ambra/src/data/wallet_switch.dart';
 import 'package:ambra/src/rust/api.dart' as core;
 import 'package:ambra/src/screens/stake_screen.dart';
@@ -259,7 +262,147 @@ void main() {
       expect(h.idleAsked, isFalse);
       expect(h.generation, greaterThan(genBefore));
     });
+
+    test('expectedGen mismatch on refresh and setDelegation returns without reading, mutating, or notifying', () async {
+      final h = StakeHoldings.instance;
+      final t0 = DateTime.utc(2026, 12, 16, 14, 0);
+      StakeHoldings.clock = () => t0;
+
+      final listCalls = <String>[];
+      final delegCalls = <String>[];
+      StakeHoldings.debugListStakes = (mnemonic) async {
+        listCalls.add(mnemonic);
+        return [entry(txid: '11' * 32)];
+      };
+      StakeHoldings.debugFindDelegation = (mnemonic) async {
+        delegCalls.add(mnemonic);
+        return core.DelegationRecord(
+          txid: '22' * 32,
+          vout: 0,
+          value: BigInt.from(100000),
+          signer: '02${'33' * 32}',
+          confirmed: true,
+        );
+      };
+
+      final staleGen = h.generation;
+      h.clear();
+
+      var notifications = 0;
+      void listener() => notifications++;
+      h.addListener(listener);
+      addTearDown(() => h.removeListener(listener));
+
+      await h.refresh('phrase-a', force: true, expectedGen: staleGen);
+      expect(listCalls, isEmpty, reason: 'stale expectedGen must not start listStakes');
+      expect(delegCalls, isEmpty, reason: 'stale expectedGen must not start findDelegation');
+      expect(h.stakes, isEmpty);
+      expect(h.delegation, isNull);
+      expect(h.delegationAt, isNull);
+      expect(h.readAt, isNull);
+      expect(h.error, isNull);
+      expect(notifications, 0);
+
+      final staleRecord = core.DelegationRecord(
+        txid: '44' * 32,
+        vout: 0,
+        value: BigInt.from(200000),
+        signer: '02${'55' * 32}',
+        confirmed: true,
+      );
+      h.setDelegation(staleRecord, expectedGen: staleGen);
+      expect(h.delegation, isNull);
+      expect(h.delegationAt, isNull);
+      expect(notifications, 0);
+
+      // Matching expectedGen proceeds normally for both refresh and setDelegation.
+      final currentGen = h.generation;
+      await h.refresh('phrase-b', force: true, readDelegation: false, expectedGen: currentGen);
+      expect(listCalls, ['phrase-b']);
+      expect(h.stakes.map((s) => s.txid), ['11' * 32]);
+      expect(h.readAt, t0);
+      expect(notifications, 1);
+
+      h.setDelegation(staleRecord, expectedGen: currentGen);
+      expect(h.delegation?.txid, '44' * 32);
+      expect(h.delegationAt, t0);
+      expect(notifications, 2);
+    });
+
+    testWidgets('StakesSection._load drops stale wallet refresh when clear() runs mid-load', (tester) async {
+      final h = StakeHoldings.instance;
+      final savedStore = AppStore.instance;
+      final phraseGate = Completer<String?>();
+      AppStore.instance = _DelayedReadStore({'ambra.mnemonic': phraseGate.future});
+      addTearDown(() => AppStore.instance = savedStore);
+
+      final listCalls = <String>[];
+      StakeHoldings.debugListStakes = (mnemonic) async {
+        listCalls.add(mnemonic);
+        return [entry(txid: 'aa' * 32)];
+      };
+
+      await tester.pumpWidget(
+        const MaterialApp(home: Scaffold(body: SingleChildScrollView(child: StakesSection(autoLoad: true)))),
+      );
+      await tester.pump();
+
+      // Wallet switches while _load() is still awaiting readMnemonic().
+      h.clear();
+      phraseGate.complete('phrase-a');
+      await tester.pumpAndSettle();
+
+      expect(listCalls, isEmpty, reason: 'stale StakesSection._load must not refresh for the replaced wallet');
+      expect(h.stakes, isEmpty);
+      expect(h.readAt, isNull);
+    });
+
+    test('forgetOpenWallet() still clears StakeHoldings and WalletCache when LeafService.forget() throws', () async {
+      final h = StakeHoldings.instance;
+      h.debugSet(
+        [entry(txid: 'dd' * 32)],
+        delegation: core.DelegationRecord(
+          txid: 'ee' * 32,
+          vout: 0,
+          value: BigInt.from(100000),
+          signer: '02${'22' * 32}',
+          confirmed: true,
+        ),
+      );
+      h.idleAsked = true;
+      await WalletCache.saveBtc('77777');
+      final genBefore = h.generation;
+
+      // With open == true in a host test without FFI init, LeafService.forget() -> leavesClose() throws.
+      LeafService.instance.open = true;
+      addTearDown(() => LeafService.instance.open = false);
+
+      try {
+        await forgetOpenWallet();
+      } catch (_) {}
+
+      expect(h.stakes, isEmpty, reason: 'StakeHoldings must clear even when LeafService.forget() throws');
+      expect(h.delegation, isNull);
+      expect(h.delegationAt, isNull);
+      expect(h.readAt, isNull);
+      expect(h.idleAsked, isFalse);
+      expect(h.generation, greaterThan(genBefore));
+      expect(await WalletCache.loadBtc(), isNull, reason: 'WalletCache must still clear after an earlier step throws');
+    });
   });
+}
+
+class _DelayedReadStore implements AppStore {
+  _DelayedReadStore(this._reads);
+  final Map<String, Future<String?>> _reads;
+  @override
+  Future<String?> read(String name) => _reads[name] ?? Future.value(null);
+  @override
+  Future<void> write(String name, String value) async {}
+  @override
+  Future<void> delete(String name) async {}
+  @override
+  Future<void> setAside(String name) async {}
 }
 
 /// The screen's port for a stake's step whose rates are held until the test lets them go: what it

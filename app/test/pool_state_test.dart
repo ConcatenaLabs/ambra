@@ -292,6 +292,69 @@ void main() {
       expect(notes.get(kPoolNotesKey), isNull);
     });
 
+    test('clearNotesForKey writes empty JSON list to kPoolNotesKey when another key still owns kLastRecordKey', () async {
+      final otherKey = sig('77');
+      final notes = MapNoteStore();
+      await noteSent(notes, key: kKey, txid: 'b1', expiry: 600, kind: 'join', signer: sig('bb'), coin: 'pb:0');
+      final legacyOther = jsonEncode({
+        'key': otherKey,
+        'txid': 'legacy-a',
+        'kind': 'join',
+        'signer': sig('aa'),
+        'coin': 'legacy-coin:0',
+      });
+      notes.v[kLastRecordKey] = legacyOther;
+
+      await clearNotesForKey(notes, kKey);
+
+      expect(notes.get(kLastRecordKey), legacyOther, reason: 'other key legacy entry stays untouched');
+      expect(notes.get(kPoolNotesKey), '[]', reason: 'explicit empty list prevents falling back to shadowed kLastRecordKey');
+      expect(stepStandsOn(notes, ['legacy-coin:0']), isFalse, reason: 'shadowed legacy note must never resurrect');
+      final otherState = await readPoolState(
+        key: otherKey,
+        read: () async => st(tip: 200),
+        status: (_) async => (false, false),
+        spender: (_, _) async => null,
+        spentInBlock: (_, _, _) async => false,
+        notes: notes,
+      );
+      expect(otherState.row, PoolRow.notInPool);
+    });
+
+    test('pruning the last note in readPoolState removes kLastRecordKey before kPoolNotesKey', () async {
+      final notes = _OrderedFailNoteStore();
+      notes.v[kPoolNotesKey] = jsonEncode([
+        {
+          'key': kKey,
+          'txid': 'old1',
+          'kind': 'join',
+          'signer': sig('aa'),
+          'coin': 'c1:0',
+          'ended': {'by': 'old1', 'at': 100},
+        }
+      ]);
+      final staleLegacy = jsonEncode({'key': kKey, 'txid': 'legacy1', 'kind': 'join', 'signer': sig('aa'), 'coin': 'leg:0'});
+      notes.v[kLastRecordKey] = staleLegacy;
+
+      // If removing kLastRecordKey fails while pruning to empty, kPoolNotesKey must stay intact so legacy never resurrects.
+      notes.failOnKey = kLastRecordKey;
+      final failed = await readWith(st(tip: 100 + kEndedKeptBlocks + 5), notes: notes, status: (true, true));
+      expect(failed.row, PoolRow.couldNotRead);
+      expect(notes.get(kPoolNotesKey), isNotNull, reason: 'kPoolNotesKey must not be removed before kLastRecordKey');
+      expect(notes.get(kLastRecordKey), staleLegacy);
+
+      // On retry without failure, kLastRecordKey is removed strictly before kPoolNotesKey.
+      notes.failOnKey = null;
+      notes.writeOrder.clear();
+      final pruned = await readWith(st(tip: 100 + kEndedKeptBlocks + 5), notes: notes, status: (true, true));
+      expect(pruned.row, PoolRow.notInPool);
+      expect(notes.writeOrder.indexOf(kLastRecordKey), greaterThanOrEqualTo(0));
+      expect(notes.writeOrder.indexOf(kPoolNotesKey), greaterThanOrEqualTo(0));
+      expect(notes.writeOrder.indexOf(kLastRecordKey), lessThan(notes.writeOrder.indexOf(kPoolNotesKey)));
+      expect(notes.get(kLastRecordKey), isNull);
+      expect(notes.get(kPoolNotesKey), isNull);
+    });
+
     test('a leave held while the lookups still show the membership: leaving, no step', () async {
       final notes = MapNoteStore();
       await noteSent(notes, key: kKey, txid: 'l1', kind: 'leave', signer: sig('aa'), at: 90, coin: '${'r1' * 32}:0');

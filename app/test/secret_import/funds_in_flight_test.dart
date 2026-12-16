@@ -18,6 +18,7 @@ import 'package:ambra/src/data/subasset_buy_service.dart';
 import 'package:ambra/src/data/subasset_sell_service.dart';
 import 'package:ambra/src/data/subswap_service.dart';
 import 'package:ambra/src/data/trade_slots.dart';
+import 'package:ambra/src/data/wallet_cache.dart';
 import 'package:ambra/src/data/wallet_repository.dart';
 import 'package:ambra/src/data/xchain_swap_service.dart';
 import 'package:ambra/src/data/xr_swap_service.dart';
@@ -821,7 +822,23 @@ void main() {
       expect(afterLegacyA.get(kPoolNoticeKey), keyA);
       expect((jsonDecode(afterLegacyA.get(kPoolNotesKey)!) as List).cast<Map<String, dynamic>>(), [walletANote]);
 
-      // (e) A prefs failure inside clearNotesForKey still finishes hasWallet = false and restart() cleanly.
+      // (e) When stakerKeyOf returns null, removal still finishes and preserves other wallets' pool notes.
+      storeMem[StoreNames.phrase] = kPhraseB;
+      WalletRepository.instance.hasWallet = true;
+      WalletRepository.stakerKeyOf = (_) async => null;
+      await prefs.setString(kPoolNotesKey, seededNotes);
+      await prefs.setString(kLastRecordKey, legacyA);
+      await prefs.setString(kPoolNoticeKey, keyA);
+      await WalletRepository.instance.removeWallet();
+      expect(storeMem.containsKey(StoreNames.phrase), isFalse);
+      expect(WalletRepository.instance.hasWallet, isFalse);
+      final afterNullKey = await PrefsNoteStore.open();
+      expect(afterNullKey.get(kPoolNotesKey), seededNotes, reason: 'unknown removed key must never wipe other wallets notes');
+      expect(afterNullKey.get(kLastRecordKey), legacyA);
+      expect(afterNullKey.get(kPoolNoticeKey), keyA);
+      WalletRepository.stakerKeyOf = (m) async => m == kPhraseA ? keyA : keyB;
+
+      // (f) A prefs failure inside clearNotesForKey still finishes hasWallet = false and restart() cleanly.
       storeMem[StoreNames.phrase] = kPhraseB;
       WalletRepository.instance.hasWallet = true;
       final failingNotes = MapNoteStore()
@@ -1547,6 +1564,109 @@ void main() {
       expect(holdings.readAt, isNull);
       expect(holdings.idleAsked, isFalse);
       expect(holdings.generation, greaterThan(genBeforePersist));
+    });
+
+    testWidgets('KeptPhrasesScreen openInstead does not clear open wallet on refusal or commit failure, and clears only after success',
+        (tester) async {
+      WalletRepository.useSecretStart = true;
+      AppStore.instance = SecretStoreAppStore();
+
+      final holdings = StakeHoldings.instance;
+      addTearDown(holdings.clear);
+
+      var failCommit = false;
+      bool? holdingsIntactDuringCommit;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(_storeCh, (call) async {
+        final a = (call.arguments as Map?)?.cast<String, Object?>() ?? const {};
+        switch (call.method) {
+          case 'names':
+            return storeMem.keys.toList()..sort();
+          case 'read':
+            return storeMem[a['name'] as String];
+          case 'commit':
+            holdingsIntactDuringCommit = holdings.readAt != null && holdings.idleAsked;
+            if (failCommit) {
+              throw PlatformException(code: 'store_unavailable', message: 'commit failed');
+            }
+            storeMem.addAll((a['writes'] as Map).cast<String, String>());
+            for (final d in (a['deletes'] as List).cast<String>()) {
+              storeMem.remove(d);
+            }
+            return null;
+          case 'recoverAtStart':
+            return null;
+          case 'startFacts':
+            return {
+              'staging': false,
+              'secure': true,
+              'aside': false,
+              'importing': false,
+              'current': {'opens': true, 'names': storeMem.keys.toList(), 'asides': <String>[], 'damaged': <String>[]},
+              'others': <Object>[],
+            };
+          case 'pluginFileCount':
+            return 0;
+          case 'readPluginFiles':
+            return {'present': false, 'espOpens': true, 'values': <Object>[], 'unread': <Object>[], 'mirrors': <String, String>{}, 'files': <String, String>{}};
+          default:
+            return null;
+        }
+      });
+
+      storeMem[StoreNames.phrase] = kPhraseA;
+      storeMem['kept.phrase.1'] = jsonEncode({'store': StoreNames.phrase, 'value': kPhraseB, 'from': 'encrypted'});
+      holdings.debugSet(const []);
+      holdings.idleAsked = true;
+      await WalletCache.saveBtc('55555');
+      final genBefore = holdings.generation;
+
+      await tester.pumpWidget(const MaterialApp(home: KeptPhrasesScreen(walletOpen: true)));
+      await tester.pumpAndSettle();
+
+      // (a) FundsInFlight refusal: open wallet's holdings and cache stay intact.
+      PhraseActs.releasedPhrase = () async => kPhraseA;
+      PhraseActs.inFlight = () async => ['A swap (sub-01)'];
+      await tester.tap(find.text('Open this wallet instead'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.descendant(of: find.byType(AlertDialog), matching: find.text('Open')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Not while trades are in progress'), findsOneWidget);
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+      expect(holdings.readAt, isNotNull, reason: 'FundsInFlight refusal must not clear StakeHoldings');
+      expect(holdings.idleAsked, isTrue);
+      expect(holdings.generation, genBefore);
+      expect(await WalletCache.loadBtc(), '55555');
+
+      // (b) Commit failure after gate passes: open wallet's holdings and cache STILL stay intact.
+      PhraseActs.inFlight = () async => [];
+      failCommit = true;
+      await tester.tap(find.text('Open this wallet instead'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.descendant(of: find.byType(AlertDialog), matching: find.text('Open')));
+      await tester.pumpAndSettle();
+      expect(find.text('That did not finish. Nothing was changed; try again.'), findsOneWidget);
+      expect(holdingsIntactDuringCommit, isTrue, reason: 'forgetOpenWallet must not run before openInstead commits');
+      expect(holdings.readAt, isNotNull, reason: 'failed openInstead commit must not clear StakeHoldings');
+      expect(holdings.idleAsked, isTrue);
+      expect(holdings.generation, genBefore);
+      expect(await WalletCache.loadBtc(), '55555', reason: 'failed openInstead commit must not clear WalletCache');
+
+      // (c) Successful openInstead: holdings are intact during commit, then cleared strictly after commit succeeds.
+      failCommit = false;
+      holdingsIntactDuringCommit = null;
+      await tester.tap(find.text('Open this wallet instead'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.descendant(of: find.byType(AlertDialog), matching: find.text('Open')));
+      await tester.pumpAndSettle();
+      expect(holdingsIntactDuringCommit, isTrue, reason: 'forgetOpenWallet must run strictly after openInstead succeeds');
+      expect(storeMem[StoreNames.phrase], kPhraseB);
+      expect(holdings.readAt, isNull);
+      expect(holdings.idleAsked, isFalse);
+      expect(holdings.generation, greaterThan(genBefore));
+      expect(await WalletCache.loadBtc(), isNull);
     });
   });
 }

@@ -101,9 +101,6 @@ class _KeptPhrasesScreenState extends State<KeptPhrasesScreen> {
     setState(() => _busy = true);
     try {
       if (widget.walletOpen) {
-        // The one gate first (it refuses while trades are in flight), then the open wallet is forgotten.
-        await PhraseActs.gate(PhraseAct.openInstead, target: k.phrase);
-        await forgetOpenWallet();
         await PhraseActs.openInstead(k);
       } else {
         await PhraseActs.useKept(k);

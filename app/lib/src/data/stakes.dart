@@ -78,8 +78,10 @@ class StakeHoldings extends ChangeNotifier {
 
   /// Read the stakes, and the delegation record unless [readDelegation] is false (the
   /// stake screen reads that itself with the pool board's signers as probes, then
-  /// hands it to [setDelegation]).
-  Future<void> refresh(String mnemonic, {bool force = false, bool readDelegation = true}) {
+  /// hands it to [setDelegation]). When [expectedGen] is given and no longer matches
+  /// [generation], the call returns at once without reading, mutating, or notifying.
+  Future<void> refresh(String mnemonic, {bool force = false, bool readDelegation = true, int? expectedGen}) {
+    if (expectedGen != null && expectedGen != _gen) return Future.value();
     final last = _readAt;
     if (!force && last != null && clock().difference(last) < minInterval) return Future.value();
     final existing = _inFlight;
@@ -135,7 +137,8 @@ class StakeHoldings extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setDelegation(core.DelegationRecord? d) {
+  void setDelegation(core.DelegationRecord? d, {int? expectedGen}) {
+    if (expectedGen != null && expectedGen != _gen) return;
     _delegation = d;
     _delegationAt = clock();
     notifyListeners();

@@ -445,14 +445,16 @@ class _BalanceTabState extends State<BalanceTab> {
   }
 
   Future<void> _refresh() async {
+    final gen = StakeHoldings.instance.generation;
     if (mounted) setState(() => _error = null);
     PriceService.instance.refreshPrices();
     try {
       final m = await WalletRepository.instance.readMnemonic();
-      if (m == null) return;
+      if (m == null || StakeHoldings.instance.generation != gen) return;
       // The per-wallet hidden set drives the visible/hidden row split below. A local
       // prefs read, awaited so the first render already partitions correctly.
       await HiddenAssets.instance.loadFor(m);
+      if (StakeHoldings.instance.generation != gen) return;
       // Scan both chains. Kick off the Bitcoin scan concurrently; a BTC failure
       // must not break the Sequentia balance, so it resolves to null on error.
       final btcF = () async {
@@ -474,6 +476,7 @@ class _BalanceTabState extends State<BalanceTab> {
       final s = await core.syncWallet(mnemonic: m, esploraUrl: Backend.esplora);
       final btc = await btcF;
       final amp = await ampF;
+      if (StakeHoldings.instance.generation != gen) return;
       WalletCache.saveBalances(s.balances); // persist for the next launch
       if (btc != null) WalletCache.saveBtc(btc.balanceSats); // persist last-known BTC
       // Feed both chains' indices into the shared cross-chain receive cycling.
@@ -483,7 +486,9 @@ class _BalanceTabState extends State<BalanceTab> {
       if (s.balances.any((b) => !named.contains(b.assetId))) unawaited(_refreshLn(m, s.balances));
       // What is staked is the holder's Sequence token and counts in its figure; read
       // from the explorer at most every few minutes (the stake screen reads it at once).
-      unawaited(StakeHoldings.instance.refresh(m).then((_) => _askIdleAtStartup(m)));
+      unawaited(StakeHoldings.instance.refresh(m, expectedGen: gen).then((_) {
+        if (StakeHoldings.instance.generation == gen) return _askIdleAtStartup(m);
+      }));
       if (mounted) {
         setState(() {
           _sync = s;
@@ -505,7 +510,7 @@ class _BalanceTabState extends State<BalanceTab> {
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && StakeHoldings.instance.generation == gen) {
         setState(() {
           _syncFailed = true; // latest refresh failed; chip reflects it (may show stale data)
           // Surface an error only when there's nothing (not even stale data) to show.

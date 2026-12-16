@@ -558,17 +558,18 @@ class _StakesSectionState extends State<StakesSection> {
   }
 
   Future<void> _load() async {
+    final gen = _h.generation;
     if (mounted) setState(() => _loading = true);
     await reloadFlags();
     final m = await WalletRepository.instance.readMnemonic();
-    if (m != null) {
+    if (m != null && _h.generation == gen) {
       try {
         final r = await http
             .get(Uri.parse('${Backend.esplora}/blocks/tip/height'), headers: Backend.authHeaders)
             .timeout(const Duration(seconds: 15));
-        if (r.statusCode == 200) _tip = int.tryParse(r.body.trim());
+        if (r.statusCode == 200 && _h.generation == gen) _tip = int.tryParse(r.body.trim());
       } catch (_) {}
-      await _h.refresh(m, force: true, readDelegation: false);
+      await _h.refresh(m, force: true, readDelegation: false, expectedGen: gen);
     }
     if (mounted) setState(() => _loading = false);
   }
@@ -1487,9 +1488,10 @@ Future<bool> stakeStepFlow(StakeStepPort p, {required bool unbond}) async {
 /// The Stake screen's [PoolStepPort]: the node through the core, the confirmation sheet, the prompt
 /// for the PIN or fingerprint, the notes in SharedPreferences, the screen's own words.
 class _ScreenPort implements PoolStepPort {
-  _ScreenPort(this.s, this.m);
+  _ScreenPort(this.s, this.m) : _gen = StakeHoldings.instance.generation;
   final _PoolSectionState s;
   final String m;
+  final int _gen;
 
   Future<T> _busy<T>(Future<T> Function() work) => s._withBusy(work);
 
@@ -1620,7 +1622,7 @@ class _ScreenPort implements PoolStepPort {
   Future<void> sent(String words) async {
     s._snack(words);
     await s._load();
-    await StakeHoldings.instance.refresh(m, force: true, readDelegation: false);
+    await StakeHoldings.instance.refresh(m, force: true, readDelegation: false, expectedGen: _gen);
   }
 }
 
@@ -1746,30 +1748,41 @@ class _PoolSectionState extends State<PoolSection> {
   }
 
   Future<void> _load() async {
+    final gen = StakeHoldings.instance.generation;
     setState(() => _loading = true);
     try {
       await _loadOnce();
     } catch (_) {
       // Anything that failed leaves the row at "could not read", with Reload; never loading.
-      if (mounted) setState(() => _state = const PoolState(PoolRow.couldNotRead));
+      if (mounted && StakeHoldings.instance.generation == gen) {
+        setState(() => _state = const PoolState(PoolRow.couldNotRead));
+      }
     } finally {
       if (mounted) setState(() => _loading = false);
     }
   }
 
   Future<void> _loadOnce() async {
+    final gen = StakeHoldings.instance.generation;
     final boardRead = await _readBoard();
+    if (StakeHoldings.instance.generation != gen) return;
     final m = await WalletRepository.instance.readMnemonic();
-    if (m != null) {
+    if (m != null && StakeHoldings.instance.generation == gen) {
       final st = boardReadState(await readPoolStateLive(m, await _probeSigners()), boardRead: boardRead);
-      if (st.phase != PoolPhase.unknown) StakeHoldings.instance.setDelegation(countedRecord(st));
+      if (StakeHoldings.instance.generation != gen) return;
+      if (st.phase != PoolPhase.unknown) {
+        StakeHoldings.instance.setDelegation(countedRecord(st), expectedGen: gen);
+      }
       final key = await core.stakerPublicKey(mnemonic: m);
+      if (StakeHoldings.instance.generation != gen) return;
       final notes = await PrefsNoteStore.open();
+      if (StakeHoldings.instance.generation != gen) return;
       PoolNotice? notice;
       if (st.notice && !_noticeShown) notice = await takeNotice(notes, key: key);
+      if (StakeHoldings.instance.generation != gen) return;
       // A notice whose ending was undone (its block replaced) is withdrawn, said or not.
       final withdrawn = _status == StakeWords.noticeSpent && !spentNoticeStands(notes, key: key);
-      if (mounted) {
+      if (mounted && StakeHoldings.instance.generation == gen) {
         setState(() {
           _state = st;
           if (withdrawn) {
@@ -1866,11 +1879,16 @@ class _PoolSectionState extends State<PoolSection> {
 
   /// The state as it is now, the pool board read again with it ([readPoolStateLive]).
   Future<PoolState> _readNow() async {
+    final gen = StakeHoldings.instance.generation;
     final m = await WalletRepository.instance.readMnemonic();
-    if (m == null) return const PoolState(PoolRow.couldNotRead);
+    if (m == null || StakeHoldings.instance.generation != gen) return const PoolState(PoolRow.couldNotRead);
     final boardRead = await _readBoard();
+    if (StakeHoldings.instance.generation != gen) return const PoolState(PoolRow.couldNotRead);
     final st = boardReadState(await readPoolStateLive(m, await _probeSigners()), boardRead: boardRead);
-    if (st.phase != PoolPhase.unknown) StakeHoldings.instance.setDelegation(countedRecord(st));
+    if (StakeHoldings.instance.generation != gen) return const PoolState(PoolRow.couldNotRead);
+    if (st.phase != PoolPhase.unknown) {
+      StakeHoldings.instance.setDelegation(countedRecord(st), expectedGen: gen);
+    }
     if (mounted) setState(() => _state = st);
     return st;
   }
@@ -1892,11 +1910,14 @@ class _PoolSectionState extends State<PoolSection> {
   /// A step that changed since its review: said, read again now, and reviewed again with today's
   /// figures only while the fresh reading still allows the same step.
   Future<bool> _again(PoolStepPort port, {required bool move, required String target, required int attempt}) async {
+    final gen = StakeHoldings.instance.generation;
     await port.refuse(StakeWords.stepChanged);
-    if (!mounted) return false;
+    if (!mounted || StakeHoldings.instance.generation != gen) return false;
     final now = await port.readNow();
-    if (!mounted) return false;
-    if (now.phase != PoolPhase.unknown) StakeHoldings.instance.setDelegation(countedRecord(now));
+    if (!mounted || StakeHoldings.instance.generation != gen) return false;
+    if (now.phase != PoolPhase.unknown) {
+      StakeHoldings.instance.setDelegation(countedRecord(now), expectedGen: gen);
+    }
     setState(() => _state = now);
     if (attempt >= _maxAgainRetries) return false;
     final allowed = move
@@ -1975,11 +1996,14 @@ class _PoolSectionState extends State<PoolSection> {
     final end = await leaveFlow(activePort, st: st, d: d);
     if (!mounted) return;
     if (end == StepEnd.again) {
+      final gen = StakeHoldings.instance.generation;
       await activePort.refuse(StakeWords.stepChanged);
-      if (!mounted) return;
+      if (!mounted || StakeHoldings.instance.generation != gen) return;
       final now = await activePort.readNow();
-      if (!mounted) return;
-      if (now.phase != PoolPhase.unknown) StakeHoldings.instance.setDelegation(countedRecord(now));
+      if (!mounted || StakeHoldings.instance.generation != gen) return;
+      if (now.phase != PoolPhase.unknown) {
+        StakeHoldings.instance.setDelegation(countedRecord(now), expectedGen: gen);
+      }
       setState(() => _state = now);
       if (attempt >= _maxAgainRetries || !now.canMoveOrLeave || now.record == null) return;
       return _leaveStep(port: activePort, attempt: attempt + 1);
