@@ -11,10 +11,12 @@
 
 import 'dart:convert';
 
+import 'package:ambra/src/data/app_store.dart';
 import 'package:ambra/src/data/secret_import/phrase_acts.dart';
 import 'package:ambra/src/data/secret_import/secret_start.dart';
 import 'package:ambra/src/data/secret_import/start_rows.dart';
 import 'package:ambra/src/data/secret_import/value_rule.dart';
+import 'package:ambra/src/data/wallet_repository.dart';
 import 'package:ambra_secret_store/ambra_secret_store.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -547,6 +549,110 @@ void main() {
       final o = await onPhone(p, () => SecretStart.run());
       expect(o.row.number, 8);
     });
+    test('a malformed absorbed.<dir> mark is treated as incomplete, retried, and never counted as complete', () async {
+      for (final badMark in ['not json', '123', '[1]', 'true']) {
+        final p = Phone()..plugin = (FPlugin()..state = St.absent);
+        p.dirs.add(FDir('aside', 1, {StoreNames.phrase: kPhraseC, _trades: '{undecodable-trade-bytes'}));
+        p.dirs.add(FDir('secure', 2, {
+          ImportNames.done: '{"files":{"FlutterSecureStorage.xml":"h"}}',
+          '${ImportNames.absorbedPrefix}aside.1': badMark,
+        }));
+        final o = await onPhone(p, () => SecretStart.run());
+        expect(o.row.number, 9, reason: 'bad mark "$badMark" must never offer plain Create');
+        expect(o.row.acts, contains(Act.useKeptPhrase));
+        final mark = jsonDecode(p.current!.v['${ImportNames.absorbedPrefix}aside.1']!) as Map;
+        expect(mark['complete'], isTrue);
+        expect(p.current!.v.values.any((v) => v.contains(kPhraseC)), isTrue);
+        expect(p.current!.v.values.any((v) => v.contains('{undecodable-trade-bytes')), isTrue,
+            reason: 'undecodable record bytes from aside.1 are kept whole, never dropped');
+      }
+    });
+    test('sourcesFrom rejects missing or malformed fields instead of turning them into an empty import', () async {
+      expect(() => sourcesFrom({'present': true}), throwsFormatException);
+      expect(() => sourcesFrom({'present': true, 'values': 'bad', 'unread': <Object>[], 'mirrors': <String, String>{}}), throwsFormatException);
+      expect(
+        () => sourcesFrom({
+          'present': true,
+          'values': [
+            {'name': StoreNames.phrase, 'value': null},
+          ],
+          'unread': <Object>[],
+          'mirrors': <String, String>{},
+        }),
+        throwsFormatException,
+      );
+    });
+    test('a transient read error when checking earlier files on row 9 keeps Show my recovery phrase offered', () async {
+      final p = _onePhrase();
+      p.current!.damaged.add(StoreNames.phrase);
+      p.current!.damaged.add(_copy);
+      p.plugin!.state = St.once;
+      final o = await onPhone(p, () => SecretStart.run());
+      expect(o.row.number, 9);
+      expect(o.row.acts, contains(Act.showPhraseFromOldStorage));
+    });
+    test('non-string readable phrase entry from PluginReader strips prefix and opens row 9 instead of older ESP phrase', () {
+      final s = sourcesFrom({
+        'present': true,
+        'espOpens': true,
+        'values': [
+          {'name': StoreNames.phrase, 'esp': true, 'value': kPhraseA, 'moved': true},
+        ],
+        'unread': [
+          {
+            'name': StoreNames.phrase,
+            'stored': '${StoreNames.readablePrefix}ambra.mnemonic',
+            'esp': false,
+            'raw': 'boolean:true',
+            'mayBePhrase': true,
+            'why': 'not a string entry',
+            'moved': false,
+          },
+        ],
+        'mirrors': <String, String>{},
+        'files': {'FlutterSecureStorage.xml': '1:aa'},
+      });
+      final out = applyValueRule(s);
+      expect(out.current[StoreNames.phrase], isNull);
+      expect(out.keptBeside.where((k) => k.store == StoreNames.phrase).single.value, kPhraseA);
+    });
+    test('repeated post-start lock read exceptions stay inside the store failure ledger and reach Set up again', () async {
+      final prevStore = AppStore.instance;
+      final prevUseSecretStart = WalletRepository.useSecretStart;
+      try {
+        final p = _onePhrase();
+        WalletRepository.useSecretStart = true;
+        var failLock = true;
+        AppStore.instance = _LockThrowingAppStore(
+          SecretStoreAppStore(),
+          shouldThrow: () => failLock,
+        );
+
+        await onPhone(p, () => WalletRepository.instance.restart());
+        expect(WalletRepository.instance.start?.row.number, 8);
+        expect(WalletRepository.instance.start?.row.acts, isNot(contains(Act.setUpAgain)));
+
+        // Retry in the same boot: must not clear the ledger before the lock read repeats the failure.
+        await onPhone(p, () => WalletRepository.instance.restart());
+        expect(WalletRepository.instance.start?.row.number, 8);
+        expect(WalletRepository.instance.start?.row.acts, isNot(contains(Act.setUpAgain)));
+
+        // Next boot: second boot failure offers Set up again.
+        p.bootCount = 2;
+        await onPhone(p, () => WalletRepository.instance.restart());
+        expect(WalletRepository.instance.start?.row.number, 8);
+        expect(WalletRepository.instance.start?.row.acts, contains(Act.setUpAgain));
+
+        // Once the post-start lock read succeeds, the ledger is cleared and row 13 opens.
+        failLock = false;
+        await onPhone(p, () => WalletRepository.instance.restart());
+        expect(WalletRepository.instance.start?.row.number, 13);
+        expect(WalletRepository.instance.hasWallet, isTrue);
+      } finally {
+        AppStore.instance = prevStore;
+        WalletRepository.useSecretStart = prevUseSecretStart;
+      }
+    });
   });
 
   test('every thing the start reads, fine, absent, damaged or unreadable, singly and in pairs, on three phones', () async {
@@ -615,4 +721,27 @@ void main() {
     print('START TOTAL: $runs combinations on ${phones.length} phones; ${fails.isEmpty ? 'every one returns a row with a way forward' : '${fails.length} kinds of failure'}');
     expect(fails, isEmpty, reason: fails.entries.map((e) => '${e.value.$1} x ${e.key}\n    e.g. ${e.value.$2}').join('\n'));
   }, timeout: const Timeout(Duration(minutes: 40)));
+}
+
+class _LockThrowingAppStore implements AppStore {
+  _LockThrowingAppStore(this._inner, {required this.shouldThrow});
+  final AppStore _inner;
+  final bool Function() shouldThrow;
+
+  @override
+  Future<String?> read(String name) {
+    if (name == StoreNames.lock && shouldThrow()) {
+      throw StateError('unexpected post-start lock exception');
+    }
+    return _inner.read(name);
+  }
+
+  @override
+  Future<void> write(String name, String value) => _inner.write(name, value);
+
+  @override
+  Future<void> delete(String name) => _inner.delete(name);
+
+  @override
+  Future<void> setAside(String name) => _inner.setAside(name);
 }

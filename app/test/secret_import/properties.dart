@@ -43,9 +43,9 @@ List<String> propertyFailures(ReleasedPhone phone, ImportResult out) {
   final start = phone.nextStart();
 
   // ---- the oracle ---------------------------------------------------------------------------------
-  // THE STATED DEPARTURES from the released start, where a readable entry is there and does not decrypt:
-  // the phrase does not open, the app lock stays on, the node settings make no node live (a marker says
-  // so), a leaf value or a site key is not made live. Nothing older and no default over it.
+  // THE THREE STATED DEPARTURES from the released start (§1.6, §8.13), where a readable entry is there and
+  // does not decrypt: the phrase does not open, the app lock stays on, and the node settings make no node
+  // live (a marker says so). Nothing older and no default over those three.
   final bad = phone.r.bad;
   final nodeBad = Released.node.any(bad.contains);
   final wantNode = nodeBad ? <String, String>{} : start.node;
@@ -75,7 +75,7 @@ List<String> propertyFailures(ReleasedPhone phone, ImportResult out) {
   };
   for (final n in {...espNames, ...bad.where((k) => k.startsWith(Released.sitesPrefix) || Released.espSingles.contains(k))}) {
     if (n == Released.phrase) continue;
-    final want = bad.contains(n) ? (n == Released.lock ? '1' : null) : start.espValues[n];
+    final want = (n == Released.lock && bad.contains(n)) ? '1' : start.espValues[n];
     if (out.current[n] != want) fails.add('O $n ${out.current[n]} != $want');
   }
   if (out.current[Released.refCurrency] != start.refCurrency) {

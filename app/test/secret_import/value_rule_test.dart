@@ -443,6 +443,56 @@ void main() {
       expect(out.keptBeside.map((k) => k.value).toSet(), {'x', '[{"id":"a"'});
       expect(out.liveIds(_subswaps), isEmpty);
     });
+
+    test('healthy phone leaf and site keys keep ESP value live when readable entry fails decryption', () {
+      final p = ReleasedPhone()
+        ..leafSetup('one')
+        ..siteSave('w1', '[1]')
+        ..leafSetup('two', fallback: true)
+        ..siteSave('w1', '[2]', fallback: true)
+        ..corruptR(StoreNames.leafPassword)
+        ..corruptR('${StoreNames.sitesPrefix}w1');
+      final out = _import(p);
+      _holds(p, out);
+      expect(out.current[StoreNames.leafPassword], 'pw-one');
+      expect(out.current['${StoreNames.sitesPrefix}w1'], '[1]');
+      expect(out.unread.map((u) => u.storedName), containsAll([
+        '${StoreNames.readablePrefix}${StoreNames.leafPassword}',
+        '${StoreNames.readablePrefix}${StoreNames.sitesPrefix}w1',
+      ]));
+    });
+
+    test('unread readable trade or order store on fallback phone marks unreadStores unless rescued by plain file', () {
+      final unrescued = ReleasedPhone()
+        ..createWallet(kPhraseB, fallback: true)
+        ..upsert(_subswaps, 'a', kill: 'between')
+        ..put(StoreNames.placedOrders, 'o1')
+        ..corruptR(_subswaps)
+        ..corruptR(StoreNames.placedOrders)
+        ..loseMasterKey();
+      final out1 = _import(unrescued);
+      _holds(unrescued, out1);
+      expect(out1.unreadStores, containsAll([_subswaps, StoreNames.placedOrders]));
+
+      final rescued = ReleasedPhone()
+        ..createWallet(kPhraseB, fallback: true)
+        ..upsert(_subswaps, 'a')
+        ..corruptR(_subswaps)
+        ..loseMasterKey();
+      final out2 = _import(rescued);
+      _holds(rescued, out2);
+      expect(out2.unreadStores, isNot(contains(_subswaps)));
+      expect(out2.liveIds(_subswaps), {'a'});
+    });
+
+    test('decodeRecords rejects malformed or primitive JSON instead of returning an empty list', () {
+      expect(() => decodeRecords('{not json'), throwsFormatException);
+      expect(() => decodeRecords('123'), throwsFormatException);
+      expect(() => decodeRecords('"text"'), throwsFormatException);
+      expect(decodeRecords('[{"id":"a"}, 7]'), [
+        {'id': 'a'},
+      ]);
+    });
   });
 
   var total = 0;
