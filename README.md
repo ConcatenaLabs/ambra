@@ -1015,7 +1015,9 @@ cargo build
 rustup target add aarch64-linux-android
 cargo install cargo-ndk
 cargo ndk -t arm64-v8a -o ../app/android/app/src/main/jniLibs build --release
-# (for the x86_64 emulator: rustup target add x86_64-linux-android; -t x86_64)
+# Other ABIs as needed (e.g. armeabi-v7a for 32-bit ARM, x86_64 for emulators):
+#   rustup target add armv7-linux-androideabi x86_64-linux-android
+#   cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../app/android/app/src/main/jniLibs build --release
 
 # 4. Build the app
 cd ../app
@@ -1024,27 +1026,72 @@ flutter build apk --release        # or: flutter run (device attached)
 ```
 
 `app/android/app/src/main/jniLibs/` is gitignored; the `.so` is rebuilt on demand by
-step 3. Release builds are signed with the Ambra release key when
-`app/android/key.properties` (gitignored) is present; without it Gradle silently falls
-back to the debug key, producing an APK that will not install over the published one
-(`app/android/app/build.gradle.kts`).
+step 3. Whenever `ambra_core/` changes, rebuild every ABI present in `jniLibs/` —
+otherwise a stale `.so` survives `git pull` and the app silently runs older Rust code.
 
-If you change the `ambra_core::api` surface, regenerate the bridge from `app/`
-(config in `app/flutter_rust_bridge.yaml`):
+### Release signing and R8
+
+Release builds are signed with the Ambra release key when `app/android/key.properties`
+is present; without it Gradle falls back to the debug signing config without failing
+the build, producing an APK that will not install over a release-signed build
+(`app/android/app/build.gradle.kts`). Switching an already-installed app between debug
+and release signing requires uninstalling once, after which updates apply cleanly.
+`key.properties`, `**/*.keystore`, and `**/*.jks` are gitignored in
+`app/android/.gitignore`.
+
+Release builds enable R8 shrinking while debug builds do not. Classes instantiated by
+reflection (such as WorkManager's Room database and workers) require keep rules in
+`app/android/app/proguard-rules.pro` or a release APK will crash at startup while debug
+builds still run. Launch a release APK on a device before distributing it.
+
+### Local-stack Lightning builds
+
+Pointing the wallet at a custom node (`More > Change node`) disables Lightning
+(`Backend.applyLnForOrigin` in `app/lib/src/data/config.dart`). A debug build for a
+local regtest stack can keep Lightning enabled against that stack's hosted-node service
+at build time:
+
+```sh
+flutter build apk --debug --target-platform android-x64 \
+  --dart-define=AMBRA_STACK_LN_WS=ws://127.0.0.1:9/none \
+  --dart-define=AMBRA_STACK_LN_HOST_PUBKEY=<33-byte hex> \
+  --dart-define=AMBRA_STACK_LN_TOKEN=<token>
+```
+
+The service is then reached at the custom origin's `/lsp`, and the wallet's own nodes
+connect through its websocket router (`/lsp-ws-node/…`). Release builds omit these
+defines.
+
+### Regenerating the Rust–Dart bridge
+
+If you change the `ambra_core::api` surface, regenerate the committed bindings in
+`app/lib/src/rust/` (never edit them by hand) from `app/` using
+`flutter_rust_bridge_codegen` 2.12.0 (matching the pinned crate version; config in
+`app/flutter_rust_bridge.yaml`):
 
 ```sh
 flutter_rust_bridge_codegen generate
 ```
+
+Codegen reads `ambra_core`'s Cargo metadata from `app/`, so any local
+`.cargo/config.toml` override for the `SWK`/`seqln` paths must live at the repository
+root rather than in `ambra_core/`. If metadata resolution fails, codegen still exits
+cleanly while writing `stem: 'UNKNOWN'` into `app/lib/src/rust/frb_generated.dart`
+(host tests still pass via `$AMBRA_CORE_LIB`, while the Android app crashes at startup
+looking for `libUNKNOWN.so`). Verify that line reads `stem: 'ambra_core'` before
+committing.
 
 ## Tests
 
 Rust core (from `ambra_core/`):
 
 ```sh
-# Offline tests: architecture smoke test, Lightning signer conformance
+# Offline unit and integration tests: architecture smoke test, Lightning signer conformance
 # (a 99-frame corpus byte-compared against libhsmd's replies, less the device's two
-# deliberate departures: covenant capabilities, watchtower-friendly penalties) and its payment limit
-cargo test --test smoke --test signer_conformance --test payment_limit --test seqob_relay_offer
+# deliberate departures: covenant capabilities, watchtower-friendly penalties), payment limit,
+# and SeqOB relay/resting offer verification
+cargo test --lib --test smoke --test signer_conformance --test payment_limit \
+  --test seqob_relay_offer --test seqob_resting_offer
 
 # Network tests (hit the live public testnet; run explicitly)
 cargo test --test sync -- --nocapture
@@ -1060,6 +1107,11 @@ SEQUENTIAD_EXEC=/path/to/sequentiad cargo test --test stake_records -- --nocaptu
 # a foreign coin the chain does not back, a template the wallet does not carry)
 SEQUENTIAD_EXEC=/path/to/sequentiad cargo test --test contracts -- --nocapture
 
+# Asset issuance and reissuance against a local sequentiad: explicit asset and
+# reissuance-token outputs, sentinel-nonce reissuance, and rejection of zero-nonce
+# reissuance on explicit tokens
+SEQUENTIAD_EXEC=/path/to/sequentiad cargo test --test issuance -- --nocapture
+
 # Leaves against a whole operator: a payment received while the app is closed,
 # found by the scheduled job's pass, and two wallets swapping two assets in the
 # tree through the core (offer, read, acceptance on the terms read, completion). Needs arca's long-running operator harness
@@ -1073,21 +1125,30 @@ AMBRA_LEAVES_HARNESS=http://127.0.0.1:18640 cargo test --test leaves -- --nocapt
 AMBRA_LEAVES_NO_SWEEP_HARNESS=http://127.0.0.1:18641 cargo test --test leaves a_vesting_claim -- --nocapture
 ```
 
-A bare `cargo test` runs the network tests too, and fails `stake_records` and
-`contracts` unless `SEQUENTIAD_EXEC` is set, so prefer the explicit forms.
+A bare `cargo test` runs the network tests too, and fails `stake_records`, `contracts`,
+and `issuance` unless `SEQUENTIAD_EXEC` is set, so prefer the explicit forms.
 
 Flutter (from `app/`):
 
 ```sh
+flutter analyze                               # static analysis gate
 flutter test test/lsp_client_test.dart        # pure-Dart, mocked HTTP, runs anywhere
 FAUCET_DIR=/path/to/sequentia-faucet flutter test test/faucet_once_test.dart   # against a real faucet, no coins
-flutter test                                  # all tests; see the caveat below
+flutter test                                  # all host tests; see the caveat below
 ```
 
-Caveat: `test/widget_test.dart` and `test/seqln_device_key_test.dart` drive the real
-Rust core through flutter_rust_bridge on the host. They resolve the cdylib from
-`$AMBRA_CORE_LIB`, defaulting to `../ambra_core/target/debug/libambra_core.so`
-(relative to `app/`), so run `cargo build` in `ambra_core/` first or set the variable.
+Caveat: host tests that call the Rust core (`test/widget_test.dart`,
+`test/seqln_device_key_test.dart`, `test/classic_signing_test.dart`, and
+`test/faucet_wallet_test.dart`) resolve the cdylib from `$AMBRA_CORE_LIB`, defaulting
+to `../ambra_core/target/debug/libambra_core.so` (relative to `app/`), so run
+`cargo build` in `ambra_core/` first or set the variable.
+
+CI (`.github/workflows/tests.yml`) runs the core's offline tests, `flutter analyze`, and
+the Flutter host tests on every pull request and on `main`. Tests that require a local
+`sequentiad` (`stake_records`, `contracts`, `issuance`), the live testnet (`sync`,
+`swap_repro`), an arca operator harness (`leaves`), or a device/emulator
+(`app/integration_test/`) are skipped in CI by design and should be run locally when
+relevant.
 
 On a device or emulator, `integration_test/default_ops_drive_test.dart` drives default mode's
 everyday operations against the live testnet: Receive's one card and the wallet's payment name,
@@ -1122,12 +1183,40 @@ AMBRA_SHOTS=/tmp/shots flutter drive --driver=test_driver/integration_test.dart 
 
 ## Contributing
 
-Development happens on `main`; open PRs against it. The Sequentia-specific logic worth
-knowing before you start: `ambra_core/src/api/mod.rs` (the whole FFI surface),
-`app/lib/src/data/config.dart` (endpoints + asset labels), and
-`app/lib/src/screens/shell.dart` (the tab shell and balance model). Never commit
-secrets: no real seeds, keys, or credentials belong in this public repo (test fixtures
-use only the well-known all-zero BIP39 vector).
+Development happens on `main`; open pull requests against it.
+
+- **Key entry points:** the Flutter package lives under `app/` (`app/pubspec.yaml`, not
+  the repo root). The Rust FFI surface lives in `ambra_core/src/api/` (`mod.rs`,
+  `signer.rs`, `ark_btc.rs`, `contracts.rs`, `leaves.rs`, `nostr.rs`, `rewards.rs`);
+  endpoints and asset labels live in `app/lib/src/data/config.dart`; the tab shell and
+  balance model live in `app/lib/src/screens/shell.dart`.
+- **Versioning:** `app/pubspec.yaml` carries the package version (`0.x` = pre-mainnet,
+  minor tracks the milestone, bump the `+N` build number every release, `1.0.0` at
+  mainnet). `kAppVersion` in `app/lib/src/data/config.dart` is a separate constant
+  rendered in the UI footer (`app/lib/src/screens/shell.dart`) and sent with problem
+  reports (`app/lib/src/screens/report_screen.dart`). Update both in the same commit.
+- **Leaf commands go through one path:** every user-initiated spending or mutating leaf
+  command (Leaves screen actions, faucet leaf requests, developer-mode leaf panel, and
+  the user-mode Swap tab via `appTradeEngine` in `app/lib/src/screens/user_composer.dart`)
+  must go through `LeafService.pay` (`app/lib/src/data/leaf_service.dart`), never
+  `LeafService.run`. On a `planned` refusal it releases the planned coins in the next
+  round (`plan_release`), waits for finality, and retries (`payThroughRelease`);
+  `care` plans leaves whose refresh can run within ten days (`careArgs`), so bypassing
+  `pay` causes payments out of planned coins to be refused. Read-only queries (`coins`,
+  pre-signing quotes, `refusals`) may call `LeafService.run`.
+- **User-mode Swap parity with the web wallet:** `app/lib/src/data/user_trade.dart`
+  mirrors the web wallet's `user-trade.js`, `user_trade_btc.dart` mirrors
+  `user-trade-btc.js`, `btc_lightning.dart` mirrors `btc-lightning.js`, and
+  `app/lib/src/screens/user_composer.dart` mirrors `user-composer.js`. Keep changes
+  aligned across both repos, keep every user-facing string in `UserWords` and free of
+  `kUserModeForbiddenWords` (enforced by tests), and admit pairs into user mode only
+  through the web wallet's `user-mode/pairs.json`.
+- **On-device verification:** `flutter analyze` and passing host Dart tests do not
+  exercise the Android native library or FFI boundary on-device. Verify FFI, native,
+  and release-APK changes on a real device or emulator.
+- **Public repository:** never commit secrets — no real seeds, private keys, keystores,
+  credentials, RPC auth, `.env` files, or API tokens (test fixtures use only the
+  well-known all-zero BIP39 vector).
 
 ## License
 
