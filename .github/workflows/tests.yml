@@ -5,7 +5,7 @@
 # are checked out beside this repository at their default branches. sequentia-faucet is checked
 # out too: app/test/faucet_once_test.dart reads its ledger code through FAUCET_DIR.
 #
-# Not run here, by design (CLAUDE.md, "Build and test"):
+# Not run here, by design (see README.md, "Tests"):
 # - SKIPPED (needs a sequentiad): the core's stake_records, contracts and issuance tests.
 # - SKIPPED (needs the live testnet): the core's sync and swap_repro tests.
 # - SKIPPED (needs an arca operator harness): the leaves cases; the test passes without one.

@@ -26,11 +26,13 @@ mnemonic, and the plain-HTTP sidecar services.
 
 ```sh
 flutter pub get
+flutter analyze
 flutter run                    # needs the Android .so built first (see repo README)
 flutter test test/lsp_client_test.dart   # pure-Dart test, runs anywhere
 ```
 
-The other two tests (`widget_test.dart`, `seqln_device_key_test.dart`) load the
+Host tests that call the Rust core (`widget_test.dart`, `seqln_device_key_test.dart`,
+`classic_signing_test.dart`, and `faucet_wallet_test.dart`) load the
 host-built `ambra_core` cdylib from `$AMBRA_CORE_LIB`, defaulting to
 `../ambra_core/target/debug/libambra_core.so`; build it with `cargo build` in
 `../ambra_core` first, or set the variable to your own build.
