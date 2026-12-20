@@ -9,6 +9,7 @@ void main() {
   late String address;
   late int prompts, signatures;
   late bool accepted;
+  late bool unlocked;
   late void Function() change;
   late SiteMessage handler;
   late SiteApproval shown;
@@ -17,8 +18,10 @@ void main() {
     address = 'tb1qexample';
     prompts = signatures = 0;
     accepted = true;
+    unlocked = true;
     change = () {};
     handler = SiteMessage(
+      isUnlocked: () => unlocked,
       mnemonic: () async => wallet,
       address: (_) async => address,
       sign: (m, text) async {
@@ -41,7 +44,7 @@ void main() {
     expect(kSiteFeatures, contains('sign-message'));
   });
   test('all invalid inputs refused before approval', () async {
-    final values = <Object?>[null, 1, true, [], {}, '', 'x' * 1001];
+    final values = <Object?>[null, 1, true, [], {}, '', '   ', '\u00a0', '\u3000', 'x' * 1001];
     for (final range in [
       (0, 31),
       (127, 159),
@@ -86,6 +89,20 @@ void main() {
     );
     expect(prompts, 0);
   });
+  test('stored mnemonic while locked refuses before prompt', () async {
+    unlocked = false;
+    await expectLater(handler.request('Emissio', 'hello'), error('the wallet is locked'));
+    expect(wallet, 'one');
+    expect(prompts, 0);
+    expect(signatures, 0);
+  });
+  test('locks during approval with mnemonic retained never signs', () async {
+    change = () => unlocked = false;
+    await expectLater(handler.request('Emissio', 'hello'), error('the wallet is locked'));
+    expect(wallet, 'one');
+    expect(prompts, 1);
+    expect(signatures, 0);
+  });
   for (final kind in ['switch', 'remove', 'address']) {
     test('$kind during approval refuses', () async {
       change = () {
@@ -102,6 +119,25 @@ void main() {
       expect(signatures, 0);
     });
   }
+  testWidgets('1000-character sheet respects status bar without overflow', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    tester.view.padding = FakeViewPadding(top: 48);
+    addTearDown(tester.view.reset);
+    await handler.request('Emissio', 'x' * 1000);
+    await tester.pumpWidget(MaterialApp(home: Builder(builder: (context) => Scaffold(
+      body: TextButton(onPressed: () => showSiteApproval(context, shown), child: const Text('Open')),
+    ))));
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(tester.getTopLeft(find.text(shown.title)).dy, greaterThanOrEqualTo(48));
+    expect(find.text('x' * 1000), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const Key('site-decline')));
+    await tester.tap(find.byKey(const Key('site-decline')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
   testWidgets('sheet shows exact approval details', (tester) async {
     await handler.request('Emissio', ' exact message ');
     await tester.pumpWidget(
