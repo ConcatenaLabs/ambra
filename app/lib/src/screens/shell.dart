@@ -744,7 +744,7 @@ class _BalanceTabState extends State<BalanceTab> {
                     redoing: redoing[h],
                     keptSafe: keptSafe[h],
                     vesting: vestingFor(vestingLines, h),
-                    moving: moving[h],
+                    moving: LightningToArk.instance.movingAssets[h],
                     channels: _lnChannels,
                     onChanged: _refresh,
                     onHide: () async {
@@ -1343,7 +1343,7 @@ class _BtcRow extends StatefulWidget {
   final BigInt onchainSats;
   final BigInt lightningSats;
 
-  /// User mode: BTC on its way into the ark, shown under the figure.
+  /// BTC on its way into the ark, shown under the figure only in developer mode.
   final BigInt? arrivingSats;
   final bool stale; // showing the last-known balance because the latest scan failed
   final List<Map<dynamic, dynamic>> channels;
@@ -3692,4 +3692,16 @@ class _BottomBar extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Builds the production balance rows with supplied holdings, without opening services.
+@visibleForTesting
+Widget balanceRowsForTest({required core.AssetBalance asset, required BigInt total, required BigInt arriving}) {
+  final dev = DevMode.instance.on;
+  return Column(children: [
+    _BtcRow(sats: total.toString(), onchainSats: BigInt.zero, lightningSats: BigInt.zero,
+        arrivingSats: arriving, dev: dev),
+    _AssetRow(balance: asset, dev: dev, arriving: arriving,
+        moving: LightningToArk.instance.movingAssets[asset.assetId], frozen: BigInt.one),
+  ]);
 }
