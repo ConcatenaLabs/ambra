@@ -24,6 +24,8 @@
 
 import 'dart:convert';
 
+import 'package:flutter/services.dart' show MissingPluginException;
+
 import 'package:crypto/crypto.dart';
 
 import 'app_store.dart';
@@ -162,6 +164,9 @@ class RecordMirror {
   Future<void> _dropCopyOrTombstone() async {
     try {
       await target.delete(key);
+    } on MissingPluginException {
+      // Host tests with no path_provider plugin have no file mirror to delete or resurrect from.
+      return;
     } catch (e) {
       storeLog('mirror delete failed for "$key", writing a cleared marker: $e');
       await target.write(key, jsonEncode({'v': 1, 'cleared': true}));
