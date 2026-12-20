@@ -24,10 +24,11 @@
 //! library's command line prints, `{"error": {"kind", "message"}}`, so the app
 //! shows it in the library's own words.
 
+use std::cell::Cell;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bark::arca::command;
 use bark::arca::store::Store;
@@ -43,12 +44,52 @@ pub const DAILY: u64 = 86_400;
 // The platform
 // ---------------------------------------------------------------------------
 
+const TIMEOUT: &str = "LEAF_COMMAND_TIMEOUT";
+thread_local! {
+    static DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+struct DeadlineGuard(Option<Instant>);
+impl DeadlineGuard {
+    fn new(duration: Duration) -> Self {
+        Self(DEADLINE.with(|d| d.replace(Some(Instant::now() + duration))))
+    }
+}
+impl Drop for DeadlineGuard {
+    fn drop(&mut self) {
+        DEADLINE.with(|d| d.set(self.0));
+    }
+}
+fn remaining() -> Option<Duration> {
+    DEADLINE.with(|d| d.get().map(|t| t.saturating_duration_since(Instant::now())))
+}
+fn command_budget(cmd: &str) -> Duration {
+    Duration::from_secs(match cmd {
+        "info" | "balance" | "coins" | "boards" | "schedule" | "participations"
+        | "channels" | "offboards" => 60,
+        "sync" | "deposits" | "care" | "mailbox" | "restore" | "restore_history" => 240,
+        _ => 600,
+    })
+}
+
 struct Http {
     client: reqwest::blocking::Client,
 }
 
 impl Platform for Http {
     fn http(&self, r: &Request) -> Result<Response, String> {
+        let left = remaining();
+        let timeout = || format!("{} {}: {}: native command deadline expired", r.method, r.url, TIMEOUT);
+        if left.is_some_and(|d| d.is_zero()) { return Err(timeout()); }
+        let request_timeout = Duration::from_secs(r.timeout_secs.max(1));
+        let bounded = left.map_or(request_timeout, |d| d.min(request_timeout));
+        let error = |e: reqwest::Error| {
+            if e.is_timeout() && remaining().is_some_and(|d| d.is_zero()) {
+                timeout()
+            } else {
+                format!("{} {}: {}", r.method, r.url, e)
+            }
+        };
         let mut b = match r.method {
             "POST" => self.client.post(r.url),
             "GET" => self.client.get(r.url),
@@ -61,16 +102,16 @@ impl Platform for Http {
             b = b.body(body.to_string());
         }
         let resp = b
-            .timeout(Duration::from_secs(r.timeout_secs.max(1)))
+            .timeout(bounded)
             .send()
-            .map_err(|e| format!("{} {}: {}", r.method, r.url, e))?;
+            .map_err(error)?;
         let status = i32::from(resp.status().as_u16());
-        let body = resp.text().map_err(|e| format!("{} {}: {}", r.method, r.url, e))?;
+        let body = resp.text().map_err(error)?;
         Ok(Response { status, body })
     }
 
     fn sleep(&self, d: Duration) {
-        std::thread::sleep(d)
+        std::thread::sleep(remaining().map_or(d, |left| d.min(left)))
     }
 }
 
@@ -79,6 +120,7 @@ fn install_platform() -> Result<(), Value> {
     static DONE: OnceLock<Result<(), String>> = OnceLock::new();
     DONE.get_or_init(|| {
         let client = reqwest::blocking::Client::builder()
+            .connect_timeout(Duration::from_secs(30))
             .build()
             .map_err(|e| format!("the wallet's HTTP client: {}", e))?;
         // A second registration (another wallet in this process) keeps the
@@ -193,6 +235,7 @@ impl LeafWallet {
     /// node's chain and the operator's key. A store that already holds a
     /// wallet is refused.
     pub fn create(dir: &Path, mnemonic: &str, config: &Value) -> Result<LeafWallet, Value> {
+        let _deadline = DeadlineGuard::new(Duration::from_secs(120));
         install_platform()?;
         let cfg = command::config(config).map_err(refusal)?;
         let p = store_path(dir, mnemonic)?;
@@ -204,6 +247,7 @@ impl LeafWallet {
     /// Opens the wallet of `mnemonic` the app's data directory holds; the
     /// node's password is handed over on each open and never stored.
     pub fn open(dir: &Path, mnemonic: &str, node_password: Option<String>) -> Result<LeafWallet, Value> {
+        let _deadline = DeadlineGuard::new(Duration::from_secs(120));
         install_platform()?;
         let p = store_path(dir, mnemonic)?;
         if !p.exists() {
@@ -222,7 +266,13 @@ impl LeafWallet {
     /// Runs one of the library's commands ([`command::COMMANDS`]), `args` a
     /// JSON object. The answer is `{"result", "start"}`.
     pub fn run(&mut self, cmd: &str, args: &Value) -> Result<Value, Value> {
-        command::run(&mut self.w, cmd, args).map_err(refusal)
+        let budget = command_budget(cmd);
+        let _deadline = DeadlineGuard::new(budget);
+        let result = command::run(&mut self.w, cmd, args).map_err(refusal);
+        if remaining().is_some_and(|d| d.is_zero()) {
+            return Err(refusal(Error::Io(format!("{}: command '{}' timed out after {} s", TIMEOUT, cmd, budget.as_secs()))));
+        }
+        result
     }
 
     /// What the scheduled job does: a `sync`, then `care` when `care` names
@@ -452,6 +502,61 @@ pub fn job(dir: &Path, mnemonic: &str, node_password: Option<String>, care: Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deadline_restores_on_drop_and_panic() {
+        assert!(remaining().is_none());
+        let outer = DeadlineGuard::new(Duration::from_secs(5));
+        let saved = DEADLINE.with(Cell::get);
+        let _ = std::panic::catch_unwind(|| {
+            let _inner = DeadlineGuard::new(Duration::ZERO);
+            assert_eq!(remaining(), Some(Duration::ZERO));
+            panic!("test unwind");
+        });
+        assert_eq!(DEADLINE.with(Cell::get), saved);
+        drop(outer);
+        assert!(remaining().is_none());
+    }
+
+    #[test]
+    fn sleep_is_bounded() {
+        let http = Http { client: reqwest::blocking::Client::new() };
+        let start = Instant::now();
+        let _guard = DeadlineGuard::new(Duration::from_millis(100));
+        http.sleep(Duration::from_secs(10));
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(remaining(), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn stalled_http_is_bounded() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (done, wait) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (_socket, _) = listener.accept().unwrap();
+            let _ = wait.recv_timeout(Duration::from_secs(2));
+        });
+        let http = Http { client: reqwest::blocking::Client::builder().no_proxy().build().unwrap() };
+        let _guard = DeadlineGuard::new(Duration::from_millis(200));
+        let start = Instant::now();
+        let result = http.http(&Request { method: "GET", url: &url, headers: vec![], body: None, timeout_secs: 30 });
+        assert!(result.err().unwrap().contains(TIMEOUT));
+        assert!(start.elapsed() < Duration::from_secs(1));
+        let _ = done.send(());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn budgets_are_conservative() {
+        assert_eq!(command_budget("coins").as_secs(), 60);
+        for cmd in ["sync", "deposits", "care"] {
+            assert_eq!(command_budget(cmd).as_secs(), 240);
+        }
+        for cmd in ["receive", "address", "participate", "send", "unknown"] {
+            assert_eq!(command_budget(cmd).as_secs(), 600);
+        }
+    }
 
     const ZERO: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 

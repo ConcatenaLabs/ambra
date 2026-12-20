@@ -65,7 +65,8 @@ pub fn leaves_run(command: String, args_json: String) -> Result<String> {
     leaves::run(&command, &a).map(|v| v.to_string()).map_err(fail)
 }
 
-/// Closes the open wallet.
+/// Closes the open wallet. After a LEAF_COMMAND_TIMEOUT refusal the native
+/// command has returned and released HELD, so recovery may safely close here.
 #[flutter_rust_bridge::frb(sync)]
 pub fn leaves_close() {
     leaves::stop();

@@ -413,13 +413,13 @@ class LeafService extends ChangeNotifier {
     try {
       for (;;) {
         try {
-          final v = jsonDecode(await leaves.leavesRun(command: 'restore', argsJson: '{}'));
+          final v = jsonDecode(await _nativeCommand('restore', '{}'));
           await _setRestored();
           debugPrint('[leaves] restore: ${DateTime.now().difference(t0).inMilliseconds} ms');
           final r = v is Map ? v['result'] : null;
           // The watchtowers' deposits of what it found owed: made at once, not awaited.
           if (r is Map && r['deposits'] is Map && (r['deposits'] as Map)['owed'] != null) {
-            unawaited(leaves.leavesRun(command: 'deposits', argsJson: '{}').then((_) {}, onError: (_) {}));
+            unawaited(_nativeCommand('deposits', '{}').then((_) {}, onError: (_) {}));
           }
           return;
         } catch (e) {
@@ -550,6 +550,7 @@ class LeafService extends ChangeNotifier {
     _historyTimer?.cancel();
     _historyTimer = null;
     _gen++;
+    _needsReopen = false;
     final r = restoring;
     if (r != null) _restoreEnds(r.since);
     if (open) leaves.leavesClose();
@@ -1086,7 +1087,7 @@ class LeafService extends ChangeNotifier {
         if (r.kind != 'unreachable' || !await leaves.leavesExists(dir: dir, mnemonic: m)) rethrow;
         debugPrint('[leaves] join: made, its restore not answered: ${r.message}');
         await restoreOnce();
-        out = {'info': jsonDecode(await leaves.leavesRun(command: 'info', argsJson: '{}'))['result']};
+        out = {'info': jsonDecode(await _nativeCommand('info', '{}'))['result']};
       }
       await AppStore.instance.write(_kOperator, jsonEncode(op.toJson()));
       await AppStore.instance.write(_kNodePassword, nodePassword);
@@ -1131,7 +1132,7 @@ class LeafService extends ChangeNotifier {
     _running++;
     final t0 = DateTime.now();
     try {
-      final out = jsonDecode(await (debugLibrary ?? _library)(command, jsonEncode(args)));
+      final out = jsonDecode(await _nativeCommand(command, jsonEncode(args)));
       // A command over ten seconds says where its time went (the library's own costs), so a slow
       // phone can be read from its log.
       final ms = DateTime.now().difference(t0).inMilliseconds;
@@ -1166,6 +1167,65 @@ class LeafService extends ChangeNotifier {
 
   /// How many of the library's commands run now: a channel read waits for none.
   int _running = 0;
+
+  @visibleForTesting
+  static void Function()? debugClose;
+  @visibleForTesting
+  static Future<void> Function()? debugReopen;
+
+  Future<void>? _commandTail;
+  bool _needsReopen = false;
+
+  Future<String> _nativeCommand(String command, String argsJson) {
+    final gen = _gen;
+    final previous = _commandTail;
+    final work = () async {
+      if (previous != null) await previous;
+      if (gen != _gen) throw LeafRefusal('refused', 'The wallet was closed.');
+      final watch = Stopwatch()..start();
+      var outcome = 'error';
+      debugPrint('[leaves] command $command start');
+      try {
+        if (_needsReopen) {
+          if (debugReopen != null) {
+            await debugReopen!();
+          } else {
+            final mnemonic = await WalletRepository.instance.readMnemonic();
+            final dir = await dataDir();
+            final password = await nodePassword() ?? '';
+            if (gen != _gen || mnemonic == null) throw LeafRefusal('refused', 'The wallet was closed.');
+            await leaves.leavesOpen(dir: dir, mnemonic: mnemonic, nodePassword: password);
+            if (gen != _gen) throw LeafRefusal('refused', 'The wallet was closed.');
+          }
+          _needsReopen = false;
+        }
+        final result = await (debugLibrary ?? _library)(command, argsJson);
+        outcome = 'ok';
+        return result;
+      } catch (e) {
+        final refusal = LeafRefusal.of(e);
+        if (refusal.message.contains('LEAF_COMMAND_TIMEOUT')) {
+          outcome = 'timeout';
+          if (gen == _gen) {
+            // This is a native refusal: command::run has returned and released HELD.
+            (debugClose ?? leaves.leavesClose)();
+            _needsReopen = true;
+            debugPrint('[leaves] command $command timeout; recovery reopen on next command');
+          }
+          throw LeafRefusal('timeout', leafTimeoutWords(command), plain: true);
+        }
+        rethrow;
+      } finally {
+        debugPrint('[leaves] command $command end ${watch.elapsedMilliseconds} ms $outcome');
+      }
+    }();
+    final tail = work.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    _commandTail = tail;
+    tail.whenComplete(() {
+      if (identical(_commandTail, tail)) _commandTail = null;
+    });
+    return work;
+  }
 
   static Future<String> _library(String command, String argsJson) => leaves.leavesRun(command: command, argsJson: argsJson);
 
@@ -3497,4 +3557,12 @@ class _PrefsPendingStore implements PendingStore {
   void setString(String key, String value) => unawaited(p.setString(key, value));
   @override
   void remove(String key) => unawaited(p.remove(key));
+}
+
+/// Unknown commands may have moved funds; never promise that a timed out write did nothing.
+String leafTimeoutWords(String command) {
+  const reads = {'info', 'balance', 'coins', 'boards', 'schedule', 'participations', 'channels', 'offboards'};
+  return reads.contains(command)
+      ? 'Reading your wallet took too long. Please try again.'
+      : 'This operation took too long. It may have completed. Check your balance and history before retrying.';
 }
