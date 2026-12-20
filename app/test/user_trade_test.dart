@@ -23,6 +23,8 @@ class StandIn {
   List<Map<String, dynamic>>? quotes;
   List<String>? last;
   bool away = false;
+  Map<String, dynamic>? topUp;
+  BigInt deduction = BigInt.zero;
   String? stored;
 
   /// Commands that answer only after this long (ms): the wallet's library busy with something else.
@@ -42,7 +44,8 @@ class StandIn {
         final p = '${a['offer']}'.split(':');
         return {
           'swap': 's1',
-          'gets': {'asset': y, 'value': p[1]},
+          'gets': {'asset': y, 'value': '${BigInt.parse(p[1]) - deduction}'},
+          'tops_up': topUp,
           'gives': {'asset': x, 'value': p[2]},
           'pays': {'asset': x, 'margins': '192'},
           'change': {'asset': x, 'value': '${3000000 - int.parse(p[2]) - 192}'},
@@ -159,6 +162,28 @@ class StandIn {
 }
 
 void main() {
+  for (final scenario in ['valid', 'short', 'wrong asset', 'negative', 'overflow']) {
+    test('maker top-up: $scenario', () async {
+      final s = StandIn()
+        ..deduction = BigInt.from(scenario == 'short' ? 8 : 7)
+        ..topUp = {
+          'asset': scenario == 'wrong asset' ? x : y,
+          'margin': scenario == 'negative' ? '-7' : scenario == 'overflow' ? '${BigInt.one << 64}' : '7',
+        };
+      var now = 0;
+      final q = await s.engine(now: () => now += 1000).quote(pay: x, receive: y, amount: BigInt.from(400000));
+      expect(q.ok, scenario == 'valid');
+      if (q.ok) {
+        final c = q.choice!;
+        final gets = BigInt.parse('${(c.terms!['gets'] as Map)['value']}');
+        expect(c.receive, gets - BigInt.from(3));
+        expect(c.fees.any((f) => f['asset'] == y && f['atoms'] == BigInt.from(7)), isTrue);
+        expect(q.ticket!.amountOut, c.receive);
+        expect(costLine(c.fees, fmt, x), contains('10 YT'));
+      }
+    });
+  }
+
   // #163, #165: every source is asked at once, and one that has not answered by the quote's
   // deadline is left out and let go of, never waited for.
   test('quote: a source slower than the deadline is left out, the price comes from the others, and the late offer is released', () async {

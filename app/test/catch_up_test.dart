@@ -612,6 +612,43 @@ void main() {
       expect(lib.syncs.length, syncs, reason: 'the library\'s catch-up is closed for ten minutes');
     });
 
+    test('an arrival claimed during the write hook is announced once', () async {
+      l.open = true;
+      lib.elsewhere.add('x');
+      await l.tickForTest(ticking: false);
+      await l.catchUpWrittenForTest();
+      var once = false;
+      LeafService.debugBeforeCatchUpWrite = () async {
+        if (once) return;
+        once = true;
+        await (await SharedPreferences.getInstance()).remove(kAppAliveKey);
+        await jobOutcome(heldPass(coins: [live]), host: host);
+        await notifyArrived(live, channel: host);
+      };
+      lib.elsewhere.add('z');
+      await l.run('mailbox');
+      await l.catchUpWrittenForTest();
+      expect(once, isTrue);
+      expect(notified, ['x']);
+    });
+
+    test('a retained folded entry is cleanup only for both readers', () async {
+      final p = await SharedPreferences.getInstance();
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final key = '$kJobEntryPrefix${now.toString().padLeft(15, '0')}.retained';
+      final entry = JobEntry(wait: CatchUpWait(since: now, pending: const ['x']));
+      await p.setString(key, jsonEncode(entry.toJson()));
+      await p.setString('ambra.leaves.catchUp', jsonEncode({
+        'wait': CatchUpWait(since: now, pending: const ['z']).toJson(),
+        'folded': [key],
+      }));
+      expect(await readJobEntries(), isEmpty);
+      expect((await readCatchUpKept())!.wait!.pending, ['z']);
+      await jobOutcome(heldPass(coins: [live]), host: host);
+      expect(notified, isEmpty);
+      expect((await readCatchUpKept())!.wait!.pending, ['z']);
+    });
+
     // L1: a job's pass written between the app's merge and its write.
     test('a job pass written between the app\'s merge and its write is not lost', () async {
       l.open = true;

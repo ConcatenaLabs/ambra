@@ -1232,8 +1232,14 @@ class LeafService extends ChangeNotifier {
         try {
           await debugBeforeCatchUpWrite?.call();
           final p = await SharedPreferences.getInstance();
-          final done = {..._catchUpConsumed};
-          await p.setString(_kCatchUp, jsonEncode({'wait': catchUp?.toJson(), 'openAt': _catchUpOpenAt}));
+          final previous = jsonDecode(p.getString(_kCatchUp) ?? 'null');
+          final done = {
+            ..._catchUpConsumed,
+            if (previous is Map && previous['folded'] is List)
+              for (final key in previous['folded'] as List)
+                if (key is String && p.containsKey(key)) key,
+          };
+          if (!await p.setString(_kCatchUp, jsonEncode({'wait': catchUp?.toJson(), 'openAt': _catchUpOpenAt, 'folded': done.toList()}))) return;
           for (final k in done) {
             await p.remove(k);
           }
@@ -2716,7 +2722,32 @@ Duration nextAsk(Map<String, dynamic>? schedule, bool moving) {
 }
 
 /// The notification for one coin received.
-Future<void> notifyArrived(Map<String, dynamic> a, {required MethodChannel channel}) async {
+Future<void> _arrivalWrites = Future.value();
+
+Future<void> notifyArrived(Map<String, dynamic> a, {required MethodChannel channel}) {
+  final next = _arrivalWrites.then((_) => _notifyArrivedOnce(a, channel: channel));
+  _arrivalWrites = next.catchError((Object _) {});
+  return next;
+}
+
+Future<void> _notifyArrivedOnce(Map<String, dynamic> a, {required MethodChannel channel}) async {
+  // Claim before calling the host, including when another catch-up pass is in flight.
+  // Keep receipts through the entire lifetime of job entries, then prune them.
+  final id = a['leaf_id'];
+  if (id != null) {
+    final p = await SharedPreferences.getInstance();
+    await p.reload();
+    const key = 'ambra.leaves.arrivalReceipts';
+    final raw = jsonDecode(p.getString(key) ?? '{}') as Map;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final receipts = <String, int>{
+      for (final e in raw.entries)
+        if (e.value is int && now - (e.value as int) <= kJobEntryKeepMs) '${e.key}': e.value as int,
+    };
+    if (receipts.containsKey('$id')) return;
+    receipts['$id'] = now;
+    if (!await p.setString(key, jsonEncode(receipts))) return;
+  }
   final asset = '${a['asset'] ?? ''}';
   final label = SeqAssets.labelFor(asset);
   final amount = formatAtoms('${a['value'] ?? '0'}', label.precision);
@@ -2826,7 +2857,9 @@ Future<List<({String key, JobEntry entry})>?> readJobEntries({Set<String> skip =
     final p = await SharedPreferences.getInstance();
     if (reload) await p.reload();
     final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
-    final keys = p.getKeys().where((k) => k.startsWith(kJobEntryPrefix) && !skip.contains(k)).toList()..sort();
+    final kept = jsonDecode(p.getString(LeafService._kCatchUp) ?? 'null');
+    final folded = kept is Map && kept['folded'] is List ? Set<String>.from(kept['folded'] as List) : <String>{};
+    final keys = p.getKeys().where((k) => k.startsWith(kJobEntryPrefix) && !skip.contains(k) && !folded.contains(k)).toList()..sort();
     final out = <({String key, JobEntry entry})>[];
     for (final k in keys) {
       final t = _entryTime(k);
