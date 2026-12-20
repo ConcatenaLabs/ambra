@@ -7,6 +7,7 @@ import 'package:local_auth/local_auth.dart';
 import '../rust/api.dart' as core;
 import 'app_store.dart';
 import 'pool_state.dart';
+import 'record_mirror.dart';
 import 'secret_import/phrase_acts.dart';
 import 'secret_import/secret_start.dart';
 import 'secret_import/start_rows.dart';
@@ -218,6 +219,10 @@ class WalletRepository extends ChangeNotifier {
         // The phrase removal has committed; a note-clear failure does not undo it.
       }
     }
+    // The phrase is gone and the gate saw no funds in flight: no copy of a swap secret stays behind.
+    try {
+      await RecordMirror.wipeAll();
+    } catch (_) {}
     try {
       await forgetOpenWallet();
     } catch (_) {}

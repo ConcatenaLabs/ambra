@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'app_store.dart';
+import 'record_mirror.dart';
 import 'package:http/http.dart' as http;
 
 import '../rust/api.dart' as core;
@@ -159,7 +160,7 @@ class XchainStore {
   static const _key = 'ambra.xchain.active';
 
   static Future<XchainSwapRecord?> load() async {
-    final s = await AppStore.instance.read(_key);
+    final s = await RecordMirror.crossChain.read(_decodes);
     if (s == null || s.isEmpty) return null;
     try {
       return XchainSwapRecord.fromJson(jsonDecode(s) as Map<String, dynamic>);
@@ -169,8 +170,19 @@ class XchainStore {
     }
   }
 
-  static Future<void> save(XchainSwapRecord r) => AppStore.instance.write(_key, jsonEncode(r.toJson()));
-  static Future<void> clear() => AppStore.instance.delete(_key);
+  static bool _decodes(String s) {
+    try {
+      XchainSwapRecord.fromJson(jsonDecode(s) as Map<String, dynamic>);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Secure storage and the wallet's file copy (record_mirror.dart): the record is the swap's secret and
+  /// what a refund needs, and must outlive a lost keystore.
+  static Future<void> save(XchainSwapRecord r) => RecordMirror.crossChain.write(jsonEncode(r.toJson()));
+  static Future<void> clear() => RecordMirror.crossChain.delete();
 
   /// A persisted swap that is NOT terminal AND has committed BTC (its HTLC is or may be
   /// funded) — the single-slot record that a new swap would overwrite, destroying the only

@@ -8,6 +8,7 @@ import 'package:ambra/src/data/funds_in_flight.dart';
 import 'package:ambra/src/data/ln_take_service.dart';
 import 'package:ambra/src/data/lsp_client.dart' show SubOffer;
 import 'package:ambra/src/data/placed_orders.dart';
+import 'package:ambra/src/data/record_mirror.dart';
 import 'package:ambra/src/data/pool_state.dart';
 import 'package:ambra/src/data/secret_import/phrase_acts.dart';
 import 'package:ambra/src/data/secret_import/secret_start.dart';
@@ -71,6 +72,7 @@ void main() {
 
   final origStore = AppStore.instance;
   final origMirror = TradeListStore.mirror;
+  final origRecordTarget = RecordMirror.target;
   final origInFlight = PhraseActs.inFlight;
   final origReleased = PhraseActs.releasedPhrase;
   final origOpens = PhraseActs.storeOpens;
@@ -91,6 +93,7 @@ void main() {
     StartPrefs.get = SharedPreferences.getInstance;
     AppStore.instance = PluginAppStore();
     TradeListStore.mirror = const NoTradeMirror();
+    RecordMirror.target = const NoTradeMirror();
     PhraseActs.inFlight = fundsInFlight;
     PhraseActs.releasedPhrase = () async => kPhraseB;
     PhraseActs.storeOpens = () async => true;
@@ -163,6 +166,7 @@ void main() {
   tearDown(() {
     AppStore.instance = origStore;
     TradeListStore.mirror = origMirror;
+    RecordMirror.target = origRecordTarget;
     PhraseActs.inFlight = origInFlight;
     PhraseActs.releasedPhrase = origReleased;
     PhraseActs.storeOpens = origOpens;

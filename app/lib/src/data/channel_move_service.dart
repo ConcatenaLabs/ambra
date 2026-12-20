@@ -29,6 +29,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'app_store.dart';
+import 'record_mirror.dart';
 
 import 'config.dart';
 import 'lightning_service.dart';
@@ -135,7 +136,7 @@ class ChannelMoveStore {
   static const _key = 'ambra.ln.channelMoves';
 
   static Future<List<ChannelMove>> list() async {
-    final s = await AppStore.instance.read(_key);
+    final s = await RecordMirror.channelMoves.read(_decodes);
     if (s == null || s.isEmpty) return [];
     try {
       final arr = jsonDecode(s) as List<dynamic>;
@@ -148,8 +149,22 @@ class ChannelMoveStore {
     }
   }
 
-  static Future<void> _save(List<ChannelMove> items) =>
-      AppStore.instance.write(_key, jsonEncode(items.map((e) => e.toJson()).toList()));
+  static bool _decodes(String s) {
+    try {
+      final arr = jsonDecode(s) as List<dynamic>;
+      for (final e in arr) {
+        ChannelMove.fromJson(e as Map<String, dynamic>);
+      }
+      return arr.isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Secure storage and the wallet's file copy (record_mirror.dart); an emptied list deletes both.
+  static Future<void> _save(List<ChannelMove> items) => items.isEmpty
+      ? RecordMirror.channelMoves.delete()
+      : RecordMirror.channelMoves.write(jsonEncode(items.map((e) => e.toJson()).toList()));
 
   /// Add or replace a record by its id (newest first).
   static Future<void> put(ChannelMove rec) async {
