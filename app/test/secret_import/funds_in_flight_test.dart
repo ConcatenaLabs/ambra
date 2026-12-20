@@ -34,7 +34,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'released_phone.dart' show kPhraseA, kPhraseB;
+import '../support/secret_import/released_phone.dart' show kPhraseA, kPhraseB;
 
 const _secureCh = MethodChannel('plugins.it_nomads.com/flutter_secure_storage');
 const _storeCh = MethodChannel('ambra/secret_store');

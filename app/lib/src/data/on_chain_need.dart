@@ -81,10 +81,14 @@ Future<bool> ensureOnChain({
   required String purpose,
   required void Function(String) say,
   LeafService? leavesIn,
+  BigInt? maxFee,
+  void Function()? checkCurrent,
   Duration poll = const Duration(seconds: 10),
 }) async {
   final leaves = leavesIn ?? LeafService.instance;
+  checkCurrent?.call();
   final have = await onChain();
+  checkCurrent?.call();
   if (have >= need) return false;
   var missing = need - have;
   String words(BigInt a) => '${formatAtoms('$a', precision)} $ticker';
@@ -123,6 +127,9 @@ Future<bool> ensureOnChain({
       debugPrint('[on chain] quote refused: $e');
       throw OnChainRefusal(DefaultWords.notMoved);
     }
+    if (maxFee != null && (BigInt.tryParse('${(q['fee'] as Map?)?['amount']}') ?? BigInt.from(-1)) > maxFee) {
+      throw OnChainRefusal('Moving this payment costs more than the ticket allowed.');
+    }
     // A round pays the whole coin a move gives (what is moved and its change) out of the operator's
     // own coins: when that is more than it can pay now, nothing is asked, so no coin waits.
     final pays = missing + (BigInt.tryParse('${q['change'] ?? 0}') ?? BigInt.zero);
@@ -134,6 +141,7 @@ Future<bool> ensureOnChain({
     leaves.keepOnChain(kMoveWait + kKeepOnChain);
     debugPrint('[on chain] moving $missing out');
     try {
+      checkCurrent?.call();
       await leaves.pay('offboard', {...args, 'shown': q}, true);
     } catch (e) {
       debugPrint('[on chain] move refused: $e');
@@ -146,7 +154,9 @@ Future<bool> ensureOnChain({
   final until = DateTime.now().add(kMoveWait);
   var n = 0;
   while (DateTime.now().isBefore(until)) {
+    checkCurrent?.call();
     await Future<void>.delayed(poll);
+    checkCurrent?.call();
     if (++n % 3 == 0) {
       try {
         await leaves.syncNow(by: 'move');
@@ -157,11 +167,13 @@ Future<bool> ensureOnChain({
       }
     }
     try {
-      if (await onChain() >= need) {
+      final have = await onChain();
+      checkCurrent?.call();
+      if (have >= need) {
         leaves.keepOnChain(kKeepOnChain);
         return true;
       }
-    } catch (_) {}
+    } catch (_) { checkCurrent?.call(); }
   }
   throw OnChainRefusal(DefaultWords.notReady);
 }

@@ -509,7 +509,7 @@ List<Map<String, dynamic>> tradeHistoryRows(List<Map<String, dynamic>> records) 
   int at(Map r) => ((r['sentAt'] ?? r['at']) as num?)?.toInt() ?? 0;
   final rows = [
     for (final r in records)
-      if (r['ticket'] is Map && (r['state'] != 'confirming' || r['uncertain'] == true) && r['state'] != 'failed') r,
+      if (r['source'] != 'composed' && r['ticket'] is Map && (r['state'] != 'confirming' || r['uncertain'] == true) && r['state'] != 'failed') r,
   ]..sort((a, b) => at(b).compareTo(at(a)));
   return rows;
 }

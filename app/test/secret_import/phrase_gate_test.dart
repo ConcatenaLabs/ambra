@@ -10,7 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'released_phone.dart' show kPhraseA, kPhraseB;
+import '../support/secret_import/released_phone.dart' show kPhraseA, kPhraseB;
 
 enum Expect { allowed, refused }
 

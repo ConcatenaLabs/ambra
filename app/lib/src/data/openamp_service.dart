@@ -85,7 +85,31 @@ Uint8List _hexBytes(String s) {
 /// (every call fails soft), so an on-chain-only build behaves unchanged.
 class OpenAmpService extends ChangeNotifier {
   OpenAmpService._();
+  @visibleForTesting
+  OpenAmpService.forTest({
+    required this.deriveKey,
+    required this.computeAid,
+    required this.registerKey,
+  });
+  String Function(String)? deriveKey;
+  String Function(String)? computeAid;
+  Future<String> Function(String)? registerKey;
+  String _keyFor(String mnemonic) =>
+      deriveKey?.call(mnemonic) ?? core.openampXonlyPubkey(mnemonic: mnemonic);
+
+
   static final OpenAmpService instance = OpenAmpService._();
+
+  int _generation = 0;
+  void forget() {
+    _generation++;
+    _aid = null;
+    _xonly = null;
+    _assets = const [];
+    _balances = const [];
+    _user = null;
+    notifyListeners();
+  }
 
   String? _aid;
   String? _xonly;
@@ -136,19 +160,23 @@ class OpenAmpService extends ChangeNotifier {
   /// an integrity failure and is surfaced: it means the server registered a
   /// different or additional key, and the wallet must not proceed under it.
   Future<void> ensureRegistered(String mnemonic) async {
-    if (_aid != null) return;
+    if (_aid != null) {
+      if (_xonly == _keyFor(mnemonic)) return;
+      forget();
+    }
+    final generation = _generation;
     final String xonly;
     final String localAid;
     final String aid;
     try {
-      xonly = core.openampXonlyPubkey(mnemonic: mnemonic);
-      localAid = core.openampComputeAid(pubkeys: [xonly]);
-      aid = await ApiClient.openampRegister([xonly]);
+      xonly = _keyFor(mnemonic);
+      localAid = computeAid?.call(xonly) ?? core.openampComputeAid(pubkeys: [xonly]);
+      aid = await (registerKey?.call(xonly) ?? ApiClient.openampRegister([xonly]));
     } catch (_) {
       // OpenAMP not deployed / offline: stays inactive.
       return;
     }
-    if (aid.isEmpty) return;
+    if (generation != _generation || aid.isEmpty) return;
     if (aid.toLowerCase() != localAid.toLowerCase()) {
       throw Exception(
           'OpenAMP registration integrity failure: server AID $aid does not match '
@@ -162,11 +190,14 @@ class OpenAmpService extends ChangeNotifier {
   /// Refresh the restricted-asset catalogue + balances. Returns the held rows
   /// (atoms > 0). Fails soft to the last-known list if the enclave is offline.
   Future<List<core.AssetBalance>> refresh(String mnemonic) async {
+    final generation = _generation;
     await ensureRegistered(mnemonic);
+    if (generation != _generation) return _balances;
     final aid = _aid;
     if (aid == null) return _balances;
     try {
       final assets = await ApiClient.openampAssets();
+      if (generation != _generation) return _balances;
       if (assets.isNotEmpty) {
         _assets = assets;
         SeqAssets.mergeOpenamp({
@@ -186,6 +217,7 @@ class OpenAmpService extends ChangeNotifier {
         }
       } catch (_) {/* skip this asset; others still show */}
     }
+    if (generation != _generation) return _balances;
     _balances = held;
     notifyListeners();
     return held;
@@ -195,10 +227,13 @@ class OpenAmpService extends ChangeNotifier {
   /// Fails soft: a transient error keeps the previous record rather than
   /// blanking it (never treat a hiccup as "unfrozen -> frozen" flapping).
   Future<void> refreshUser() async {
+    final generation = _generation;
     final aid = _aid;
     if (aid == null) return;
     try {
-      _user = await ApiClient.openampUser(aid);
+      final user = await ApiClient.openampUser(aid);
+      if (generation != _generation) return;
+      _user = user;
       notifyListeners();
     } catch (_) {/* keep the last-known record */}
   }

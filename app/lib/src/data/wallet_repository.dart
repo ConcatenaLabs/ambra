@@ -172,6 +172,7 @@ class WalletRepository extends ChangeNotifier {
   Future<void> persistNewWallet(String mnemonic) async {
     // Restore and Create change the phrase that drives the records: they ask the one gate first.
     if (gateNewPhrase) await PhraseActs.gate(PhraseAct.newPhrase, target: mnemonic);
+    walletGeneration++;
     await AppStore.instance.write(_kMnemonic, mnemonic.trim());
     if (useSecretStart) {
       try {
@@ -192,6 +193,7 @@ class WalletRepository extends ChangeNotifier {
   /// Removing the wallet: its current phrase and lock setting. On Android every phrase kept on this phone
   /// stays (the screen says how many), and the next start shows them.
   Future<void> removeWallet() async {
+    walletGeneration++;
     if (useSecretStart) {
       String? removedKey;
       try {
