@@ -28,7 +28,7 @@ import 'home_coins.dart';
 import 'ln_max_payment.dart';
 import 'pay_code.dart' show expandRequest;
 import 'pending_sends.dart';
-import 'secret_import/secret_start.dart' show ImportNames;
+import 'secret_import/secret_start.dart' show ImportNames, WalletMarker;
 import 'secret_import/value_rule.dart' show StoreNames;
 import 'price_service.dart';
 import 'vesting.dart';
@@ -2758,8 +2758,10 @@ Future<Map<String, dynamic>> leafBackgroundPass(MethodChannel host) async {
     return {'ok': false, 'wake_in': 3600, 'summary': 'storage not ready (${e.error.name})'};
   } on StoreUnreadable catch (e) {
     return {'ok': false, 'wake_in': 3600, 'summary': 'storage not ready (${e.why})'};
+  } catch (_) {
+    return {'ok': false, 'wake_in': 3600, 'summary': 'storage unavailable'};
   }
-  if (m == null && mayComeBack) return {'ok': false, 'wake_in': 3600, 'summary': 'no current phrase; one is kept on this phone'};
+  if (m == null && (mayComeBack || await WalletMarker.isSet())) return {'ok': false, 'wake_in': 3600, 'summary': 'no current phrase; one is kept on this phone'};
   if (m == null) return {'ok': true, 'wake_in': null, 'summary': 'no wallet'};
   final dir = await LeafService.dataDir();
   // Care rides along when it is due, on the clock the app keeps too.

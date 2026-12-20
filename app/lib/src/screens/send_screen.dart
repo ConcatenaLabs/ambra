@@ -2049,7 +2049,7 @@ class _OpenampReviewSheetState extends State<_OpenampReviewSheet> {
                 padding: EdgeInsets.only(top: 12),
                 child: Text(
                     'This transfer contains confidential outputs the wallet cannot fully decode. '
-                    'Review carefully before signing.',
+                    'This transfer cannot be signed.',
                     style: TextStyle(color: AmbraColors.red)),
               ),
           ],

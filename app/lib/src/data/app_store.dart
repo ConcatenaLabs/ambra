@@ -154,23 +154,16 @@ class SecretStoreAppStore implements AppStore {
   }
 }
 
-/// iOS and the host: flutter_secure_storage, each store with exactly the options it had, so the keychain
-/// items it wrote are the ones it finds. A plugin error is still never a null.
+/// The plugin fallback uses the same options for every key.
 class PluginAppStore implements AppStore {
-  static const _wallet = FlutterSecureStorage(
+  static const storage = FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
     iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock_this_device),
   );
-  static const _sites = FlutterSecureStorage(aOptions: AndroidOptions(encryptedSharedPreferences: true));
-  static const _plain = FlutterSecureStorage();
-  static const _walletNames = {'ambra.mnemonic', 'ambra.lock.enabled', 'ambra.leaves.operator', 'ambra.leaves.node_password'};
-
-  static FlutterSecureStorage _for(String name) =>
-      _walletNames.contains(name) ? _wallet : (name.startsWith('ambra.sites.') ? _sites : _plain);
 
   Future<String?> _rawRead(String name) async {
     try {
-      return await _for(name).read(key: name);
+      return await storage.read(key: name);
     } catch (e) {
       throw StoreUnreadable(name, '$e');
     }
@@ -190,10 +183,10 @@ class PluginAppStore implements AppStore {
   }
 
   @override
-  Future<void> write(String name, String value) => _for(name).write(key: name, value: value);
+  Future<void> write(String name, String value) => storage.write(key: name, value: value);
 
   @override
-  Future<void> delete(String name) => _for(name).delete(key: name);
+  Future<void> delete(String name) => storage.delete(key: name);
 
   /// The keychain refuses nothing it could not read: a write replaces it.
   @override

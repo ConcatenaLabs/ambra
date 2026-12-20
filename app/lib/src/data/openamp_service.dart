@@ -1,3 +1,4 @@
+import 'restricted_transfer_check.dart';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
@@ -294,6 +295,7 @@ class OpenAmpService extends ChangeNotifier {
       myScripts: [addr.scriptPubkey],
     );
 
+    verifyRestrictedEffects(effects);
     return OpenampPrepared(
       draftId: draft.id,
       assetId: assetId,
@@ -310,6 +312,7 @@ class OpenAmpService extends ChangeNotifier {
   /// complete the transfer. Returns the broadcast txid. Call only after the user
   /// confirms the effects from [prepareTransfer] and payment auth has passed.
   Future<String> completePrepared(OpenampPrepared prepared, String mnemonic) async {
+    verifyRestrictedEffects(prepared.effects);
     final sigs = <String, String>{};
     prepared.localDigests.forEach((input, digest) {
       sigs[input] = core.openampSignSighash(mnemonic: mnemonic, sighashHex: digest);
