@@ -24,10 +24,11 @@
 //! library's command line prints, `{"error": {"kind", "message"}}`, so the app
 //! shows it in the library's own words.
 
+use std::cell::Cell;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bark::arca::command;
 use bark::arca::store::Store;
@@ -43,12 +44,68 @@ pub const DAILY: u64 = 86_400;
 // The platform
 // ---------------------------------------------------------------------------
 
+const TIMEOUT: &str = "LEAF_COMMAND_TIMEOUT";
+thread_local! {
+    static DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+struct DeadlineGuard(Option<Instant>);
+impl DeadlineGuard {
+    fn new(duration: Duration) -> Self {
+        Self(DEADLINE.with(|d| {
+            let next = Instant::now() + duration;
+            d.replace(Some(d.get().map_or(next, |outer| outer.min(next))))
+        }))
+    }
+}
+impl Drop for DeadlineGuard {
+    fn drop(&mut self) {
+        DEADLINE.with(|d| d.set(self.0));
+    }
+}
+fn remaining() -> Option<Duration> {
+    DEADLINE.with(|d| d.get().map(|t| t.saturating_duration_since(Instant::now())))
+}
+fn command_budget(cmd: &str) -> Duration {
+    Duration::from_secs(match cmd {
+        "schedule" => 60,
+        "create" | "open" => 120,
+        "restore" => 1800,
+        "info" | "balance" | "coins" | "boards" | "participations"
+        | "channels" | "offboards" | "received" | "channel_info" | "history"
+        | "sync" | "deposits" | "care" | "mailbox" | "restore_history" => 240,
+        _ => 600,
+    })
+}
+
+fn finish_command(cmd: &str, budget: Duration, result: Result<Value, Value>) -> Result<Value, Value> {
+        if result.is_err() && remaining().is_some_and(|d| d.is_zero()) {
+            return Err(refusal(if cmd == "restore" { Error::Unreachable(format!("{}: restore deadline expired", TIMEOUT)) } else { Error::Io(format!("{}: command '{}' timed out after {} s", TIMEOUT, cmd, budget.as_secs())) }));
+        }
+        if result.is_ok() && remaining().is_some_and(|d| d.is_zero()) {
+            eprintln!("slow leaf command completed: {}", cmd);
+        }
+        result
+}
+
 struct Http {
     client: reqwest::blocking::Client,
 }
 
 impl Platform for Http {
     fn http(&self, r: &Request) -> Result<Response, String> {
+        let left = remaining();
+        let timeout = || format!("{} {}: {}: native command deadline expired", r.method, r.url, TIMEOUT);
+        if left.is_some_and(|d| d.is_zero()) { return Err(timeout()); }
+        let request_timeout = Duration::from_secs(r.timeout_secs.max(1));
+        let bounded = left.map_or(request_timeout, |d| d.min(request_timeout));
+        let error = |e: reqwest::Error| {
+            if e.is_timeout() && remaining().is_some_and(|d| d.is_zero()) {
+                timeout()
+            } else {
+                format!("{} {}: {}", r.method, r.url, e)
+            }
+        };
         let mut b = match r.method {
             "POST" => self.client.post(r.url),
             "GET" => self.client.get(r.url),
@@ -61,16 +118,16 @@ impl Platform for Http {
             b = b.body(body.to_string());
         }
         let resp = b
-            .timeout(Duration::from_secs(r.timeout_secs.max(1)))
+            .timeout(bounded)
             .send()
-            .map_err(|e| format!("{} {}: {}", r.method, r.url, e))?;
+            .map_err(error)?;
         let status = i32::from(resp.status().as_u16());
-        let body = resp.text().map_err(|e| format!("{} {}: {}", r.method, r.url, e))?;
+        let body = resp.text().map_err(error)?;
         Ok(Response { status, body })
     }
 
     fn sleep(&self, d: Duration) {
-        std::thread::sleep(d)
+        std::thread::sleep(remaining().map_or(d, |left| d.min(if left.is_zero() { Duration::from_millis(250) } else { left })))
     }
 }
 
@@ -79,6 +136,7 @@ fn install_platform() -> Result<(), Value> {
     static DONE: OnceLock<Result<(), String>> = OnceLock::new();
     DONE.get_or_init(|| {
         let client = reqwest::blocking::Client::builder()
+            .connect_timeout(Duration::from_secs(30))
             .build()
             .map_err(|e| format!("the wallet's HTTP client: {}", e))?;
         // A second registration (another wallet in this process) keeps the
@@ -193,6 +251,7 @@ impl LeafWallet {
     /// node's chain and the operator's key. A store that already holds a
     /// wallet is refused.
     pub fn create(dir: &Path, mnemonic: &str, config: &Value) -> Result<LeafWallet, Value> {
+        let _deadline = DeadlineGuard::new(Duration::from_secs(120));
         install_platform()?;
         let cfg = command::config(config).map_err(refusal)?;
         let p = store_path(dir, mnemonic)?;
@@ -204,6 +263,7 @@ impl LeafWallet {
     /// Opens the wallet of `mnemonic` the app's data directory holds; the
     /// node's password is handed over on each open and never stored.
     pub fn open(dir: &Path, mnemonic: &str, node_password: Option<String>) -> Result<LeafWallet, Value> {
+        let _deadline = DeadlineGuard::new(Duration::from_secs(120));
         install_platform()?;
         let p = store_path(dir, mnemonic)?;
         if !p.exists() {
@@ -222,7 +282,10 @@ impl LeafWallet {
     /// Runs one of the library's commands ([`command::COMMANDS`]), `args` a
     /// JSON object. The answer is `{"result", "start"}`.
     pub fn run(&mut self, cmd: &str, args: &Value) -> Result<Value, Value> {
-        command::run(&mut self.w, cmd, args).map_err(refusal)
+        let budget = command_budget(cmd);
+        let _deadline = DeadlineGuard::new(budget);
+        let result = command::run(&mut self.w, cmd, args).map_err(refusal);
+        finish_command(cmd, budget, result)
     }
 
     /// What the scheduled job does: a `sync`, then `care` when `care` names
@@ -379,15 +442,12 @@ fn held() -> std::sync::MutexGuard<'static, Option<Held>> {
 }
 
 /// Opens the wallet of `mnemonic` and keeps it open for [`run`]; a wallet
-/// already open with the same mnemonic is kept as it is. With `config`, a
+/// already open is dropped before opening a fresh handle. With `config`, a
 /// wallet the directory does not hold is created first, and its answer then
 /// says `created`.
 pub fn start(dir: &Path, mnemonic: &str, config: Option<&Value>, node_password: Option<String>) -> Result<Value, Value> {
     let id = who(dir, mnemonic);
     let mut g = held();
-    if g.as_ref().is_some_and(|h| h.who == id) {
-        return Ok(json!({"created": false}));
-    }
     *g = None;
     let created = match config {
         Some(c) if !exists(dir, mnemonic)? => {
@@ -412,6 +472,18 @@ pub fn start(dir: &Path, mnemonic: &str, config: Option<&Value>, node_password: 
 
 /// Runs a command on the wallet [`start`] opened.
 pub fn run(cmd: &str, args: &Value) -> Result<Value, Value> {
+    if cmd == "__ambra_close" {
+        if let (Some(dir), Some(mnemonic)) = (args["dir"].as_str(), args["mnemonic"].as_str()) {
+            let id = who(Path::new(dir), mnemonic);
+            let mut g = held();
+            if g.as_ref().is_some_and(|h| h.who == id) {
+                *g = None;
+            }
+        } else {
+            stop();
+        }
+        return Ok(Value::Null);
+    }
     match held().as_mut() {
         Some(h) => h.wallet.run(cmd, args),
         None => Err(refusal(Error::Refused("the leaf wallet is not open".into()))),
@@ -453,6 +525,117 @@ pub fn job(dir: &Path, mnemonic: &str, node_password: Option<String>, care: Opti
 mod tests {
     use super::*;
 
+    static TEST_HELD_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn close_only_matches_the_requested_wallet() {
+        let _guard = TEST_HELD_LOCK.lock().unwrap();
+        let dir = tmp("scoped-close");
+        let path = store_path(&dir, ZERO).unwrap();
+        let lock = lock(&path).unwrap();
+        let store = open_store(&path).unwrap();
+        let keys = bark::arca::keys::Keys::new(ZERO, 0, 1).unwrap();
+        let mailbox = keys.mailbox().unwrap().x_only_public_key().0.to_string();
+        for (key, value) in [
+            ("server", "http://127.0.0.1:1"), ("node_url", "http://127.0.0.1:1"),
+            ("account", "0"), ("exit_delay_units", "1"),
+            ("min_exit_delay_units", "1"), ("max_exit_delay_units", "100"),
+            ("genesis", "0000000000000000000000000000000000000000000000000000000000000000"),
+            ("operator", "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"),
+            ("chain_name", "test"), ("mailbox_key", mailbox.as_str()),
+        ] { store.set_meta(key, value).unwrap(); }
+        let wallet = LeafWallet {
+            w: Wallet::open_in(store, ZERO, None).unwrap(), store: path, _lock: lock,
+        };
+        *held() = Some(Held { wallet, who: who(&dir, ZERO) });
+        run("__ambra_close", &json!({"dir": dir, "mnemonic": "another wallet"})).unwrap();
+        assert!(is_open());
+        run("__ambra_close", &json!({"dir": dir.join("other"), "mnemonic": ZERO})).unwrap();
+        assert!(is_open());
+        run("__ambra_close", &json!({"dir": dir, "mnemonic": ZERO})).unwrap();
+        assert!(!is_open());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn deadline_restores_on_drop_and_panic() {
+        assert!(remaining().is_none());
+        let outer = DeadlineGuard::new(Duration::from_secs(5));
+        let saved = DEADLINE.with(Cell::get);
+        {
+            let _inner = DeadlineGuard::new(Duration::from_secs(60));
+            assert_eq!(DEADLINE.with(Cell::get), saved);
+        }
+        let _ = std::panic::catch_unwind(|| {
+            let _inner = DeadlineGuard::new(Duration::ZERO);
+            assert_eq!(remaining(), Some(Duration::ZERO));
+            panic!("test unwind");
+        });
+        assert_eq!(DEADLINE.with(Cell::get), saved);
+        drop(outer);
+        assert!(remaining().is_none());
+    }
+
+    #[test]
+    fn completed_results_survive_deadline() {
+        let _guard = DeadlineGuard::new(Duration::ZERO);
+        let value = json!({"result": {"mailbox": "accepted"}});
+        assert_eq!(finish_command("sync", Duration::ZERO, Ok(value.clone())), Ok(value));
+        let error = finish_command("restore", Duration::ZERO, Err(Value::Null)).unwrap_err();
+        assert_eq!(error["error"]["kind"], "unreachable");
+    }
+
+    #[test]
+    fn expired_sleep_does_not_spin() {
+        let http = Http { client: reqwest::blocking::Client::new() };
+        let _guard = DeadlineGuard::new(Duration::ZERO);
+        let start = Instant::now();
+        http.sleep(Duration::from_secs(1));
+        assert!(start.elapsed() >= Duration::from_millis(250));
+    }
+
+    #[test]
+    fn sleep_is_bounded() {
+        let http = Http { client: reqwest::blocking::Client::new() };
+        let start = Instant::now();
+        let _guard = DeadlineGuard::new(Duration::from_millis(100));
+        http.sleep(Duration::from_secs(10));
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(remaining(), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn stalled_http_is_bounded() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (done, wait) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (_socket, _) = listener.accept().unwrap();
+            let _ = wait.recv_timeout(Duration::from_secs(2));
+        });
+        let http = Http { client: reqwest::blocking::Client::builder().no_proxy().build().unwrap() };
+        let _guard = DeadlineGuard::new(Duration::from_millis(200));
+        let start = Instant::now();
+        let result = http.http(&Request { method: "GET", url: &url, headers: vec![], body: None, timeout_secs: 30 });
+        assert!(result.err().unwrap().contains(TIMEOUT));
+        assert!(start.elapsed() < Duration::from_secs(1));
+        let _ = done.send(());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn budgets_are_conservative() {
+        assert_eq!(command_budget("coins").as_secs(), 240);
+        assert_eq!(command_budget("restore").as_secs(), 1800);
+        assert_eq!(command_budget("schedule").as_secs(), 60);
+        for cmd in ["sync", "deposits", "care"] {
+            assert_eq!(command_budget(cmd).as_secs(), 240);
+        }
+        for cmd in ["receive", "address", "participate", "send", "unknown"] {
+            assert_eq!(command_budget(cmd).as_secs(), 600);
+        }
+    }
+
     const ZERO: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
     fn tmp(name: &str) -> PathBuf {
@@ -489,6 +672,7 @@ mod tests {
 
     #[test]
     fn opening_a_wallet_never_joined_is_refused_in_words() {
+        let _guard = TEST_HELD_LOCK.lock().unwrap();
         let d = tmp("open");
         let e = LeafWallet::open(&d, ZERO, None).err().unwrap();
         assert_eq!(refusal_message(&e), "refused: this phone holds no leaf wallet for this mnemonic: join an operator first");

@@ -53,7 +53,7 @@ pub fn leaves_join(dir: String, mnemonic: String, config_json: String) -> Result
 }
 
 /// Opens the leaf wallet of `mnemonic` and keeps it open; one already open
-/// with this mnemonic is kept. `node_password` empty when the node needs none.
+/// with this mnemonic is reopened. `node_password` empty when the node needs none.
 pub fn leaves_open(dir: String, mnemonic: String, node_password: String) -> Result<()> {
     leaves::start(Path::new(&dir), &mnemonic, None, password(node_password)).map(|_| ()).map_err(fail)
 }
@@ -65,7 +65,7 @@ pub fn leaves_run(command: String, args_json: String) -> Result<String> {
     leaves::run(&command, &a).map(|v| v.to_string()).map_err(fail)
 }
 
-/// Closes the open wallet.
+/// Closes the open wallet synchronously. UI recovery uses the async command worker.
 #[flutter_rust_bridge::frb(sync)]
 pub fn leaves_close() {
     leaves::stop();
