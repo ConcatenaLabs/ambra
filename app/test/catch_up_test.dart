@@ -113,7 +113,7 @@ class FakeLibrary {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  for (final scenario in ['channel', 'retry', 'forget', 'prune']) {
+  for (final scenario in ['channel', 'retry', 'forget', 'prune', 'corrupt', 'non-map']) {
     test('arrival receipts: $scenario', () async {
       SharedPreferences.setMockInitialValues({});
       const host = MethodChannel('receipt-test');
@@ -121,6 +121,18 @@ void main() {
       final coin = <String, dynamic>{'leaf_id': 'same', 'asset': 'a', 'value': '5'};
       final p = await SharedPreferences.getInstance();
       var calls = 0;
+      final leafCalls = <String>[];
+      if (scenario == 'forget') {
+        const leaves = MethodChannel('ambra/leaves');
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(leaves, (call) async {
+          leafCalls.add(call.method);
+          return null;
+        });
+        addTearDown(() => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(leaves, null));
+      }
+      if (scenario == 'corrupt' || scenario == 'non-map') {
+        await p.setString(key, scenario == 'corrupt' ? '{broken' : '[]');
+      }
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(host, (call) async {
         calls++;
         if (scenario == 'retry' && calls == 1) throw PlatformException(code: 'failed');
@@ -132,13 +144,20 @@ void main() {
         await p.setString(key, jsonEncode({'same': old, 'obsolete': old}));
       }
       await notifyArrived(coin, channel: host, dedupe: scenario != 'channel');
+      if (scenario == 'corrupt' || scenario == 'non-map') {
+        expect(calls, 1);
+        final receipts = jsonDecode(p.getString(key)!) as Map;
+        expect(receipts.keys, ['same']);
+        expect(receipts['same'], isA<int>());
+      }
       if (scenario == 'retry') expect(p.getString(key), isNull);
       if (scenario == 'forget') {
         await LeafService.forgetCare();
+        expect(leafCalls, contains('clearArrivalReceipts'));
         expect(p.getString(key), isNull);
       }
       await notifyArrived({...coin, 'value': '9'}, channel: host, dedupe: scenario != 'channel');
-      expect(calls, scenario == 'prune' ? 1 : 2);
+      expect(calls, ['prune', 'corrupt', 'non-map'].contains(scenario) ? 1 : 2);
       if (scenario == 'prune') expect((jsonDecode(p.getString(key)!) as Map).keys, ['same']);
     });
   }

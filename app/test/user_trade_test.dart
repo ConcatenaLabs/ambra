@@ -190,6 +190,17 @@ void main() {
     });
   }
 
+  for (final topUp in <Object>[{'asset': y, 'margin': '0'}, 'garbage']) {
+    test('maker top-up: non-deducting offer accepts $topUp', () async {
+      final s = StandIn()
+        ..deduction = BigInt.zero
+        ..topUp = topUp;
+      var now = 0;
+      final q = await s.engine(now: () => now += 1000).quote(pay: x, receive: y, amount: BigInt.from(400000));
+      expect(q.ok, isTrue, reason: q.why);
+    });
+  }
+
   // #163, #165: every source is asked at once, and one that has not answered by the quote's
   // deadline is left out and let go of, never waited for.
   test('quote: a source slower than the deadline is left out, the price comes from the others, and the late offer is released', () async {

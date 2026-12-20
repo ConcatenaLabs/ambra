@@ -2744,7 +2744,11 @@ Future<void> _notifyArrivedOnce(Map<String, dynamic> a, {required MethodChannel 
   if (id != null) {
     p = await SharedPreferences.getInstance();
     await p.reload();
-    final raw = jsonDecode(p.getString(key) ?? '{}') as Map;
+    Map raw = {};
+    try {
+      final decoded = jsonDecode(p.getString(key) ?? '{}');
+      if (decoded is Map) raw = decoded;
+    } catch (_) {/* Invalid stored receipts are replaced after successful delivery. */}
     for (final e in raw.entries) {
       if (e.value is int && now - (e.value as int) <= kJobEntryKeepMs) {
         receipts['${e.key}'] = e.value as int;
