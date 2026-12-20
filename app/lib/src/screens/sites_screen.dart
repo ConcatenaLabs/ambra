@@ -133,13 +133,15 @@ Future<bool> showSiteApproval(BuildContext context, SiteApproval a) async {
   final r = await showModalBottomSheet<bool>(
     context: context,
     isScrollControlled: true,
+    useSafeArea: true,
     isDismissible: false,
     backgroundColor: AmbraColors.panel,
     shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(AmbraRadii.card))),
     builder: (ctx) {
       sheet = ctx;
       return SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
+          child: Padding(
           padding: const EdgeInsets.fromLTRB(24, 24, 24, 16),
           child: Column(
             key: const Key('site-approval'),
@@ -178,6 +180,7 @@ Future<bool> showSiteApproval(BuildContext context, SiteApproval a) async {
             ],
           ),
         ),
+      ),
       );
     },
   );

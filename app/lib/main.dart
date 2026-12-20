@@ -111,6 +111,7 @@ class _AmbraAppState extends State<AmbraApp> with WidgetsBindingObserver {
     _initDeepLinks();
     // A connected site's requests are approved in a sheet over whatever screen is open.
     AmbraSites.instance.ask = (a) async {
+      if (!WalletRepository.instance.unlocked) return false;
       final ctx = _navKey.currentContext;
       return ctx != null && await showSiteApproval(ctx, a);
     };

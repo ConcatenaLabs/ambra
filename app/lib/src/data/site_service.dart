@@ -22,6 +22,7 @@ import 'leaf_service.dart';
 import 'seqob_client.dart';
 import 'site_link.dart';
 import 'site_orders.dart';
+import 'site_message.dart';
 import 'wallet_cache.dart';
 import 'wallet_repository.dart';
 
@@ -160,7 +161,7 @@ class AmbraSites {
     final c = Completer<bool>();
     _queue = _queue.then((_) async {
       final f = ask;
-      if (f == null) return c.complete(false);
+      if (f == null || !WalletRepository.instance.unlocked) return c.complete(false);
       try {
         c.complete(await f(a).timeout(kSiteWindow, onTimeout: () => false));
       } catch (_) {
@@ -223,7 +224,21 @@ class AmbraSites {
   Future<Object?> _serve(SitePairing site, String method, Map<String, dynamic> params) async {
     switch (method) {
       case 'getCapabilities':
-        return {'provider': 'ambra', 'network': 'sequentia-testnet', 'methods': kSiteMethods, 'events': <String>[]};
+        return {'provider': 'ambra', 'network': 'sequentia-testnet', 'methods': kSiteMethods, 'events': <String>[], 'features': kSiteFeatures};
+      case 'signMessage':
+        return SiteMessage(
+          isUnlocked: () => WalletRepository.instance.unlocked,
+          mnemonic: () async {
+            if (!WalletRepository.instance.unlocked) throw StateError('the wallet is locked');
+            return WalletRepository.instance.readMnemonic();
+          },
+          address: (m) async => (await core.receiveAddressAt(mnemonic: m, index: 0, confidential: false)).address,
+          sign: (m, message) async {
+            final result = await core.signMessageClassic(mnemonic: m, index: 0, message: message);
+            return (address: result.address, signature: result.signature);
+          },
+          approve: approve,
+        ).request(site.name, params['message']);
       case 'getWalletMode':
         return {'mode': DevMode.instance.mode};
       case 'connect':
@@ -255,7 +270,7 @@ class AmbraSites {
       throw StateError(e.message);
     }
     final ok = await approve(SiteApproval(r.title, r.text, r.rows));
-    if (!ok) {
+    if (!ok || !WalletRepository.instance.unlocked) {
       drop(r.id);
       throw StateError(SiteLinkWords.rejected);
     }
