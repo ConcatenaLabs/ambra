@@ -383,7 +383,8 @@ class _OampRow extends StatelessWidget {
           ),
           const SizedBox(width: 10),
           exactAmountTip(x.atoms, x.precision, x.ticker, Text('${formatDisplayAtoms(x.atoms, x.precision)} ${x.ticker}',
-              style: AmbraText.mono.copyWith(color: AmbraColors.txt, fontWeight: FontWeight.w700, fontSize: 14))),
+              style: AmbraText.mono.copyWith(color: AmbraColors.txt, fontWeight: FontWeight.w700, fontSize: 14)),
+              preserveRowTap: true),
         ]),
       ),
     );

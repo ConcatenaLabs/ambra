@@ -42,9 +42,14 @@ bool displayIsExact(String atoms, int precision) =>
     formatDisplayAtoms(atoms, precision) == formatAtoms(atoms, precision);
 
 /// Wraps [child] in a tooltip carrying the exact figure, only when the display rounded it.
-Widget exactAmountTip(String atoms, int precision, String ticker, Widget child) {
+/// Inside a tappable row pass [preserveRowTap] so a normal tap still reaches the row's own
+/// handler; the exact figure is then shown on long-press (and in the row's opened detail).
+Widget exactAmountTip(String atoms, int precision, String ticker, Widget child, {bool preserveRowTap = false}) {
   if (displayIsExact(atoms, precision)) return child;
-  return Tooltip(message: 'Exact: ${formatAtoms(atoms, precision)} $ticker', triggerMode: TooltipTriggerMode.tap, child: child);
+  return Tooltip(
+      message: 'Exact: ${formatAtoms(atoms, precision)} $ticker',
+      triggerMode: preserveRowTap ? TooltipTriggerMode.longPress : TooltipTriggerMode.tap,
+      child: child);
 }
 
 /// Parse a human decimal string to atoms at [precision]. Returns null on invalid

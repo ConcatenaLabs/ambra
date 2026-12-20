@@ -874,7 +874,8 @@ class _AssetRowState extends State<_AssetRow> {
             const SizedBox(width: 12),
             Column(crossAxisAlignment: CrossAxisAlignment.end, mainAxisSize: MainAxisSize.min, children: [
               exactAmountTip(balance.atoms, label.precision, label.ticker, Text(amount,
-                  style: AmbraText.mono.copyWith(color: AmbraColors.txt, fontSize: 15, fontWeight: FontWeight.w700))),
+                  style: AmbraText.mono.copyWith(color: AmbraColors.txt, fontSize: 15, fontWeight: FontWeight.w700)),
+                  preserveRowTap: true),
               if (PriceService.instance.approx(label.ticker, balance.atoms, label.precision) != null)
                 Padding(
                   padding: const EdgeInsets.only(top: 2),
@@ -1065,7 +1066,8 @@ class _HiddenAssetsSection extends StatelessWidget {
           const SizedBox(width: 12),
           Column(crossAxisAlignment: CrossAxisAlignment.end, mainAxisSize: MainAxisSize.min, children: [
             exactAmountTip(b.atoms, label.precision, label.ticker, Text(formatDisplayAtoms(b.atoms, label.precision),
-                style: AmbraText.mono.copyWith(color: AmbraColors.txt, fontSize: 14, fontWeight: FontWeight.w700))),
+                style: AmbraText.mono.copyWith(color: AmbraColors.txt, fontSize: 14, fontWeight: FontWeight.w700)),
+                preserveRowTap: true),
             if (approx != null)
               Padding(padding: const EdgeInsets.only(top: 2), child: Text(approx, style: AmbraText.sub)),
           ]),

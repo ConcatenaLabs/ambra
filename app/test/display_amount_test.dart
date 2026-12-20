@@ -36,6 +36,59 @@ void main() {
     });
   });
 
+  group('formatDisplayAtoms boundaries', () {
+    test('large BigInt amounts keep every whole digit', () {
+      expect(formatDisplayAtoms('9999999999999999999999999', 8), '100,000,000,000,000,000');
+      expect(formatDisplayAtoms('9999999999999999999990000', 8), '99,999,999,999,999,999.9999');
+      expect(displayIsExact('9999999999999999999999999', 8), isFalse);
+    });
+    test('negative amounts', () {
+      expect(formatDisplayAtoms('-24999999997', 8), '-250');
+      expect(formatDisplayAtoms('-1', 8), '-0.00000001');
+      expect(displayIsExact('-24999999997', 8), isFalse);
+      expect(displayIsExact('-1', 8), isTrue);
+    });
+    test('precision 0, 4 and 10', () {
+      expect(formatDisplayAtoms('123456', 0), '123,456');
+      expect(formatDisplayAtoms('12345678', 4), '1,234.5678');
+      expect(displayIsExact('12345678', 4), isTrue);
+      expect(formatDisplayAtoms('24999999999997', 10), '2,500');
+      expect(formatDisplayAtoms('9999999999', 10), '0.9999999999');
+    });
+    test('1.00004 rounds down, 1.00005 rounds up', () {
+      expect(formatDisplayAtoms('100004000', 8), '1');
+      expect(formatDisplayAtoms('100005000', 8), '1.0001');
+      expect(displayIsExact('100004000', 8), isFalse);
+      expect(displayIsExact('100010000', 8), isTrue);
+    });
+    test('malformed input falls back to zero', () {
+      expect(formatDisplayAtoms('abc', 8), '0');
+      expect(formatDisplayAtoms('', 8), '0');
+      expect(displayIsExact('abc', 8), isTrue);
+    });
+  });
+
+  group('exactAmountTip in a tappable row', () {
+    testWidgets('normal tap reaches the row, long-press shows the exact figure', (t) async {
+      var taps = 0;
+      await t.pumpWidget(MaterialApp(
+          home: Scaffold(
+              body: InkWell(
+        onTap: () => taps++,
+        child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: exactAmountTip('24999999997', 8, 'GOLD', const Text('250 GOLD'), preserveRowTap: true)),
+      ))));
+      await t.tap(find.text('250 GOLD'));
+      await t.pump(const Duration(milliseconds: 500));
+      expect(taps, 1);
+      expect(find.text('Exact: 249.99999997 GOLD'), findsNothing);
+      await t.longPress(find.text('250 GOLD'));
+      await t.pump(const Duration(milliseconds: 500));
+      expect(find.text('Exact: 249.99999997 GOLD'), findsWidgets);
+    });
+  });
+
   group('exactAmountTip', () {
     testWidgets('dust amount carries the exact figure in a tooltip', (t) async {
       await t.pumpWidget(MaterialApp(

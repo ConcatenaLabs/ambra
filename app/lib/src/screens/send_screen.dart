@@ -1303,6 +1303,11 @@ class _SendTabState extends State<SendTab> {
     final canSend = !_loading && _error == null;
     final prec = _isBtc ? 8 : label.precision;
     final balStr = formatDisplayAtoms(_balanceOf(_assetId), prec);
+    final totalAtoms = _totalOf(_assetId).toString();
+    final shownAtoms = !DevMode.instance.on ? totalAtoms : _balanceOf(_assetId);
+    final shownRounded = !displayIsExact(shownAtoms, prec);
+    final totalPrefix = displayIsExact(totalAtoms, prec) ? '' : '~';
+    final balPrefix = displayIsExact(_balanceOf(_assetId), prec) ? '' : '~';
     // The form spends on-chain coins; when part of the holding sits in Lightning or
     // leaves, the field says which part it can send.
     final elsewhere = _lnAtoms(_assetId) + _leafAtoms(_assetId) > BigInt.zero;
@@ -1345,10 +1350,22 @@ class _SendTabState extends State<SendTab> {
                 key: const ValueKey('send-asset-picker'),
                 label: _isBtc ? 'BTC' : label.ticker,
                 trailing: !DevMode.instance.on
-                    ? 'balance ${formatDisplayAtoms(_totalOf(_assetId).toString(), prec)}'
-                    : (elsewhere ? '$balStr on-chain' : 'balance $balStr'),
+                    ? 'balance $totalPrefix${formatDisplayAtoms(totalAtoms, prec)}'
+                    : (elsewhere ? '$balPrefix$balStr on-chain' : 'balance $balPrefix$balStr'),
                 onTap: _pickAsset,
               ),
+              // The picker line is rounded for reading; say so, and keep the exact figure one tap away
+              // (outside the picker, so tapping it never opens the asset list).
+              if (shownRounded)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6, left: 4),
+                  child: Tooltip(
+                    key: const ValueKey('send-balance-exact'),
+                    message: 'Exact: ${formatAtoms(shownAtoms, prec)} ${_isBtc ? 'BTC' : label.ticker}',
+                    triggerMode: TooltipTriggerMode.tap,
+                    child: Text('~ rounded · tap for exact balance', style: AmbraText.sub),
+                  ),
+                ),
               const SizedBox(height: 18),
               AmbraField(
                 label: _isRestricted
