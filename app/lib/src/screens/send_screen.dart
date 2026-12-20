@@ -1245,6 +1245,12 @@ class _SendTabState extends State<SendTab> {
       _snack(DefaultWords.btcUpTo(formatAtoms(ark.spendable.toString(), 8)));
       return true;
     }
+    // Like the web wallet's default-mode invoice path: a bare invoice has no
+    // address to fall back to. Handle the refusal here so Lightning is not offered.
+    if (kind == 'lightning' && !LeafService.instance.lnFitsNow('BTC', 'out', sats)) {
+      _snack(DefaultWords.payTooLarge);
+      return true;
+    }
     final amountStr = formatAtoms(sats.toString(), 8);
     final fast = kind != 'onchain';
     final ok = await showDialog<bool>(

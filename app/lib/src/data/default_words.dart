@@ -221,6 +221,9 @@ class DefaultWords {
   static String exitNotWorth(String amount) =>
       'The service holding $amount BTC for instant payments stopped renewing it. Moving that out alone would cost more than it holds, so it stays there and is renewed once the service answers again.';
 
+  /// A bare invoice larger than the operator's instant payment limit: no address to fall back to.
+  static const payTooLarge = 'This invoice is more than can be paid in seconds now. Ask for a receive code or a Bitcoin address instead, and pay that from Send.';
+
   /// An invoice whose payee holds the payment and has not taken it yet (a hold invoice): not
   /// paid until they do, and it comes back if they never do. The web wallet's words.
   static const payWaiting = 'On its way: waiting for the other side to accept it.';
@@ -302,7 +305,7 @@ class DefaultWords {
         homeLine, homeButton, homeQuoting, homeTitle, homeAsset('50', 'USDX', '0.00000145 USDX'), homeAsset('50', 'USDX', ''),
         homeWhen(37), homeWhen(0), homeConfirm, homeWorking, homeNotNow('5', 'USDX'), homeNothing,
         homeOnWay('5', 'USDX', 37), homeOnWay('5', 'USDX', 0),
-        payWaiting, payCameBack, onItsWay, notPaid, cameBack,
+        payTooLarge, payWaiting, payCameBack, onItsWay, notPaid, cameBack,
         exitStarted('0.0015', '0.00002'), exitMoving('0.0015'), exitArrived('0.0015', '0.00002'), exitArrived('0.0015', null),
         exitNeedsFees('0.0015', '0.00002'), exitNotWorth('0.00002'),
         vests('100', 'ORNG', '3 November 2026'), vestsOn('3 November 2026'), notVested('100', 'ORNG', '3 November 2026'),
