@@ -903,6 +903,7 @@ class Ticket {
     required this.fees,
     required this.source,
     this.upTo,
+    this.asked,
     this.about,
     this.finalBy,
   });
@@ -910,6 +911,7 @@ class Ticket {
   final BigInt amountIn, amountOut;
   final List<Map<String, dynamic>> fees;
   final BigInt? upTo;
+  final BigInt? asked;
 
   /// A ticket accepted before what it pays is settled (source 'settling'): what it receives at the
   /// book's price now ([about]; [amountOut] is the least it goes for), and when the library said
@@ -925,6 +927,7 @@ class Ticket {
     'fees': fees.map((f) => {'asset': f['asset'], 'atoms': '${f['atoms']}'}).toList(),
     'source': source,
     if (upTo != null) 'upTo': '$upTo',
+    if (asked != null) 'asked': '$asked',
     if (about != null) 'about': '$about',
     if (about != null) 'indicative': true,
     if (finalBy != null) 'finalBy': finalBy,
@@ -937,6 +940,7 @@ class Ticket {
     fees: [for (final f in (j['fees'] as List?) ?? const []) Map<String, dynamic>.from(f as Map)],
     source: '${j['source']}',
     upTo: j['upTo'] == null ? null : _big(j['upTo']),
+    asked: j['asked'] == null ? null : _big(j['asked']),
     about: j['about'] == null ? null : _big(j['about']),
     finalBy: (j['finalBy'] as num?)?.toInt(),
   );
@@ -1225,6 +1229,11 @@ class UserTradeEngine {
     final l = await records();
     final i = l.indexWhere((r) => r['id'] == rec['id']);
     if (i >= 0) {
+      // A deadline return may have waited behind a successful follow's queued write.
+      if (rec['state'] == 'returned' && rec['whyKind'] == 'late' &&
+          const ['sent', 'settled'].contains(l[i]['state'])) {
+        return l[i];
+      }
       l[i] = rec;
     } else {
       l.add(rec);
@@ -2039,6 +2048,7 @@ class UserTradeEngine {
       amountOut: least,
       fees: feeList,
       source: 'settling',
+      asked: amount,
       about: about,
       finalBy: fb?['finalBy'] as int?,
     );
@@ -2069,7 +2079,9 @@ class UserTradeEngine {
   /// web wallet's advanceSettling.
   Future<Map<String, dynamic>> _advanceSettling(Map<String, dynamic> rec) async {
     final since = ((rec['settleSince'] ?? rec['at']) as num?)?.toInt() ?? d.now();
-    Future<Map<String, dynamic>> late() {
+    Future<Map<String, dynamic>> late() async {
+      final stored = (await records()).where((r) => r['id'] == rec['id']).firstOrNull;
+      if (stored == null || stored['state'] != 'settling') return stored ?? rec;
       rec['state'] = 'returned';
       rec['whyKind'] = 'late';
       rec['returnedAt'] = d.now();
@@ -2299,6 +2311,7 @@ class UserTradeEngine {
         payAsset: pay,
         receiveAsset: receive,
         amountIn: best.give,
+        asked: amount,
         amountOut: best.receive,
         fees: best.fees,
         source: best.source,
@@ -2502,6 +2515,15 @@ class UserTradeEngine {
         drop(c);
         final f = kind == 'settle_first' ? refusalFields(e) : const <String, dynamic>{};
         rec['state'] = 'settling';
+        if (rec['settleSince'] != null &&
+            d.now() - (rec['settleSince'] as num).toInt() >
+                ((rec['settleMost'] as num?)?.toInt() ?? kSettleMostMs)) {
+          rec['state'] = 'returned';
+          rec['whyKind'] = 'late';
+          rec['returnedAt'] = d.now();
+          rec['error'] = 'settling first took too long';
+          return _put(rec);
+        }
         rec['settleCoins'] = [for (final x in (f['coins'] as List?) ?? const []) '$x'];
         rec['settleSince'] ??= d.now();
         rec['accepted'] ??= rec['ticket'];
@@ -2894,7 +2916,8 @@ class UserTradeEngine {
     // rounding gives the same ticket at the same price.
     final aIn = _big(accepted['amountIn']), aOut = _big(accepted['amountOut']);
     final step = aOut > BigInt.zero ? _ceilDiv(aIn, aOut) : BigInt.zero;
-    final upTo = aIn + step;
+    final asked = accepted['asked'] == null ? null : _big(accepted['asked']);
+    final upTo = asked != null && asked < aIn + step ? asked : aIn + step;
     bool within(QuoteResult q) =>
         q.ok && q.ticket!.amountOut >= aOut && q.ticket!.amountIn <= upTo && q.ticket!.amountOut * aIn >= aOut * q.ticket!.amountIn;
     var q = await _quote(pay: pay, receive: receive, amount: upTo);
@@ -2956,7 +2979,7 @@ class UserTradeEngine {
       if (d.now() - since <= mostMs && const ['wallet-busy', 'no-firm-offer', 'not-offered', 'opening'].contains(q.why)) return _put(rec);
       // What it was to pay is no longer the wallet's: said so, not as a price that moved.
       rec['state'] = 'returned';
-      rec['whyKind'] = q.why == 'no-funds' ? 'gone' : 'moved';
+      rec['whyKind'] = const ['no-funds', 'own-short'].contains(q.why) ? 'gone' : 'moved';
       rec['error'] = 'no price within the bound: ${q.why}';
       return back();
     }
@@ -2964,6 +2987,7 @@ class UserTradeEngine {
       drop(q.choice);
       rec['state'] = 'returned';
       rec['whyKind'] = 'moved';
+      rec['newTicket'] = q.ticket?.toJson();
       rec['error'] = 'the price moved past the bound accepted';
       return back();
     }
