@@ -1,0 +1,79 @@
+{
+  "note": {
+    "at": 6,
+    "coin": "d1bf405f73facee3423640732661349ec1bcbe00a0089676ffb8c416cd080baa:0",
+    "expiry": 150,
+    "kind": "join",
+    "signer": "03ea7730606d22c243c31895fa78d20be4c260f83558137690103d0190fe198ce3",
+    "txid": "636dca504e412bc8726389ae4bec6d635d39f16c53be859f0b0db213438286d6"
+  },
+  "phases": [
+    {
+      "inBlock": true,
+      "phase": "spent",
+      "read": {
+        "live": null,
+        "tip": 7,
+        "waiting": null
+      },
+      "spender": "e5445ec7321c12d58f0a34a893a5ed50e25d2db1d540bfe12ba4fffd7dcf9d17",
+      "status": {
+        "636dca504e412bc8726389ae4bec6d635d39f16c53be859f0b0db213438286d6": [
+          false,
+          false
+        ],
+        "e5445ec7321c12d58f0a34a893a5ed50e25d2db1d540bfe12ba4fffd7dcf9d17": [
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "inBlock": false,
+      "phase": "replaced",
+      "read": {
+        "live": null,
+        "tip": 6,
+        "waiting": null
+      },
+      "spender": "e5445ec7321c12d58f0a34a893a5ed50e25d2db1d540bfe12ba4fffd7dcf9d17",
+      "status": {
+        "636dca504e412bc8726389ae4bec6d635d39f16c53be859f0b0db213438286d6": [
+          false,
+          false
+        ],
+        "e5445ec7321c12d58f0a34a893a5ed50e25d2db1d540bfe12ba4fffd7dcf9d17": [
+          true,
+          false
+        ]
+      }
+    },
+    {
+      "inBlock": true,
+      "phase": "record_mined",
+      "read": {
+        "live": {
+          "confirmed": true,
+          "signer": "03ea7730606d22c243c31895fa78d20be4c260f83558137690103d0190fe198ce3",
+          "txid": "636dca504e412bc8726389ae4bec6d635d39f16c53be859f0b0db213438286d6",
+          "value": 100000,
+          "vout": 0
+        },
+        "tip": 7,
+        "waiting": null
+      },
+      "spender": "636dca504e412bc8726389ae4bec6d635d39f16c53be859f0b0db213438286d6",
+      "status": {
+        "636dca504e412bc8726389ae4bec6d635d39f16c53be859f0b0db213438286d6": [
+          true,
+          true
+        ],
+        "e5445ec7321c12d58f0a34a893a5ed50e25d2db1d540bfe12ba4fffd7dcf9d17": [
+          false,
+          false
+        ]
+      }
+    }
+  ],
+  "rule": "rule from block 1"
+}

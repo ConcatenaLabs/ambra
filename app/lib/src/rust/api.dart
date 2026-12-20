@@ -6,8 +6,14 @@
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `apply_fee_and_finish`, `base64_encode`, `btc_params`, `clear_scan_marks`, `controller_and_signer`, `covenant_display_ids`, `ct_str`, `ct_u64`, `derive_maker_payout`, `derive_maker_secret`, `enclave_prevout_to_txout`, `enclave_prevouts_to_txouts`, `enclave_sighash_inner`, `err`, `esplora_client`, `fetch_utxo`, `find_own_stakes`, `fresh_unblinded_spk`, `hexbytes`, `hexstr_bytes`, `last_scan`, `maker_identity_priv`, `mark_scanned`, `openamp_keypair`, `order_from_terms`, `own_stake`, `parse_openamp_tx`, `policy_native_rate`, `priv32`, `recoverable_signature`, `rerr`, `rev_hex`, `scan_into`, `scanned_recently`, `select_taker_inputs`, `seq_addr_params`, `tohex`, `with_synced_wollet`, `wollet_cache`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `fmt`, `fmt`, `from`
+// These functions are ignored because they are not marked as `pub`: `anchor_of`, `anchors_and_spendable`, `apply_fee_and_finish`, `base64_encode`, `btc_params`, `checked_on`, `checked_wollet`, `clear_scan_marks`, `coin_join_on`, `coins_of`, `controller_and_signer`, `covenant_display_ids`, `ct_str`, `ct_u64`, `derive_maker_payout`, `derive_maker_secret`, `enclave_prevout_to_txout`, `enclave_prevouts_to_txouts`, `enclave_sighash_inner`, `err`, `esplora_client`, `family_of`, `family_plan`, `fetch_utxo`, `find_own_stakes`, `forget_scan`, `fresh_unblinded_spk`, `hexbytes`, `hexstr_bytes`, `join_built`, `join_payment`, `join_sent`, `known_of`, `last_scan`, `maker_identity_priv`, `mark_scanned`, `openamp_keypair`, `order_from_terms`, `outpoint_of`, `own_stake`, `parse_openamp_tx`, `payment_on`, `policy_native_rate`, `priv32`, `record_coins`, `record_in_force`, `recoverable_signature`, `refuse_pool_step`, `refuse_speed_up`, `rerr`, `rev_hex`, `reviewed_fee`, `reviewed_record`, `same_plan`, `scan_into`, `scanned_recently`, `select_taker_inputs`, `seq_addr_params`, `sequence_fee`, `shape_of`, `spend_ends`, `steps_now`, `synced_now`, `thresholds_at`, `tohex`, `view_sent`, `with_synced_wollet`, `wollet_cache`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
+// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `cpfp_child`
+
+/// Whether a refused send is the network holding another transaction on the same coins
+/// ([`crate::staking::CONFLICT_WORDS`], the one list the Stake screen also reads).
+bool isConflictRefusal({required String why}) =>
+    RustLib.instance.api.crateApiIsConflictRefusal(why: why);
 
 /// The active Sequentia network's identifier, e.g. `"sequentia-testnet"`.
 String networkName() => RustLib.instance.api.crateApiNetworkName();
@@ -634,6 +640,26 @@ Future<String> buildSendTx({
   feeAsset: feeAsset,
 );
 
+Future<SendReady> sendReady({
+  required String mnemonic,
+  required String esploraUrl,
+}) => RustLib.instance.api.crateApiSendReady(
+  mnemonic: mnemonic,
+  esploraUrl: esploraUrl,
+);
+
+Future<DrainPlan> buildDrainTx({
+  required String mnemonic,
+  required String esploraUrl,
+  required String address,
+  required FeeAsset fee,
+}) => RustLib.instance.api.crateApiBuildDrainTx(
+  mnemonic: mnemonic,
+  esploraUrl: esploraUrl,
+  address: address,
+  fee: fee,
+);
+
 /// Sign a PSET with the software signer (mnemonic read transiently, never
 /// cached). Returns the signed PSET as base64.
 Future<String> signPset({required String mnemonic, required String pset}) =>
@@ -666,6 +692,11 @@ Future<void> clearWalletCache() =>
 
 /// Read the network fee out of a built (unsigned) PSET so the review can show an
 /// estimate. For an any-asset-fee tx this is the chosen fee asset, not tSEQ.
+/// The coins a PSET spends, `txid:vout`, sorted: what a send was refused over can be told apart
+/// from what it was not.
+Future<List<String>> psetSpends({required String pset}) =>
+    RustLib.instance.api.crateApiPsetSpends(pset: pset);
+
 Future<PsetFee> psetFee({required String pset}) =>
     RustLib.instance.api.crateApiPsetFee(pset: pset);
 
@@ -704,20 +735,45 @@ Future<String> buildRbfReplaceTx({
 );
 
 /// CPFP: a child that spends the parent's unconfirmed wallet output and pays a
-/// high fee (in any accepted asset) to lift the {parent, child} package.
+/// high fee (in any accepted asset) to lift the {parent, child} package. With
+/// `max_fee`, a child whose fee (in the fee asset's atoms) would be more is not
+/// built.
 Future<String> buildCpfpTx({
   required String mnemonic,
   required String esploraUrl,
   required String parentTxid,
   required double feeRateSatKvb,
   FeeAsset? feeAsset,
+  BigInt? maxFee,
 }) => RustLib.instance.api.crateApiBuildCpfpTx(
   mnemonic: mnemonic,
   esploraUrl: esploraUrl,
   parentTxid: parentTxid,
   feeRateSatKvb: feeRateSatKvb,
   feeAsset: feeAsset,
+  maxFee: maxFee,
 );
+
+/// Whether the explorer's spender of a coin is in a block, corroborated
+/// ([`crate::staking::spender_in_block`]); an error is could not read.
+Future<bool> spenderInBlock({
+  required String esploraUrl,
+  required String spender,
+  required String coinTxid,
+  required int vout,
+}) => RustLib.instance.api.crateApiSpenderInBlock(
+  esploraUrl: esploraUrl,
+  spender: spender,
+  coinTxid: coinTxid,
+  vout: vout,
+);
+
+/// The coin a transaction spends first, `txid:vout` ([`crate::staking::first_input`]).
+Future<String?> firstInput({
+  required String esploraUrl,
+  required String txid,
+}) =>
+    RustLib.instance.api.crateApiFirstInput(esploraUrl: esploraUrl, txid: txid);
 
 /// A conservative child fee rate (sat/kvb) that lifts the {parent, child}
 /// package to `target_feerate`.
@@ -813,60 +869,179 @@ Future<String> buildStakeTx({
   feeAsset: feeAsset,
 );
 
-/// Join a pool, step one: an unsigned PSET in which this wallet pays its
-/// staking key (m/2/0) the record's value and the fee of the transaction that
-/// creates the record, for the normal review-and-sign flow. Hand the signed
-/// PSET to [`broadcast_delegation`], which creates the record from that coin.
+/// What a join pays the staking key at the rate in force: a record that can pay
+/// for eleven moves (never less than 0.001 tSEQ) and the fee of creating it
+/// ([`crate::staking::PoolCosts::join_payment`]). `fee` as for
+/// [`broadcast_delegation`]. `esplora_url` is not read: the costs come from the
+/// sizes both Sequentia wallets share.
+Future<BigInt> joinCost({required String esploraUrl, required FeeAsset fee}) =>
+    RustLib.instance.api.crateApiJoinCost(esploraUrl: esploraUrl, fee: fee);
+
+/// [`PoolThresholds`] at `fee` (the node's rate for the Sequence token). Reads
+/// nothing from the network.
+Future<PoolThresholds> poolThresholds({required FeeAsset fee}) =>
+    RustLib.instance.api.crateApiPoolThresholds(fee: fee);
+
+/// What a join would do now, for its review ([`crate::staking::plan_join`]): read from a fresh
+/// scan of the wallet and priced at `fee` (the node's rate for the Sequence token).
+Future<JoinPlan> joinPlan({
+  required String mnemonic,
+  required String esploraUrl,
+  required FeeAsset fee,
+  required List<FamilyJoin> family,
+}) => RustLib.instance.api.crateApiJoinPlan(
+  mnemonic: mnemonic,
+  esploraUrl: esploraUrl,
+  fee: fee,
+  family: family,
+);
+
+/// Who spends the coin `txid:vout` (`None`: unspent), as the explorer has it.
+Future<String?> coinSpender({
+  required String esploraUrl,
+  required String txid,
+  required int vout,
+}) => RustLib.instance.api.crateApiCoinSpender(
+  esploraUrl: esploraUrl,
+  txid: txid,
+  vout: vout,
+);
+
+/// The id of a built transaction, before it is sent.
+Future<String> txIdOf({required String txHex}) =>
+    RustLib.instance.api.crateApiTxIdOf(txHex: txHex);
+
+/// Send a move or a leave ([`crate::staking::send_step`]).
+Future<StepSent> sendStep({
+  required String esploraUrl,
+  required String txHex,
+}) =>
+    RustLib.instance.api.crateApiSendStep(esploraUrl: esploraUrl, txHex: txHex);
+
+/// Put a staking transaction this wallet just sent (a move or a leave) into its view at once.
+Future<void> viewSentTx({
+  required String mnemonic,
+  required String esploraUrl,
+  required String txid,
+}) => RustLib.instance.api.crateApiViewSentTx(
+  mnemonic: mnemonic,
+  esploraUrl: esploraUrl,
+  txid: txid,
+);
+
+/// The expiry signed into a record transaction's statement (a move's, before it is sent).
+Future<int?> stakeTxExpiry({required String txHex}) =>
+    RustLib.instance.api.crateApiStakeTxExpiry(txHex: txHex);
+
+/// Join a pool from a coin already at the staking address, exactly as `plan` (its review) says:
+/// the same coin, still spendable and holding the same amount, the fee shown still above the
+/// network's minimum at `fee` (the node's rate for the Sequence token now). Builds and signs the
+/// record and sends nothing ([`JoinBuilt`]): the app writes its note from it, then hands it to
+/// [`send_join`]. An error means nothing was built.
+Future<JoinBuilt> buildJoinWithCoin({
+  required String mnemonic,
+  required String esploraUrl,
+  required String signerPubkey,
+  required FeeAsset fee,
+  required JoinPlan plan,
+  required List<FamilyJoin> family,
+}) => RustLib.instance.api.crateApiBuildJoinWithCoin(
+  mnemonic: mnemonic,
+  esploraUrl: esploraUrl,
+  signerPubkey: signerPubkey,
+  fee: fee,
+  plan: plan,
+  family: family,
+);
+
+/// Send a join exactly as it was built ([`build_join_with_coin`], [`build_join_with_payment`]):
+/// its payment, when it has one, then its record, each checked to be the transaction built
+/// ([`crate::staking::send_join`]). The answer says what became of each ([`JoinSent`]); an error
+/// means nothing was sent.
+Future<JoinSent> sendJoin({
+  required String mnemonic,
+  required String esploraUrl,
+  required JoinBuilt built,
+  required List<FamilyJoin> family,
+}) => RustLib.instance.api.crateApiSendJoin(
+  mnemonic: mnemonic,
+  esploraUrl: esploraUrl,
+  built: built,
+  family: family,
+);
+
+/// Join a pool, step one, when its review said a payment funds it: an unsigned PSET in which this
+/// wallet pays its staking address `plan.payment` (the membership and its creation's fee, as
+/// reviewed), for the normal sign flow; `fee_asset` is the payment's own fee. Refused when the rate
+/// moved since the review. Hand the signed PSET and the same `plan` to [`broadcast_delegation`].
 ///
-/// This creates a FIRST delegation. Moving to another pool must spend the old
-/// record and create the new one in one transaction, because consensus permits
-/// at most one live record per staking key; use [`build_delegation_spend`].
+/// This creates a FIRST delegation. Moving to another pool must spend the old record and create
+/// the new one in one transaction, because consensus permits at most one live record per staking
+/// key; use [`build_delegation_spend`].
 Future<String> buildDelegateTx({
   required String mnemonic,
   required String esploraUrl,
   required String signerPubkey,
   double? feeRateSatKvb,
   FeeAsset? feeAsset,
+  required FeeAsset poolFee,
+  required JoinPlan plan,
+  required List<FamilyJoin> family,
 }) => RustLib.instance.api.crateApiBuildDelegateTx(
   mnemonic: mnemonic,
   esploraUrl: esploraUrl,
   signerPubkey: signerPubkey,
   feeRateSatKvb: feeRateSatKvb,
   feeAsset: feeAsset,
+  poolFee: poolFee,
+  plan: plan,
+  family: family,
 );
 
-/// Join a pool, step two: finalize the signed PSET from [`build_delegate_tx`],
-/// build the record from the coin it pays the staking key, and broadcast both,
-/// the payment first. Returns the record transaction's id.
-///
-/// Nothing is broadcast unless the record can be built. Should the payment go
-/// out and the record not, [`delegate_with_key_coin`] finishes the join from
-/// the coin the payment left at the staking key.
-Future<String> broadcastDelegation({
+/// Join a pool, step two: finalize the signed PSET from [`build_delegate_tx`] (the payment) and
+/// build the record from the coin it pays the staking address, exactly as `plan` says, the payment
+/// checked to be the one reviewed (its coins, a fee no higher than shown and still above the
+/// network's minimum now). Builds and signs both and sends nothing ([`JoinBuilt`]): the app writes
+/// its note from it, then hands it to [`send_join`]. An error means nothing was built.
+Future<JoinBuilt> buildJoinWithPayment({
   required String mnemonic,
   required String esploraUrl,
   required String pset,
   required String signerPubkey,
-}) => RustLib.instance.api.crateApiBroadcastDelegation(
+  required FeeAsset fee,
+  required JoinPlan plan,
+}) => RustLib.instance.api.crateApiBuildJoinWithPayment(
   mnemonic: mnemonic,
   esploraUrl: esploraUrl,
   pset: pset,
   signerPubkey: signerPubkey,
+  fee: fee,
+  plan: plan,
 );
 
-/// Finish a join whose record never went out, from the coin its payment left
-/// at the staking key's `P2WPKH`. Returns the record transaction's id, or
-/// `None` when there is no such coin and the join starts with
-/// [`build_delegate_tx`].
-Future<String?> delegateWithKeyCoin({
+/// The fee a staking transaction built here pays (its explicit fee output), in atoms: what a
+/// move's or a leave's confirmation shows.
+Future<BigInt> stakeTxFee({required String txHex}) =>
+    RustLib.instance.api.crateApiStakeTxFee(txHex: txHex);
+
+Future<StakingStateRead> stakingState({
   required String mnemonic,
   required String esploraUrl,
-  required String signerPubkey,
-}) => RustLib.instance.api.crateApiDelegateWithKeyCoin(
+  required List<String> probeSigners,
+  String? knownRecord,
+}) => RustLib.instance.api.crateApiStakingState(
   mnemonic: mnemonic,
   esploraUrl: esploraUrl,
-  signerPubkey: signerPubkey,
+  probeSigners: probeSigners,
+  knownRecord: knownRecord,
 );
+
+/// Whether the explorer knows transaction `txid` (in a block or in its mempool), and if so whether
+/// it is mined: (known, mined). Each note of a step sent is checked against this.
+Future<(bool, bool)> txStatus({
+  required String esploraUrl,
+  required String txid,
+}) => RustLib.instance.api.crateApiTxStatus(esploraUrl: esploraUrl, txid: txid);
 
 /// This wallet's live delegation, or `None`.
 ///
@@ -880,15 +1055,40 @@ Future<DelegationRecord?> findDelegation({
   required String mnemonic,
   required String esploraUrl,
   required List<String> probeSigners,
+  String? knownRecord,
 }) => RustLib.instance.api.crateApiFindDelegation(
   mnemonic: mnemonic,
   esploraUrl: esploraUrl,
   probeSigners: probeSigners,
+  knownRecord: knownRecord,
 );
 
-/// Spend this wallet's delegation record: move to another pool (`rotate_to`
-/// set), or leave (`rotate_to` empty). Returns the raw signed transaction hex to
-/// broadcast with [`xchain_seq_broadcast`].
+/// What a move to `rotate_to` (or a leave, `rotate_to` empty) of the reviewed record `record`
+/// pays, for its review ([`crate::staking::quote_delegation_spend`]): nothing is signed by the
+/// staking key.
+Future<BigInt> quoteDelegationSpend({
+  required String mnemonic,
+  required String esploraUrl,
+  required String record,
+  String? rotateTo,
+  required List<String> probeSigners,
+  required FeeAsset fee,
+}) => RustLib.instance.api.crateApiQuoteDelegationSpend(
+  mnemonic: mnemonic,
+  esploraUrl: esploraUrl,
+  record: record,
+  rotateTo: rotateTo,
+  probeSigners: probeSigners,
+  fee: fee,
+);
+
+/// Spend this wallet's delegation record `record` (`txid:vout`, the one its review showed): move to
+/// another pool (`rotate_to` set), or leave (`rotate_to` empty). Called after Confirm: refused
+/// ([`crate::staking::STEP_CHANGED`]) unless `record` is still the record in force, and paying
+/// exactly `fee_atoms`, the fee the review showed ([`quote_delegation_spend`]), refused the same way
+/// when that no longer clears `fee`, the rate now. Returns the raw signed transaction hex to
+/// broadcast at once: a move carries the staking key's statement over its new record, valid for
+/// 144 blocks from the tip it was built at. The fee comes out of the record.
 ///
 /// Moving spends the old record and creates the new one in ONE transaction.
 /// Consensus permits at most one live record per staking key, so leaving and
@@ -904,13 +1104,19 @@ Future<DelegationRecord?> findDelegation({
 Future<String> buildDelegationSpend({
   required String mnemonic,
   required String esploraUrl,
+  required String record,
   String? rotateTo,
   required List<String> probeSigners,
+  required FeeAsset fee,
+  required BigInt feeAtoms,
 }) => RustLib.instance.api.crateApiBuildDelegationSpend(
   mnemonic: mnemonic,
   esploraUrl: esploraUrl,
+  record: record,
   rotateTo: rotateTo,
   probeSigners: probeSigners,
+  fee: fee,
+  feeAtoms: feeAtoms,
 );
 
 /// Every stake of this wallet's key that is still its Sequence token: each
@@ -929,36 +1135,42 @@ Future<List<StakeEntry>> listStakes({
 
 /// Unbond the stake at `txid:vout` once its lock has passed: the raw signed
 /// transaction moving it into the unbonding output of the same key, its fee
-/// taken out of the stake. Broadcast it with [`broadcast_stake_step`].
+/// (its size at the wallet's rate, in tSEQ at `fee`'s rate, at most 1% of the
+/// stake) taken out of the stake. Broadcast it with [`broadcast_stake_step`].
 Future<String> buildUnbond({
   required String mnemonic,
   required String esploraUrl,
   required String anchorUrl,
   required String txid,
   required int vout,
+  required FeeAsset fee,
 }) => RustLib.instance.api.crateApiBuildUnbond(
   mnemonic: mnemonic,
   esploraUrl: esploraUrl,
   anchorUrl: anchorUrl,
   txid: txid,
   vout: vout,
+  fee: fee,
 );
 
 /// Claim the unbonding output at `txid:vout` back into the wallet once the
 /// unbonding depth has passed: the raw signed transaction paying it to a fresh
-/// address of the wallet. Broadcast it with [`broadcast_stake_step`].
+/// address of the wallet, its fee (its size at the wallet's rate, in tSEQ at
+/// `fee`'s rate) taken out of it. Broadcast it with [`broadcast_stake_step`].
 Future<String> buildUnbondClaim({
   required String mnemonic,
   required String esploraUrl,
   required String anchorUrl,
   required String txid,
   required int vout,
+  required FeeAsset fee,
 }) => RustLib.instance.api.crateApiBuildUnbondClaim(
   mnemonic: mnemonic,
   esploraUrl: esploraUrl,
   anchorUrl: anchorUrl,
   txid: txid,
   vout: vout,
+  fee: fee,
 );
 
 /// Broadcast an unbond or a claim. Returns its txid. The next sync rescans,
@@ -1642,6 +1854,33 @@ class DelegationRecord {
           confirmed == other.confirmed;
 }
 
+/// Max of the Sequence token to `address` (in the clear), its fee in the Sequence token at `fee`:
+/// the kit's drain of exactly the coins behind the Send screen's figure, with no change output.
+/// The amount and the fee are read from the built transaction.
+class DrainPlan {
+  final String pset;
+  final BigInt amount;
+  final BigInt fee;
+
+  const DrainPlan({
+    required this.pset,
+    required this.amount,
+    required this.fee,
+  });
+
+  @override
+  int get hashCode => pset.hashCode ^ amount.hashCode ^ fee.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DrainPlan &&
+          runtimeType == other.runtimeType &&
+          pset == other.pset &&
+          amount == other.amount &&
+          fee == other.fee;
+}
+
 /// One decoded input of a candidate enclave spend.
 class EnclaveDecodedInput {
   /// Input index in the transaction.
@@ -1825,6 +2064,38 @@ class EnclaveSpendEffects {
           anyConfidential == other.anyConfidential;
 }
 
+/// One join of a live family, as its note names it ([`crate::staking::FamilyJoin`]): its record's
+/// id (none while only its payment is known), the coin the record spends, its payment's id and the
+/// coins that payment spends. A join made again is planned from the newest, and must conflict with
+/// every one of them.
+class FamilyJoin {
+  final String? record;
+  final String? recordCoin;
+  final String? pay;
+  final List<String> payIns;
+
+  const FamilyJoin({
+    this.record,
+    this.recordCoin,
+    this.pay,
+    required this.payIns,
+  });
+
+  @override
+  int get hashCode =>
+      record.hashCode ^ recordCoin.hashCode ^ pay.hashCode ^ payIns.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FamilyJoin &&
+          runtimeType == other.runtimeType &&
+          record == other.record &&
+          recordCoin == other.recordCoin &&
+          pay == other.pay &&
+          payIns == other.payIns;
+}
+
 /// Pay the fee in any accepted asset at the node's published rate.
 class FeeAsset {
   final String assetId;
@@ -1844,6 +2115,207 @@ class FeeAsset {
           rate == other.rate;
 }
 
+/// A join built and signed, nothing of it sent ([`crate::staking::JoinBuilt`]): its record (id,
+/// expiry, the coin it spends, and its bytes), and for a join funded by its own payment, that
+/// payment (id, bytes, the coins it spends). The note is written whole from this before
+/// [`send_join`] sends exactly these bytes.
+class JoinBuilt {
+  final SentRecord record;
+  final String recordHex;
+  final BigInt coinValue;
+  final String? paymentHex;
+  final String? paymentTxid;
+  final List<String> paymentCoins;
+
+  const JoinBuilt({
+    required this.record,
+    required this.recordHex,
+    required this.coinValue,
+    this.paymentHex,
+    this.paymentTxid,
+    required this.paymentCoins,
+  });
+
+  @override
+  int get hashCode =>
+      record.hashCode ^
+      recordHex.hashCode ^
+      coinValue.hashCode ^
+      paymentHex.hashCode ^
+      paymentTxid.hashCode ^
+      paymentCoins.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is JoinBuilt &&
+          runtimeType == other.runtimeType &&
+          record == other.record &&
+          recordHex == other.recordHex &&
+          coinValue == other.coinValue &&
+          paymentHex == other.paymentHex &&
+          paymentTxid == other.paymentTxid &&
+          paymentCoins == other.paymentCoins;
+}
+
+/// A join as its review shows it, carried back unchanged to its Confirm
+/// ([`crate::staking::JoinShape`]): the coin at the staking address it uses, or else what its
+/// payment pays, the coins that payment spends and its own fee; what the membership holds; the
+/// record's fee; and the node's rate for the Sequence token it was priced at. The step runs
+/// exactly as this says, or is refused ([`crate::staking::STEP_CHANGED`]) and reviewed again; the
+/// fees shown are paid while they still clear the network's minimum ([`crate::staking::fee_holds`]).
+class JoinPlan {
+  final StakeCoin? coin;
+  final BigInt payment;
+
+  /// The coins the payment spends, `txid:vout`, sorted; empty when it cannot be made from the
+  /// chain now (its tSEQ is elsewhere, or short): it is then planned again before it is sent.
+  final List<String> paymentCoins;
+
+  /// The payment's own fee, in tSEQ atoms; 0 with no payment coins.
+  final BigInt paymentFee;
+
+  /// Why the chain cannot make the payment now, when it cannot: said unless its tSEQ is moved out
+  /// of the Ark first.
+  final String? paymentRefused;
+
+  /// The coins of a live family the payment must spend (`txid:vout`), whatever else it spends.
+  final List<String> familyCoins;
+  final BigInt record;
+  final BigInt createFee;
+  final BigInt rate;
+  final PoolThresholds thresholds;
+
+  const JoinPlan({
+    this.coin,
+    required this.payment,
+    required this.paymentCoins,
+    required this.paymentFee,
+    this.paymentRefused,
+    required this.familyCoins,
+    required this.record,
+    required this.createFee,
+    required this.rate,
+    required this.thresholds,
+  });
+
+  @override
+  int get hashCode =>
+      coin.hashCode ^
+      payment.hashCode ^
+      paymentCoins.hashCode ^
+      paymentFee.hashCode ^
+      paymentRefused.hashCode ^
+      familyCoins.hashCode ^
+      record.hashCode ^
+      createFee.hashCode ^
+      rate.hashCode ^
+      thresholds.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is JoinPlan &&
+          runtimeType == other.runtimeType &&
+          coin == other.coin &&
+          payment == other.payment &&
+          paymentCoins == other.paymentCoins &&
+          paymentFee == other.paymentFee &&
+          paymentRefused == other.paymentRefused &&
+          familyCoins == other.familyCoins &&
+          record == other.record &&
+          createFee == other.createFee &&
+          rate == other.rate &&
+          thresholds == other.thresholds;
+}
+
+/// A join once something of it was built ([`crate::staking::JoinTry`]): the record (its
+/// transaction, expiry and the coin it spends), what became of the payment and of the record, the
+/// payment's id and the coins it spends, and what the wallet says when either was not taken. A join
+/// call that returns an error handed nothing to the network.
+class JoinSent {
+  final SentRecord record;
+
+  /// The node's own reason when it refused the payment or the record.
+  final String? reason;
+
+  /// That refusal was a conflict with a step the node holds ([`crate::staking::EARLIER_WAITS`]).
+  final bool conflict;
+  final StepOutcome payment;
+  final StepOutcome recordOutcome;
+  final String? paymentTxid;
+  final List<String> paymentCoins;
+
+  const JoinSent({
+    required this.record,
+    this.reason,
+    required this.conflict,
+    required this.payment,
+    required this.recordOutcome,
+    this.paymentTxid,
+    required this.paymentCoins,
+  });
+
+  @override
+  int get hashCode =>
+      record.hashCode ^
+      reason.hashCode ^
+      conflict.hashCode ^
+      payment.hashCode ^
+      recordOutcome.hashCode ^
+      paymentTxid.hashCode ^
+      paymentCoins.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is JoinSent &&
+          runtimeType == other.runtimeType &&
+          record == other.record &&
+          reason == other.reason &&
+          conflict == other.conflict &&
+          payment == other.payment &&
+          recordOutcome == other.recordOutcome &&
+          paymentTxid == other.paymentTxid &&
+          paymentCoins == other.paymentCoins;
+}
+
+/// A step of this wallet's staking key not in a block yet ([`crate::staking::MempoolStep`]).
+class MempoolStep {
+  final String kind;
+  final String txid;
+  final String? signer;
+  final String? coin;
+  final List<String> payIns;
+
+  const MempoolStep({
+    required this.kind,
+    required this.txid,
+    this.signer,
+    this.coin,
+    required this.payIns,
+  });
+
+  @override
+  int get hashCode =>
+      kind.hashCode ^
+      txid.hashCode ^
+      signer.hashCode ^
+      coin.hashCode ^
+      payIns.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MempoolStep &&
+          runtimeType == other.runtimeType &&
+          kind == other.kind &&
+          txid == other.txid &&
+          signer == other.signer &&
+          coin == other.coin &&
+          payIns == other.payIns;
+}
+
 /// An ownership proof over a round-bound message: ECDSA/SHA-256, DER, with the coin's own key.
 class OwnershipProof {
   final String pubkey;
@@ -1861,6 +2333,74 @@ class OwnershipProof {
           runtimeType == other.runtimeType &&
           pubkey == other.pubkey &&
           sig == other.sig;
+}
+
+/// A pool membership's thresholds at the rate in force, in atoms of the
+/// Sequence token, from the sizes both Sequentia wallets share
+/// ([`crate::staking::PoolCosts`]).
+class PoolThresholds {
+  /// The fee of creating a record from a coin at the staking key.
+  final BigInt createFee;
+
+  /// The fee of a move.
+  final BigInt moveFee;
+
+  /// The fee of a leave at the wallet's rate, and at the network's minimum.
+  final BigInt leaveFee;
+  final BigInt floorLeaveFee;
+
+  /// The least a membership keeps after a join or a move.
+  final BigInt leastRecord;
+
+  /// What a join puts in the membership, and what its payment pays the
+  /// staking key (that and the fee of creating it).
+  final BigInt joinRecord;
+  final BigInt joinPayment;
+
+  /// The fee a join's payment leaves for the membership's creation.
+  final BigInt joinCreateFee;
+
+  /// The least a coin an earlier join left must hold for a join to use it.
+  final BigInt leastJoinCoin;
+
+  const PoolThresholds({
+    required this.createFee,
+    required this.moveFee,
+    required this.leaveFee,
+    required this.floorLeaveFee,
+    required this.leastRecord,
+    required this.joinRecord,
+    required this.joinPayment,
+    required this.joinCreateFee,
+    required this.leastJoinCoin,
+  });
+
+  @override
+  int get hashCode =>
+      createFee.hashCode ^
+      moveFee.hashCode ^
+      leaveFee.hashCode ^
+      floorLeaveFee.hashCode ^
+      leastRecord.hashCode ^
+      joinRecord.hashCode ^
+      joinPayment.hashCode ^
+      joinCreateFee.hashCode ^
+      leastJoinCoin.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PoolThresholds &&
+          runtimeType == other.runtimeType &&
+          createFee == other.createFee &&
+          moveFee == other.moveFee &&
+          leaveFee == other.leaveFee &&
+          floorLeaveFee == other.floorLeaveFee &&
+          leastRecord == other.leastRecord &&
+          joinRecord == other.joinRecord &&
+          joinPayment == other.joinPayment &&
+          joinCreateFee == other.joinCreateFee &&
+          leastJoinCoin == other.leastJoinCoin;
 }
 
 /// The network fee of a built PSET: the fee output's asset and amount (atoms).
@@ -1905,6 +2445,51 @@ class Recipient {
           address == other.address &&
           assetId == other.assetId &&
           satoshi == other.satoshi;
+}
+
+/// What the Send screen shows for the Sequence token ([`crate::send_max::send_coins`]): the coins
+/// Max spends (in a block, or the wallet's own change) and what is arriving from others.
+class SendReady {
+  final BigInt atoms;
+  final BigInt arriving;
+
+  const SendReady({required this.atoms, required this.arriving});
+
+  @override
+  int get hashCode => atoms.hashCode ^ arriving.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SendReady &&
+          runtimeType == other.runtimeType &&
+          atoms == other.atoms &&
+          arriving == other.arriving;
+}
+
+/// A record this wallet just sent: its transaction, the expiry signed into its statement and the
+/// coin it spends, which the step's note keeps.
+class SentRecord {
+  final String txid;
+  final int? expiry;
+
+  /// The coin the record spends, `txid:vout`: the note keeps it, so that before records expire
+  /// it ends only on a reading of that coin.
+  final String spends;
+
+  const SentRecord({required this.txid, this.expiry, required this.spends});
+
+  @override
+  int get hashCode => txid.hashCode ^ expiry.hashCode ^ spends.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SentRecord &&
+          runtimeType == other.runtimeType &&
+          txid == other.txid &&
+          expiry == other.expiry &&
+          spends == other.spends;
 }
 
 /// A reverse-swap SEQ HTLC the taker FUNDS: its redeemScript + Sequentia P2SH
@@ -2005,6 +2590,31 @@ class SignedMessage {
           signature == other.signature &&
           verifyAddress == other.verifyAddress &&
           address == other.address;
+}
+
+/// A coin at the staking address, as a join's review names it.
+class StakeCoin {
+  final String txid;
+  final int vout;
+  final BigInt value;
+
+  const StakeCoin({
+    required this.txid,
+    required this.vout,
+    required this.value,
+  });
+
+  @override
+  int get hashCode => txid.hashCode ^ vout.hashCode ^ value.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is StakeCoin &&
+          runtimeType == other.runtimeType &&
+          txid == other.txid &&
+          vout == other.vout &&
+          value == other.value;
 }
 
 /// A coin of this wallet's staking key that is still its Sequence token.
@@ -2114,6 +2724,95 @@ class StakerSignedMessage {
           stakerPubkey == other.stakerPubkey;
 }
 
+/// Where this wallet stands with pools, read from the chain and the mempool
+/// ([`crate::staking::read_staking`]): the record in force, a record waiting, and the explorer's
+/// tip. An error means "could not read", never "in no pool". `probe_signers` as for
+/// [`find_delegation`].
+class StakingStateRead {
+  final DelegationRecord? live;
+  final WaitingRecordInfo? waiting;
+  final int tip;
+
+  /// Steps of this key the wallet holds that are not in a block yet and spend only its coins
+  /// ([`crate::staking::mempool_steps`]): each is treated as a noted step.
+  final List<MempoolStep> steps;
+
+  /// Every record of this key in the wallet's history, in a block or not
+  /// ([`crate::staking::records_in_wallet_history`]): a transaction among them is this key's own
+  /// record, never "another payment".
+  final List<String> records;
+
+  /// Every join of this key waiting in the mempool (`waiting` names one of them, or a move).
+  final List<WaitingRecordInfo> joins;
+
+  /// A leave of the record in force waiting in the mempool: its transaction.
+  final String? leaving;
+
+  /// The first block from which a record needs its statement and an expired one is refused; 0:
+  /// not on this chain ([`crate::staking::StakeChain::statements_from`]).
+  final int statementsFrom;
+
+  const StakingStateRead({
+    this.live,
+    this.waiting,
+    required this.tip,
+    required this.steps,
+    required this.records,
+    required this.joins,
+    this.leaving,
+    required this.statementsFrom,
+  });
+
+  @override
+  int get hashCode =>
+      live.hashCode ^
+      waiting.hashCode ^
+      tip.hashCode ^
+      steps.hashCode ^
+      records.hashCode ^
+      joins.hashCode ^
+      leaving.hashCode ^
+      statementsFrom.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is StakingStateRead &&
+          runtimeType == other.runtimeType &&
+          live == other.live &&
+          waiting == other.waiting &&
+          tip == other.tip &&
+          steps == other.steps &&
+          records == other.records &&
+          joins == other.joins &&
+          leaving == other.leaving &&
+          statementsFrom == other.statementsFrom;
+}
+
+/// What became of one transaction of a join ([`crate::staking::StepOutcome`]).
+enum StepOutcome { notAttempted, refused, accepted, unknown }
+
+/// A step's transaction (a move or a leave) sent: its id once taken, or when the answer was lost
+/// and it may be out (`surely` false); a refusal by the network is an error, and nothing of it is
+/// out. Either way that is known before the wallet records anything as ended.
+class StepSent {
+  final String txid;
+  final bool surely;
+
+  const StepSent({required this.txid, required this.surely});
+
+  @override
+  int get hashCode => txid.hashCode ^ surely.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is StepSent &&
+          runtimeType == other.runtimeType &&
+          txid == other.txid &&
+          surely == other.surely;
+}
+
 /// A wallet transaction history row.
 class TxRow {
   final String txid;
@@ -2163,6 +2862,52 @@ class TxRow {
           fee == other.fee &&
           feeAsset == other.feeAsset &&
           deltas == other.deltas;
+}
+
+/// A record of this key waiting for the network ([`crate::staking::WaitingRecord`]).
+class WaitingRecordInfo {
+  final String txid;
+  final String signer;
+
+  /// The expiry height signed into its statement; `None` when it carries none.
+  final int? expiry;
+
+  /// It moves an existing membership (else it joins).
+  final bool moves;
+
+  /// The record's output and what it holds, counted at the staking key while it waits.
+  final int vout;
+  final BigInt value;
+
+  const WaitingRecordInfo({
+    required this.txid,
+    required this.signer,
+    this.expiry,
+    required this.moves,
+    required this.vout,
+    required this.value,
+  });
+
+  @override
+  int get hashCode =>
+      txid.hashCode ^
+      signer.hashCode ^
+      expiry.hashCode ^
+      moves.hashCode ^
+      vout.hashCode ^
+      value.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is WaitingRecordInfo &&
+          runtimeType == other.runtimeType &&
+          txid == other.txid &&
+          signer == other.signer &&
+          expiry == other.expiry &&
+          moves == other.moves &&
+          vout == other.vout &&
+          value == other.value;
 }
 
 /// A snapshot of the wallet after a full scan against an esplora backend.

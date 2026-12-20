@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 
 import '../rust/api.dart' as core;
+import '../data/secret_import/phrase_acts.dart' show FundsInFlight, PhraseActs;
 import '../data/wallet_repository.dart';
 import '../theme/theme.dart';
 import '../widgets/widgets.dart';
@@ -373,9 +374,45 @@ class _SecuritySetupScreenState extends State<SecuritySetupScreen> {
         ScaffoldMessenger.of(context).showSnackBar(ambraSnack('No device screen lock found. Set a PIN, pattern, or biometrics, then enable the app lock in More.'));
       }
     }
-    await repo.persistNewWallet(widget.mnemonic);
-    if (enabled) await repo.setLockEnabled(true);
-    if (mounted) Navigator.of(context).popUntil((r) => r.isFirst);
+    try {
+      await repo.persistNewWallet(widget.mnemonic);
+    } on FundsInFlight catch (f) {
+      if (mounted) {
+        setState(() => _busy = false);
+        await showDialog<void>(
+          context: context,
+          builder: (c) => AlertDialog(
+            backgroundColor: AmbraColors.panel,
+            content: Text(f.sentence, style: AmbraText.muted),
+            actions: [TextButton(onPressed: () => Navigator.of(c).pop(), child: const Text('OK'))],
+          ),
+        );
+      }
+      return;
+    } catch (e) {
+      if (mounted) {
+        setState(() => _busy = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          ambraSnack(PhraseActs.actErrorMessage(e, prefix: 'Your wallet could not be saved on this phone.')),
+        );
+      }
+      return;
+    }
+    if (enabled) {
+      try {
+        await repo.setLockEnabled(true);
+      } catch (_) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            ambraSnack('Your wallet was saved, but the app lock could not be turned on. Turn it on in More.'),
+          );
+        }
+      }
+    }
+    if (mounted) {
+      setState(() => _busy = false);
+      Navigator.of(context).popUntil((r) => r.isFirst);
+    }
   }
 
   @override
@@ -397,15 +434,18 @@ class _SecuritySetupScreenState extends State<SecuritySetupScreen> {
                   ),
                   const SizedBox(height: 18),
                   AmbraCard(
-                    child: SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      activeThumbColor: AmbraColors.amber,
-                      value: _enableLock,
-                      onChanged: _busy ? null : (v) => setState(() => _enableLock = v),
-                      title: const Text('App lock', style: AmbraText.body),
-                      subtitle: const Text(
-                          'Require biometrics or your device PIN to open Ambra. You can change this later in More.',
-                          style: AmbraText.sub),
+                    child: Material(
+                      type: MaterialType.transparency,
+                      child: SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        activeThumbColor: AmbraColors.amber,
+                        value: _enableLock,
+                        onChanged: _busy ? null : (v) => setState(() => _enableLock = v),
+                        title: const Text('App lock', style: AmbraText.body),
+                        subtitle: const Text(
+                            'Require biometrics or your device PIN to open Ambra. You can change this later in More.',
+                            style: AmbraText.sub),
+                      ),
                     ),
                   ),
                   const SizedBox(height: 16),

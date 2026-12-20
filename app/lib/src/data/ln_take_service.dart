@@ -143,14 +143,10 @@ class LnTakeStore {
   LnTakeStore._();
   static final TradeListStore _list = TradeListStore(listKey: 'ambra.ln.takes', legacyKey: 'ambra.ln.active');
 
-  /// Every persisted take record (undecodable entries skipped; a pure-LN record protects no funds).
+  /// Every persisted take record (undecodable entries skipped). A list that cannot be read throws: it is
+  /// never "no takes", which would let a second take start over one still settling.
   static Future<List<LnTakeRecord>> loadAll() async {
-    List<Map<String, dynamic>> entries;
-    try {
-      entries = (await _list.readAll()).entries;
-    } catch (_) {
-      return const []; // undecodable blob: nothing recoverable rides on it (deliberately tolerant)
-    }
+    final entries = (await _list.readAll()).entries;
     final out = <LnTakeRecord>[];
     for (final e in entries) {
       try {

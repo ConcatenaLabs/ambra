@@ -39,6 +39,9 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // The secret store's device proofs (src/androidTest): they run in the app's own process, on what
+        // the released app left on the phone. A test source set: no release build contains them.
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
@@ -86,4 +89,7 @@ dependencies {
     // The leaf wallet's scheduled pass while the app is closed (LeafSyncWorker).
     implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("androidx.core:core-ktx:1.13.1")
+    androidTestImplementation("androidx.test:runner:1.3.0")
+    androidTestImplementation("junit:junit:4.12")
+    androidTestImplementation("com.google.crypto.tink:tink-android:1.9.0")
 }

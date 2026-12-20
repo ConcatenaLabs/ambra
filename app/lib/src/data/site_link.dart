@@ -211,6 +211,19 @@ class SiteLink extends ChangeNotifier {
   final void Function(String) log;
 
   List<SitePairing> sites = [];
+
+  /// The saved pairings could not be read this session: no save is made over them.
+  bool unreadable = false;
+
+  /// The saved pairings have been read this session: before that, nothing is saved over them (a pairing
+  /// made before the start has read them would write a one-site list over the stored ones).
+  bool loaded = false;
+
+  Future<void> _save() async {
+    if (unreadable) throw StateError('the saved site pairings cannot be read; nothing is saved over them');
+    if (!loaded) throw StateError('the saved site pairings are not read yet; try again in a moment');
+    await store.save(sites);
+  }
   bool running = false;
   final _relays = <String, _Relay>{};
   final _seenEvents = <String>{};
@@ -220,7 +233,17 @@ class SiteLink extends ChangeNotifier {
 
   /// Loads the open wallet's pairings and listens on their relays.
   Future<void> start() async {
-    sites = await store.load();
+    try {
+      sites = await store.load();
+      unreadable = false;
+      loaded = true;
+    } catch (_) {
+      // The pairings are there and cannot be read: nothing listens, and nothing is saved over them.
+      unreadable = true;
+      sites = [];
+      notifyListeners();
+      rethrow;
+    }
     running = true;
     _sync();
     notifyListeners();
@@ -245,7 +268,7 @@ class SiteLink extends ChangeNotifier {
     final p = SitePairing(clientPubkey: u.clientPubkey, relays: u.relays, name: u.name, url: u.url, secretHex: k.secret,
         pubkeyHex: k.pubkey, pairedAt: now());
     sites.add(p);
-    await store.save(sites);
+    await _save();
     running = true;
     _sync();
     await _send(p, {'id': _rid(), 'result': u.secret});
@@ -261,7 +284,7 @@ class SiteLink extends ChangeNotifier {
       log('[sites] disconnect: $e');
     }
     sites.removeWhere((s) => s.clientPubkey == p.clientPubkey);
-    await store.save(sites);
+    await _save();
     _sync();
     notifyListeners();
   }
@@ -326,7 +349,7 @@ class SiteLink extends ChangeNotifier {
     }
     if (msg['event'] == 'disconnect') {
       sites.removeWhere((s) => s.clientPubkey == site.clientPubkey);
-      await store.save(sites);
+      await _save();
       _sync();
       notifyListeners();
       return;
@@ -340,7 +363,7 @@ class SiteLink extends ChangeNotifier {
     }
     site.answered.add(id);
     if (site.answered.length > 200) site.answered.removeAt(0);
-    await store.save(sites);
+    await _save();
     final params = msg['params'] is Map ? Map<String, dynamic>.from(msg['params'] as Map) : <String, dynamic>{};
     Map<String, dynamic> answer;
     try {

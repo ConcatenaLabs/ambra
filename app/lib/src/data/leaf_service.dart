@@ -2,13 +2,15 @@ import 'lightning_to_ark.dart';
 import 'speed_up_service.dart';
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 import 'dart:math' show Random;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'dart:ui' show AppLifecycleState;
 import 'package:flutter/services.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'app_store.dart';
+import 'package:ambra_secret_store/ambra_secret_store.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -26,6 +28,8 @@ import 'home_coins.dart';
 import 'ln_max_payment.dart';
 import 'pay_code.dart' show expandRequest;
 import 'pending_sends.dart';
+import 'secret_import/secret_start.dart' show ImportNames;
+import 'secret_import/value_rule.dart' show StoreNames;
 import 'price_service.dart';
 import 'vesting.dart';
 import 'wallet_cache.dart';
@@ -118,10 +122,6 @@ class LeafService extends ChangeNotifier {
   static final LeafService instance = LeafService._();
 
   static const _channel = MethodChannel('ambra/leaves');
-  static const _storage = FlutterSecureStorage(
-    aOptions: AndroidOptions(encryptedSharedPreferences: true),
-    iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock_this_device),
-  );
   static const _kOperator = 'ambra.leaves.operator';
   static const _kNodePassword = 'ambra.leaves.node_password';
   static const tick = Duration(seconds: 60);
@@ -181,15 +181,16 @@ class LeafService extends ChangeNotifier {
 
   static Future<String> dataDir() async => (await getApplicationSupportDirectory()).path;
 
-  static Future<String?> nodePassword() => _storage.read(key: _kNodePassword);
+  static Future<String?> nodePassword() => AppStore.instance.read(_kNodePassword);
 
   static Future<LeafOperator?> savedOperator() async {
-    final s = await _storage.read(key: _kOperator);
+    final s = await AppStore.instance.read(_kOperator);
     if (s == null) return null;
     try {
       return LeafOperator.fromJson(jsonDecode(s));
-    } catch (_) {
-      return null;
+    } catch (e) {
+      // Never "no operator": a setup after it would write over the one this leaf wallet uses.
+      throw StoreUnreadable(_kOperator, 'the leaf operator does not decode: $e');
     }
   }
 
@@ -239,7 +240,14 @@ class LeafService extends ChangeNotifier {
         joined = false;
       }
     }
-    operator = await savedOperator();
+    try {
+      operator = await savedOperator();
+    } on StoreUnreadable catch (e) {
+      // Never "no operator": the leaf wallet waits until its settings read, and says why.
+      lastError = LeafRefusal('store', 'The leaf wallet\'s settings could not be read (${e.why}). Nothing is changed until they read.');
+      notifyListeners();
+      return;
+    }
     await _loadClaims();
     await _homeKept();
     debugPrint('[leaves] start: ${joined ? 'a leaf wallet is held' : 'none held yet'}');
@@ -1080,8 +1088,8 @@ class LeafService extends ChangeNotifier {
         await restoreOnce();
         out = {'info': jsonDecode(await leaves.leavesRun(command: 'info', argsJson: '{}'))['result']};
       }
-      await _storage.write(key: _kOperator, value: jsonEncode(op.toJson()));
-      await _storage.write(key: _kNodePassword, value: nodePassword);
+      await AppStore.instance.write(_kOperator, jsonEncode(op.toJson()));
+      await AppStore.instance.write(_kNodePassword, nodePassword);
       operator = op;
       joined = true;
       open = true;
@@ -2240,6 +2248,7 @@ class LeafService extends ChangeNotifier {
   }
 
   Future<void> _foreground(bool on) async {
+    if (!Platform.isAndroid) return;
     try {
       await _channel.invokeMethod(on ? 'startService' : 'stopService');
     } catch (_) {/* host tests: no platform */}
@@ -2724,7 +2733,33 @@ Future<void> notifyArrived(Map<String, dynamic> a, {required MethodChannel chann
 /// wallet from the app's own storage, sync, notify each coin received, and say
 /// when to run next. Returns `{ok, wake_in, summary}` for the host.
 Future<Map<String, dynamic>> leafBackgroundPass(MethodChannel host) async {
-  final m = await WalletRepository.instance.readMnemonic();
+  // On Android the job's engine holds a read-only handle on the store. Not ready (the import runs), no
+  // store yet, a store that does not open, a phrase that waits for the person's pick: each is "try again
+  // later", never "no wallet", which would end the schedule (ambra#301).
+  // A store with no current phrase that still keeps one (a pick to make, a kept phrase, an unread part) is
+  // a wallet that can come back: the job keeps its schedule then, hourly.
+  final String? m;
+  var mayComeBack = false;
+  try {
+    if (Platform.isAndroid) {
+      final reader = await SecretStoreReader.declare();
+      m = await reader.read(StoreNames.phrase);
+      if (m == null) {
+        final names = await reader.names();
+        mayComeBack = names.any((n) => ImportNames.mayHoldPhrase(n) || n == ImportNames.unread);
+        if (names.any((n) => n.startsWith(ImportNames.choicePrefix))) {
+          return {'ok': false, 'wake_in': 3600, 'summary': 'a recovery phrase waits to be picked'};
+        }
+      }
+    } else {
+      m = await WalletRepository.instance.readMnemonic();
+    }
+  } on SecretStoreException catch (e) {
+    return {'ok': false, 'wake_in': 3600, 'summary': 'storage not ready (${e.error.name})'};
+  } on StoreUnreadable catch (e) {
+    return {'ok': false, 'wake_in': 3600, 'summary': 'storage not ready (${e.why})'};
+  }
+  if (m == null && mayComeBack) return {'ok': false, 'wake_in': 3600, 'summary': 'no current phrase; one is kept on this phone'};
   if (m == null) return {'ok': true, 'wake_in': null, 'summary': 'no wallet'};
   final dir = await LeafService.dataDir();
   // Care rides along when it is due, on the clock the app keeps too.

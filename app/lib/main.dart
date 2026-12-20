@@ -22,6 +22,7 @@ import 'src/screens/onboarding.dart';
 import 'src/screens/shell.dart';
 import 'src/screens/sign_screen.dart';
 import 'src/screens/sites_screen.dart';
+import 'src/screens/storage_screen.dart';
 import 'src/theme/theme.dart';
 import 'src/widgets/restricted_asset_detail.dart';
 
@@ -46,6 +47,10 @@ Future<void> main() async {
     final dir = await getApplicationSupportDirectory();
     core.setDataDir(path: dir.path);
   } catch (_) {}
+  // Android: the store is settled before anything reads it (the one import of the earlier storage, a
+  // fresh phone's first store). A start that cannot settle shows the storage screen, never an empty wallet.
+  // prepareStore never throws: a start that fails is row 8, counted in the failure ledger (secret_start.dart).
+  await WalletRepository.instance.prepareStore();
   await NodeConfig.instance.load(); // apply a saved custom node before any fetch
   await WalletRepository.instance.load();
   await PriceService.instance.load();
@@ -292,6 +297,10 @@ class _RootGateState extends State<RootGate> {
       builder: (context, _) {
         final repo = WalletRepository.instance;
         if (repo.loading) return const _Boot();
+        if (repo.storageScreen) {
+          _shellShown = false;
+          return StorageScreen(key: ValueKey(repo.start!.row.toString()), outcome: repo.start!);
+        }
         if (!repo.hasWallet) {
           _shellShown = false;
           return const WelcomeScreen();

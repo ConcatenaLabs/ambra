@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'found_again_screen.dart';
 import '../data/ark_btc_service.dart';
 import '../data/api_client.dart';
 import '../data/asset_picker.dart';
@@ -150,6 +152,8 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
   set _recvRailLn(bool? v) => _recvRail = railFromLn(v);
   bool get _leafChosen => _payRail == SettleRail.leaf || _recvRail == SettleRail.leaf;
   XchainSwapRecord? _xInFlight; // a persisted cross-swap with locked BTC needing resume/refund (banner)
+  // The kinds of trade record that could not be read at the last load: never shown as "none in flight".
+  List<String> _unreadTrades = const [];
   // Multi-record in-flight surfaces (one card PER record, gap 12): every persisted non-terminal trade of
   // every rail-crossing kind renders its own composer card, so no live record is ever invisible.
   List<SubswapRecord> _subInFlight = const []; // P2P submarines mid-flight (resume/refund/settle)
@@ -267,6 +271,7 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
 
   // A small local activity log (same-chain covenant fills + posts logged below).
   List<TradeReceipt> _receipts = const [];
+  bool _receiptsUnreadable = false;
 
   @override
   void initState() {
@@ -518,7 +523,8 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
       final r = await TradeReceipts.list();
       if (mounted) setState(() => _receipts = r);
     } catch (_) {
-      // the activity log is best-effort; never blocks the composer
+      // The activity log never blocks the composer; it says it cannot be read rather than look empty.
+      if (mounted) setState(() => _receiptsUnreadable = true);
     }
   }
 
@@ -583,7 +589,8 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
       // surface (XchainSwapScreen) is REACHABLE — the courier composer path no longer
       // opens that screen directly, so without this banner a mid-flight swap (and its
       // CLTV refund) would be stranded off-screen.
-      try { _xInFlight = await XchainStore.inFlightWithFunds(); } catch (_) { _xInFlight = null; }
+      final unread = <String>[];
+      try { _xInFlight = await XchainStore.inFlightWithFunds(); } catch (_) { _xInFlight = null; unread.add('the cross-chain swap (its refund included)'); }
       // Same for the in-flight P2P SUBMARINES: without these cards a mid-flight submarine (its HELD
       // Bitcoin hold to settle, or its CLTV asset refund past T_seq) would be reachable only by
       // re-navigating the exact composer path. The cold-start SubswapService.resume() already fires those
@@ -594,6 +601,7 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
         _subCorrupt = SubswapStore.corrupt;
       } catch (_) {
         _subInFlight = const [];
+        unread.add('swaps');
         // A DURABLE decode error (Task 2) surfaces a distinct recovery banner; a transient read error is left
         // to self-heal on the next successful load (Task 1) and shows no banner.
         _subCorrupt = SubswapStore.corrupt;
@@ -601,18 +609,19 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
       // In-flight sub-asset BUYs and SELLs (gap 12): previously these records were read only inside
       // their own screens, so a live buy/sell was INVISIBLE from the composer. One card per record;
       // tapping opens the record's screen with its existing resume/refund affordances.
-      try { _buyInFlight = await SubBuyStore.activeAll(); } catch (_) { _buyInFlight = const []; }
-      try { _sellInFlight = await SubSellStore.activeAll(); } catch (_) { _sellInFlight = const []; }
+      try { _buyInFlight = await SubBuyStore.activeAll(); } catch (_) { _buyInFlight = const []; unread.add('asset purchases'); }
+      try { _sellInFlight = await SubSellStore.activeAll(); } catch (_) { _sellInFlight = const []; unread.add('asset sales'); }
       try {
         _legacyReverseOrphan = await SubswapStore.orphanedLegacyReverseDigest();
       } catch (_) {
-        _legacyReverseOrphan = null; // best-effort; the banner reappears on a later load
+        _legacyReverseOrphan = null;
+        unread.add('an earlier reverse swap');
       }
       // In-flight REVERSE cross sells (rail 1 SELL): surface every record whose asset leg is (or might
       // be) locked, and RESUME their on-chain tails once per session — resume settles a leg the maker
       // already claimed (read P off-chain -> claim the BTC), adopts a strand-recovered funding, or
       // leaves the record for the CLTV refund. The cards are the reachable recovery surface either way.
-      try { _xrInFlight = await XrSwapStore.inFlightWithFunds(); } catch (_) { _xrInFlight = const []; }
+      try { _xrInFlight = await XrSwapStore.inFlightWithFunds(); } catch (_) { _xrInFlight = const []; unread.add('bitcoin swaps'); }
       if (_xrInFlight.isNotEmpty && !_xrResumeKicked) {
         _xrResumeKicked = true;
         unawaited(XrSwapService.resume().catchError((Object _) => null).whenComplete(() async {
@@ -623,7 +632,7 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
       }
       // In-flight LSP payer-bridge buys: each HELD Bitcoin payment (keyed by its record's P) may still
       // settle — resume re-polls the jobs, verifies the maker legs and claims with the window gate.
-      try { _bridgeInFlight = await LspBridgeStore.inFlightWithFunds(); } catch (_) { _bridgeInFlight = const []; }
+      try { _bridgeInFlight = await LspBridgeStore.inFlightWithFunds(); } catch (_) { _bridgeInFlight = const []; unread.add('Lightning transfers'); }
       if (_bridgeInFlight.isNotEmpty && !_bridgeResumeKicked) {
         _bridgeResumeKicked = true;
         unawaited(LspBridgeService.resume().catchError((Object _) => null).whenComplete(() async {
@@ -638,7 +647,9 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
         _lnStale = (await LnTakeService.resolveStaleAll()).where((v) => !v.settled).toList();
       } catch (_) {
         _lnStale = const [];
+        unread.add('Lightning takes');
       }
+      _unreadTrades = unread;
       // Own maker identity, so a MARKET book-walk never self-fills this wallet's own resting covenants.
       try { _ownMakerPub = await core.seqobMakerPubkey(mnemonic: m); } catch (_) {/* self-filter is best-effort */}
       try {
@@ -2211,6 +2222,16 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
                   : 'Trade any Sequentia asset, or Bitcoin, from one order book. The book matches on price and size.',
               style: AmbraText.sub),
           const SizedBox(height: 16),
+          if (_unreadTrades.isNotEmpty) ...[
+            AmbraCard(
+              child: Text(
+                'These could not be read just now, so Ambra cannot show them: ${_unreadTrades.join(', ')}. Their '
+                'records stay on this phone, and no new trade starts until they read.',
+                style: const TextStyle(color: AmbraColors.red),
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
           if (_xInFlight != null) ...[
             _inFlightCrossBanner(_xInFlight!),
             const SizedBox(height: 14),
@@ -2271,6 +2292,8 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
             ..._composerBody(isCross, r, book),
           ],
           _myOrdersLink(),
+          if (Platform.isAndroid) const _FoundTradesNotice(),
+          if (Platform.isAndroid) const PartNotReadLine(top: 22),
           _recentActivity(),
         ]),
       ),
@@ -3565,7 +3588,11 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
         _snack('A Lightning swap is already settling · give it a moment.');
         return;
       }
-    } catch (_) {/* best-effort; the take itself persists its own record */}
+    } catch (_) {
+      // Never taken as "none settling": a second take could start over one that is.
+      _snack('Your Lightning swaps could not be read just now · try again in a moment.');
+      return;
+    }
     final pin = await LnTakeService.pinBest(side: side, asset: base, quoteAsset: quote);
     if (pin.offer == null) {
       // Served-but-empty vs unreachable are DIFFERENT honest messages (mirror web requote's split).
@@ -4262,6 +4289,12 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
       );
 
   Widget _recentActivity() {
+    if (!_loading && _receiptsUnreadable) {
+      return const Padding(
+        padding: EdgeInsets.only(top: 22),
+        child: Text('Recent activity cannot be read on this phone right now.', style: TextStyle(color: AmbraColors.dim)),
+      );
+    }
     if (_loading || _receipts.isEmpty) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.only(top: 22),
@@ -5949,6 +5982,44 @@ class _BridgeRecordSheetState extends State<_BridgeRecordSheet> {
           ),
           const SizedBox(height: 6),
           GhostButton(label: 'Close', onPressed: _busy ? null : () => Navigator.pop(context)),
+        ]),
+      ),
+    );
+  }
+}
+
+/// Trades the import found on this phone and did not resume: said where a new trade starts, never a slot.
+class _FoundTradesNotice extends StatefulWidget {
+  const _FoundTradesNotice();
+  @override
+  State<_FoundTradesNotice> createState() => _FoundTradesNoticeState();
+}
+
+class _FoundTradesNoticeState extends State<_FoundTradesNotice> {
+  int _count = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    foundCards().then((c) {
+      if (mounted) setState(() => _count = c.keys.where((k) => k.$1 != 'ambra.dex.receipts').length);
+    }, onError: (_) {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_count == 0) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 22),
+      child: AmbraCard(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text(_count == 1 ? 'Ambra found a trade on this phone that it has not resumed.' : 'Ambra found $_count trades on this phone that it has not resumed.',
+              style: AmbraText.body),
+          const SizedBox(height: 10),
+          SecondaryButton(
+            label: 'Review',
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const FoundAgainScreen())),
+          ),
         ]),
       ),
     );

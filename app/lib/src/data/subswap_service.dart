@@ -34,7 +34,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'app_store.dart';
 import 'package:http/http.dart' as http;
 
 import '../rust/api.dart' as core;
@@ -533,7 +533,6 @@ class SubswapStore {
   SubswapStore._();
   static final TradeListStore _list =
       TradeListStore(listKey: 'ambra.subswaps', legacyKey: 'ambra.subswap.active');
-  static const _storage = FlutterSecureStorage();
 
   /// The secure-storage slot the RETIRED RFQ reverse rail (its service and store, both deleted)
   /// used for its single in-flight record. That service and its screen are gone, so NOTHING in this
@@ -561,31 +560,24 @@ class SubswapStore {
 
   /// Whether an orphaned reverse-rail record is present and awaiting manual recovery. The UI reads
   /// this to raise a banner; see [orphanedLegacyReverseDigest] for what to show.
+  /// A read that fails throws: never "no record" (the caller says it could not be read).
   static Future<bool> hasOrphanedLegacyReverse() async {
-    try {
-      final raw = await _storage.read(key: _legacyReverseOrphanKey);
-      return raw != null && raw.isNotEmpty;
-    } catch (_) {
-      return false;
-    }
+    final raw = await AppStore.instance.read(_legacyReverseOrphanKey);
+    return raw != null && raw.isNotEmpty;
   }
 
-  /// A secret-free digest of the preserved record, for the recovery surface.
+  /// A secret-free digest of the preserved record, for the recovery surface. A read that fails throws.
   static Future<String?> orphanedLegacyReverseDigest() async {
-    try {
-      final raw = await _storage.read(key: _legacyReverseOrphanKey);
-      if (raw == null || raw.isEmpty) return null;
-      return _legacyReverseDigest(raw);
-    } catch (_) {
-      return null;
-    }
+    final raw = await AppStore.instance.read(_legacyReverseOrphanKey);
+    if (raw == null || raw.isEmpty) return null;
+    return _legacyReverseDigest(raw);
   }
 
   /// Discard the preserved record. ONLY ever called from the recovery surface, after the user has
   /// been shown the digest and has confirmed — never automatically.
   static Future<void> discardOrphanedLegacyReverse() async {
     try {
-      await _storage.delete(key: _legacyReverseOrphanKey);
+      await AppStore.instance.delete(_legacyReverseOrphanKey);
     } catch (_) {
       // best-effort: a locked keystore just means it is still there next time
     }
@@ -610,12 +602,12 @@ class SubswapStore {
     if (_legacyReverseSwept) return;
     _legacyReverseSwept = true;
     try {
-      final raw = await _storage.read(key: _legacyReverseKey);
+      final raw = await AppStore.instance.read(_legacyReverseKey);
       if (raw == null || raw.isEmpty) return;
       // WRITE FIRST. If this succeeds and the delete below fails, the record exists under both keys
       // and the next cold start tidies it; if the order were reversed, the same failure loses it.
-      await _storage.write(key: _legacyReverseOrphanKey, value: raw);
-      await _storage.delete(key: _legacyReverseKey);
+      await AppStore.instance.write(_legacyReverseOrphanKey, raw);
+      await AppStore.instance.delete(_legacyReverseKey);
       debugPrint('An orphaned cross-chain reverse-swap record was found under "$_legacyReverseKey". '
           'It belongs to the retired RFQ rail, so nothing in this build can drive it automatically. '
           'It has been PRESERVED under "$_legacyReverseOrphanKey" and the wallet will show a recovery '

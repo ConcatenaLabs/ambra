@@ -8,7 +8,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'app_store.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../rust/api.dart' as core;
@@ -46,21 +46,21 @@ class FfiSiteCrypto implements SiteCrypto {
 
 /// The pairings of the open wallet, in secure storage (each holds its pairing's secret key).
 class SecureSiteStore implements SiteStore {
-  static const _storage = FlutterSecureStorage(aOptions: AndroidOptions(encryptedSharedPreferences: true));
   String get _key => 'ambra.sites.${DevMode.instance.tag ?? 'default'}';
   @override
   Future<List<SitePairing>> load() async {
+    final s = await AppStore.instance.read(_key);
+    if (s == null || s.isEmpty) return [];
     try {
-      final s = await _storage.read(key: _key);
-      if (s == null || s.isEmpty) return [];
       return [for (final j in jsonDecode(s) as List) SitePairing.fromJson(j as Map)];
-    } catch (_) {
-      return [];
+    } catch (e) {
+      // Never "no pairings": a save after an empty load would write the keys away.
+      throw StoreUnreadable(_key, 'the site pairings do not decode: $e');
     }
   }
 
   @override
-  Future<void> save(List<SitePairing> all) => _storage.write(key: _key, value: jsonEncode([for (final p in all) p.toJson()]));
+  Future<void> save(List<SitePairing> all) => AppStore.instance.write(_key, jsonEncode([for (final p in all) p.toJson()]));
 }
 
 class AmbraSites {

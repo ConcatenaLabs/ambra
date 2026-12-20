@@ -1,0 +1,19 @@
+name: ambra_secret_store
+description: Ambra's own secret store on Android, sealed under a keystore-wrapped key.
+publish_to: none
+version: 0.0.1
+
+environment:
+  sdk: ^3.12.2
+  flutter: ">=3.44.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: io.sequentia.ambra.store
+        pluginClass: AmbraSecretStorePlugin

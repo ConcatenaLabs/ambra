@@ -1,8 +1,8 @@
 # The Rust core's offline tests, then the app's analyzer and host tests, on every pull request
 # and on main, with the toolchains the release build uses (Rust 1.96.0, Flutter 3.44.3 stable).
 #
-# ambra_core reaches SWK and seqln through sibling paths (`../../SWK`, `../../seqln`), so both
-# are checked out beside this repository at their default branches. sequentia-faucet is checked
+# ambra_core pins SWK in Cargo.toml and reaches seqln through a sibling path.
+# seqln is checked out beside this repository. sequentia-faucet is checked
 # out too: app/test/faucet_once_test.dart reads its ledger code through FAUCET_DIR.
 #
 # Not run here, by design (see README.md, "Tests"):
@@ -30,11 +30,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: ambra
-      - uses: actions/checkout@v4
-        with:
-          repository: ConcatenaLabs/SWK
-          ref: sequentia
-          path: SWK
       - uses: actions/checkout@v4
         with:
           repository: ConcatenaLabs/seqln

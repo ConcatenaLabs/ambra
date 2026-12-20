@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Nothing of the app's own data leaves the phone, by cloud backup or by device-to-device transfer: the
+     secret store (secret_store/, whose keys stay in this phone's keystore), the earlier storage plugin's
+     files, the plain trade files and the preferences. A copy that arrived without its keys could not be
+     read, and some of it holds swap preimages. (Android 12 and later.) -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+    </device-transfer>
+</data-extraction-rules>

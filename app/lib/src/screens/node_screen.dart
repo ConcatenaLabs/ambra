@@ -15,7 +15,9 @@ class NodeScreen extends StatefulWidget {
 }
 
 class _NodeScreenState extends State<NodeScreen> {
-  final _url = TextEditingController(text: NodeConfig.instance.origin);
+  // A node whose settings did not read is shown as no node: the placeholder host is never shown or pre-filled.
+  final _url = TextEditingController(
+      text: NodeConfig.instance.unreadable && !NodeConfig.instance.defaultForNow ? '' : NodeConfig.instance.origin);
   final _token = TextEditingController(text: NodeConfig.instance.token);
   final _user = TextEditingController(text: NodeConfig.instance.user);
   final _pass = TextEditingController(text: NodeConfig.instance.pass);
@@ -130,6 +132,31 @@ class _NodeScreenState extends State<NodeScreen> {
             'public Sequentia testnet node; point it at your own for privacy or reliability.',
             style: AmbraText.muted,
           ),
+          if (NodeConfig.instance.unreadable) ...[
+            const SizedBox(height: 14),
+            AmbraCard(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Text(
+                  NodeConfig.instance.defaultForNow
+                      ? 'Your saved node settings could not be read. Ambra uses the default node for now; save a '
+                          'node to replace them (the unreadable ones are kept aside).'
+                      : 'Your saved node settings could not be read, so Ambra connects to no node. Save a node '
+                          'below (the unreadable settings are kept aside), or use the default node for now.',
+                  style: const TextStyle(color: AmbraColors.red),
+                ),
+                if (!NodeConfig.instance.defaultForNow) ...[
+                  const SizedBox(height: 10),
+                  SecondaryButton(
+                    label: 'Use the default node for now',
+                    onPressed: () {
+                      NodeConfig.instance.useDefaultForNow();
+                      setState(() => _url.text = NodeConfig.instance.origin);
+                    },
+                  ),
+                ],
+              ]),
+            ),
+          ],
           const SizedBox(height: 18),
           AmbraField(label: 'Node URL', controller: _url, hint: 'http://your-node:port', mono: true),
           const SizedBox(height: 8),

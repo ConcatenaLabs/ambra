@@ -1,0 +1,72 @@
+{
+  "phases": [
+    {
+      "add": [],
+      "inBlock": {
+        "ad45ed5edd224f9544589d99e8bc5640bca00a520edb5b22bff96a594a0da5d4|1ce0b1177cdc5e6081c26c76bd08e94020388efb72991298a6cf2672b548d863:1": false
+      },
+      "phase": "found",
+      "read": {
+        "live": null,
+        "tip": 6,
+        "waiting": null
+      },
+      "spender": {
+        "1ce0b1177cdc5e6081c26c76bd08e94020388efb72991298a6cf2672b548d863:1": "ad45ed5edd224f9544589d99e8bc5640bca00a520edb5b22bff96a594a0da5d4",
+        "ad45ed5edd224f9544589d99e8bc5640bca00a520edb5b22bff96a594a0da5d4:0": null
+      },
+      "status": {
+        "ad45ed5edd224f9544589d99e8bc5640bca00a520edb5b22bff96a594a0da5d4": [
+          true,
+          false
+        ]
+      },
+      "steps": [
+        {
+          "coin": "ad45ed5edd224f9544589d99e8bc5640bca00a520edb5b22bff96a594a0da5d4:0",
+          "kind": "payment",
+          "payIns": [
+            "1ce0b1177cdc5e6081c26c76bd08e94020388efb72991298a6cf2672b548d863:1"
+          ],
+          "signer": null,
+          "txid": "ad45ed5edd224f9544589d99e8bc5640bca00a520edb5b22bff96a594a0da5d4"
+        }
+      ]
+    },
+    {
+      "add": [],
+      "inBlock": {
+        "84b46fe730a7b926ed646ef777b563f7e5b1462a096290b088967aad3a62f351|ad45ed5edd224f9544589d99e8bc5640bca00a520edb5b22bff96a594a0da5d4:0": true,
+        "ad45ed5edd224f9544589d99e8bc5640bca00a520edb5b22bff96a594a0da5d4|1ce0b1177cdc5e6081c26c76bd08e94020388efb72991298a6cf2672b548d863:1": true
+      },
+      "phase": "other_record_mined",
+      "read": {
+        "live": {
+          "confirmed": true,
+          "signer": "02e37f2eb68969e7e984fdf36640723439c59e1f78606f6176818c0e6a9eb06737",
+          "txid": "84b46fe730a7b926ed646ef777b563f7e5b1462a096290b088967aad3a62f351",
+          "value": 100000,
+          "vout": 0
+        },
+        "tip": 7,
+        "waiting": null
+      },
+      "spender": {
+        "1ce0b1177cdc5e6081c26c76bd08e94020388efb72991298a6cf2672b548d863:1": "ad45ed5edd224f9544589d99e8bc5640bca00a520edb5b22bff96a594a0da5d4",
+        "ad45ed5edd224f9544589d99e8bc5640bca00a520edb5b22bff96a594a0da5d4:0": "84b46fe730a7b926ed646ef777b563f7e5b1462a096290b088967aad3a62f351"
+      },
+      "status": {
+        "84b46fe730a7b926ed646ef777b563f7e5b1462a096290b088967aad3a62f351": [
+          true,
+          true
+        ],
+        "ad45ed5edd224f9544589d99e8bc5640bca00a520edb5b22bff96a594a0da5d4": [
+          true,
+          true
+        ]
+      },
+      "steps": []
+    }
+  ],
+  "rule": "no rule"
+}

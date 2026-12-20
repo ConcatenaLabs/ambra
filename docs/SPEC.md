@@ -91,7 +91,8 @@ on-chain; leaves; Lightning, the wallet's own channels (`node_key` present, stat
 `CHANNELD_*`) at `balance_units` (its share, the reserve included), falling back to
 `spendable_units`; and, for the Sequence token, what is staked at the staking key m/2/0
 (bonded stakes under the time lock and the height lock, unbonding outputs not yet
-returned, the delegation record; `app/lib/src/data/stakes.dart`, read from the explorer
+returned, the delegation record, and a coin this wallet paid the staking key for a join
+that no record has spent yet; `app/lib/src/data/stakes.dart`, read from the explorer
 at most every five minutes and at once on the stake screen). What a payment may use is
 still `spendable_units`. More > Mode is one setting, kept for each wallet
 (`ambra.mode.<fingerprint>`), user mode by default. User mode shows one figure per row
@@ -192,19 +193,136 @@ Generated bindings live in `app/lib/src/rust/`; the Rust source of truth is
 - Sync/state: `set_data_dir` (on-disk wallet persistence), `set_auth_header`,
   `sync_wallet`, `wallet_transactions`, `clear_wallet_cache`.
 - Send: `build_send_tx` (multi-recipient, any-asset fee, optional fee rate),
-  `sign_pset`, `finalize_and_broadcast`, `pset_fee`.
-- Rescue: `build_rbf_bump_tx`, `build_rbf_replace_tx`, `build_cpfp_tx`,
-  `cpfp_suggested_feerate`.
+  `sign_pset`, `finalize_and_broadcast`, `pset_fee`. Max, for tSEQ (`ambra_core/src/send_max.rs`):
+  `send_ready` (the figure: coins in a block, and the wallet's own change, a coin of a
+  transaction whose every input is the wallet's down to a block; and what is arriving from
+  others) and `build_drain_tx` (exactly those coins drained to one address in the clear, with
+  no change, the amount and the fee read from the built transaction and together exactly the
+  figure; a drain of a coin whose blinding does not cancel may carry the kit's one bare
+  `OP_RETURN` with a confidential value, `send_max::is_carrier`, which pays no one).
+- Rescue: `build_rbf_bump_tx`, `build_rbf_replace_tx` (both refuse a step with a pool:
+  `staking::is_pool_step`, a transaction that creates a record, carries a statement or pays
+  the staking address), `build_cpfp_tx` (with `max_fee`, a child that would pay more is not
+  built: the speed-up keeps a leave within the most its review showed), `cpfp_suggested_feerate`.
 - Assets/staking: `build_issue_tx`, `build_reissue_tx`, `build_burn_tx`,
   `staker_public_key`, `build_stake_tx` (enforces the 40,000 tSEQ minimum and a
   time-based CSV of ~15 days).
 - Staking pools (chain-independent logic in `ambra_core/src/staking.rs`):
-  `build_delegate_tx` (the wallet pays its staking key m/2/0 a record's value
-  and fee) then `broadcast_delegation` (creates the record from that coin and
-  broadcasts both), `delegate_with_key_coin` (finishes a join whose record never
-  went out, from the coin its payment left at the staking key), `find_delegation`, `build_delegation_spend` (move or leave,
-  signed the way the next block's height requires; refuses when the chain tip
-  cannot be read).
+  `join_cost` (what a join pays its staking key m/2/0 at the rate in force: a record
+  of the dust floor plus eleven move fees, or 0.001 tSEQ if that is more, and the fee
+  of creating it), `pool_thresholds` (every threshold at a rate, reading nothing),
+  `join_plan` (what a join would do now, read from a fresh scan of the wallet, given the joins of
+  every live family of the join's notes, if any (`FamilyJoin`: each join's record, record coin,
+  the payment that made that coin and its coins, the newest last; grouped by conflict,
+  `staking::families_of`): with families, from each family's newest join whose coins are still the
+  wallet's, one payment spending a coin of each when there are several
+  (`staking::plan_join_families`); within one family from its coins (`staking::plan_join_in`: the
+  family's record coin whole while it funds a record at today's figures, else a payment that
+  must spend it, `family_coins`; or, when the family's payment can be read nowhere, a payment
+  that must spend that payment's coins); with none, the smallest
+  confirmed coin at the staking address holding at least a full join's amount and its
+  creation's fee and at most twice that (`staking::join_coins`, `PoolCosts::least_join_coin`,
+  `most_join_coin`), wholly into the record with no change, or else an exact payment, with
+  the coins that payment spends and its own fee, built then as it will be signed (or, when
+  the chain cannot make it now, why: `payment_refused`); the node's rate it was priced at),
+  `build_join_with_coin` (a join from that coin) or `build_delegate_tx` (the payment) then
+  `build_join_with_payment` (the record made from it), which build and sign everything and send
+  nothing (`JoinBuilt`: the record's id, expiry, coin and bytes; the payment's id, bytes and the
+  coins it spends), so the app writes the join's note whole before anything is sent; each
+  refuses with `staking::STEP_CHANGED` and builds nothing when the plan made again at that
+  moment, at the rate the review was priced at, is not the one the confirmation showed, when
+  the payment spends other coins or a higher fee than shown (`staking::payment_as_reviewed`),
+  or when a fee shown no longer clears the network's minimum at the rate now
+  (`staking::fee_holds`; a rate that moved within that changes nothing). `send_join` sends
+  exactly what was built, the payment first, after checking on the signed bytes that each
+  transaction is the one noted (its id, and the coins it spends) and that the join conflicts
+  with every earlier join of its family (`staking::conflicts_with_every`, ancestors among the
+  family's payments counted); an error means nothing was sent; otherwise the answer is a
+  `JoinSent`: the record (its transaction, the expiry signed into its statement, the coin it
+  spends), what became of the payment and of the record (`StepOutcome`), the payment's id and
+  the coins it spends, and, when the node refused either, its reason and whether that refusal
+  was a conflict with a step it holds (`staking::refused_for_conflict`). The answer only
+  chooses one sentence; it never changes a note's life (`staking::answer_class` reads the
+  node's code; "already known", -27 and `txn-same-nonwitness-data-in-mempool` mean the node
+  holds it; with no code, as this network's public explorer passes on only the last line of the
+  node's error, that line is the node's refusal when it is in the node's own words). A conflict is
+  read from one list, `staking::CONFLICT_WORDS` (the replacement forms only), which the Send tab
+  reads too (`is_conflict_refusal`). `build_join_with_coin` and `build_delegate_tx` take one scan
+  after the prompt for the PIN or fingerprint, the one the record or the payment is signed from,
+  and refuse on it (`staking::STEP_CHANGED`, `staking::plan_for_signing`) when it holds a step of
+  this key not in a block that the family passed does not name (`staking::steps_all_named`), or
+  when the join it plans is not the one reviewed. A join again with no free family coin is refused with
+  `staking::FAMILY_COINS_IN_USE`, no node having answered. `staking_state` also gives every
+  record of this key in the wallet's history (`records`). `spender_in_block` corroborates the explorer's spender of a coin (its
+  transaction spends that coin and names a block; one the explorer no longer holds is in no
+  block; any other answer is could not read), and `first_input` reads the coin a transaction
+  spends first. `send_step` sends a move or a leave; a
+  refusal because an earlier step on the same coin still waits is said as
+  `staking::EARLIER_WAITS` (`staking::step_refused`). `pset_spends` lists the coins a PSET spends (`txid:vout`), so a refused send can be told apart by
+  what it spent. `staking_state` reads where the key stands
+  with pools (the record in force: the record of this key in a block that no block has spent,
+  the only record a move or a leave spends, read by `staking::read_staking` from
+  `<origin>/delegation/<controller>` first, stripping `/api` from `esplora_url`, corroborating
+  the named `signer` against `sequentia_delegation_script(controller, signer)` on the chain via
+  `/utxo` or `/txs` and checking any confirmed step past `tip.height` when `signer` is `null`,
+  or, when the explorer answers `404` or `405` on that route, from the record the device last
+  read in force (`known_record`, a hint checked every time), the probes at the board's pools,
+  the newest record in the wallet's own history, and the staking address's history newest first
+  (`staking::KEY_HISTORY_PAGES` pages at most, finishing all transactions of an ended record's
+  block, snapshotting `blocks/tip/hash` and `blocks/tip/height` before page 1 and verifying both
+  alongside page anchors before every multi-page return), each candidate followed forward
+  along its own membership only (`staking::MEMBERSHIP_HOPS` steps at most, following unconfirmed
+  spends to the mempool tip); on the `404`/`405` fallback the confirmed history scan runs before
+  enforcing the 50-unconfirmed limit; once a live record is verified, neither 50 or more unconfirmed
+  transactions nor an unavailable or malformed first mempool page at the staking `P2WPKH` address
+  blocks reading, moving or leaving (waiting joins are discovered from the wallet's history and, on
+  a best-effort basis, the staking address's first mempool page), whereas with no live record 50 or
+  more unconfirmed transactions at the staking address, a `5xx` or malformed answer, a spender named
+  by `/outspend` that `/tx` cannot serve, or `staking::KEY_HISTORY_PAGES` reached on the fallback
+  scan is an error, could not read, never "in no pool"; a move or a leave of the live record waiting
+  in the mempool (`leaving` for a leave); waiting joins of the key discovered from the wallet's
+  history and, on a best-effort basis, the staking address's first mempool page (`joins`), never in
+  force, each with its expiry; the statements
+  rule's height (`statements_from`, 0 where the chain has none); the tip, and the steps of this key the wallet holds that are not
+  in a block yet and spend only its coins, `staking::mempool_steps`; an error is "could not
+  read"), `tx_status` whether
+  the explorer knows a transaction and whether it is mined (read from `/tx/:txid`, since
+  `/tx/:txid/status` answers "unconfirmed" for any txid), and `stake_tx_expiry` the expiry
+  in a built record transaction. A join's payment (`build_delegate_tx`, from a scan made then)
+  spends only confirmed, explicit tSEQ coins, the fewest that cover it, largest first
+  (`staking::payment_coins`, `pay_from_fewest`), and pays its fee in tSEQ; when the wallet
+  holds enough but not in such coins, the refusal says why (`COINS_ARRIVING`,
+  `COINS_CONFIDENTIAL`). Every coin at the staking address is part of the wallet (the kit's
+  `WolletBuilder::with_staking_key`, m/2/0, checked against the phrase's signer with
+  `check_staking_key` once built): counted in the balance, spent by any send, and read by
+  `join_plan` through the kit's `staking_key_coins`.
+  `find_delegation` (an explorer answer it could not read is an error, never "no
+  delegation"), `quote_delegation_spend` (what a move or a leave of the record a review shows
+  pays, measured on the spend signed with a throwaway key padded to the 73-byte maximum
+  bare-script signature, `staking::MAX_RECORD_SIG_SCRIPT`, never this wallet's key: nothing is
+  signed for a review), `build_delegation_spend` (after Confirm: the move or leave of exactly
+  that record, `txid:vout`, refused with `staking::STEP_CHANGED` unless it is still the record
+  in force, paying exactly the fee quoted, refused the same way without returning or sending a
+  transaction when `fee_holds` rejects the built transaction against the network's minimum at the
+  rate now; on `STEP_CHANGED` the app re-reads and retries up to 3 times while the step remains
+  allowed; signed the way the next block's height requires; refuses when the chain tip cannot
+  be read, and refuses, before signing, a move that would leave the record less than the dust
+  floor and one move's fee; a leave pays the wallet's rate when the record holds it, else all
+  above the dust floor down to the network's minimum, 100 reference atoms per 1000 vbytes, and
+  is refused only below that), `stake_tx_fee` (what a built staking transaction pays).
+  Every threshold is priced from the sizes both Sequentia wallets share
+  (`staking::CREATE_VB` 370, `MOVE_VB` 413, `LEAVE_VB` 235); each fee starts there and
+  is then set from the built transaction's own size. A refusal the person can act on carries the mark
+  `[refusal] ` and plain words, and the app shows it as written. Every transaction that creates a record (a join, a move) carries the
+  staking key's statement over it: an `OP_RETURN` signed (BIP340) over the chain's
+  genesis, the record's script, the transaction's first input and an expiry 144 blocks
+  past the tip, which the chain requires of every new record from its
+  stake-authorization height. No record transaction is kept to be sent later: each is
+  built just before its broadcast, so a statement never expires on the phone. These
+  transactions pay their fee in tSEQ, the coins they move: their own size at the
+  wallet's rate (2,000 reference atoms per 1000 vbytes) at the node's rate for tSEQ,
+  passed in as `fee` and refused when the node takes no tSEQ for fees. `build_unbond`
+  and `build_unbond_claim` below pay the same way (an unbond at most 1% of the stake).
 - Stakes (same module): `list_stakes` (every coin of the staking key that is still the
   holder's Sequence token: bonds under the time lock `(1<<22)|2532` and the height lock
   43,200, and unbonding outputs, each with its state: pending, bonded, unbondable,

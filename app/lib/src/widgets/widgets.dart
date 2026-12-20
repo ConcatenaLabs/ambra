@@ -81,7 +81,12 @@ class PrimaryButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final enabled = onPressed != null && !busy;
-    return Opacity(
+    // A button node of its own: inside a card its label is never merged into the card's.
+    return Semantics(
+      container: true,
+      button: true,
+      enabled: enabled,
+      child: Opacity(
       opacity: enabled ? 1 : 0.45,
       child: Material(
         color: Colors.transparent,
@@ -108,6 +113,7 @@ class PrimaryButton extends StatelessWidget {
             ),
           ),
         ),
+      ),
       ),
     );
   }

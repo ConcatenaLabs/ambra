@@ -37,6 +37,10 @@ class _LockScreenState extends State<LockScreen> {
                   const Text('Ambra is locked', style: AmbraText.h1),
                   const SizedBox(height: 8),
                   const Text('Unlock with your device credentials.', style: AmbraText.muted),
+                  if (WalletRepository.instance.lockUnreadable) ...[
+                    const SizedBox(height: 8),
+                    const Text('Your app-lock setting could not be read, so the lock stays on.', style: AmbraText.sub),
+                  ],
                   const SizedBox(height: 32),
                   SizedBox(
                     width: 220,

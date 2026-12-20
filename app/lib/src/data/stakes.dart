@@ -3,14 +3,18 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../rust/api.dart' as core;
 import 'config.dart';
+import 'pool_state.dart' show knownRecordOf, PrefsNoteStore;
 import 'pretty_error.dart';
 
 /// The Sequence token this wallet holds at its staking key (m/2/0): each bonded stake
 /// under either lock a Sequentia wallet bonds with (the height lock of the web wallet
 /// and the extension, the time lock of this app), each unbonding output not yet
 /// returned to the wallet, and the delegation record. All of it is the holder's, so it
-/// counts in the token's figure and in the headline, in both modes. A stake returned
-/// to the wallet is on-chain again and counted there, once.
+/// counts in the token's figure and in the headline, in both modes. A plain coin at the
+/// staking key's address (a payout, a join that did not finish, anyone's payment) is not
+/// counted here: the wallet itself is built with the staking key, so its balance counts
+/// such a coin, once. A stake returned to the wallet is on-chain again and counted there,
+/// once.
 ///
 /// Read from the chain (`core.listStakes`, `core.findDelegation`), never stored as the
 /// truth: a reorg can move any of it back. [refresh] reads at most every
@@ -28,63 +32,143 @@ class StakeHoldings extends ChangeNotifier {
 
   List<core.StakeEntry> _stakes = const [];
   core.DelegationRecord? _delegation;
+
+  /// When the membership counted in the figure was read. While readings fail it is kept, but only
+  /// for [keepReading]: it may have been left or dropped elsewhere meanwhile.
+  DateTime? _delegationAt;
+  static const keepReading = Duration(minutes: 10);
+
+  /// The clock, which a test sets.
+  @visibleForTesting
+  static DateTime Function() clock = DateTime.now;
+
+  /// Test hooks for [refresh] without loading the native library or reaching the explorer.
+  @visibleForTesting
+  static Future<List<core.StakeEntry>> Function(String mnemonic)? debugListStakes;
+  @visibleForTesting
+  static Future<core.DelegationRecord?> Function(String mnemonic)? debugFindDelegation;
+
   DateTime? _readAt;
   String? _error;
   Future<void>? _inFlight;
+  int _gen = 0;
+
+  /// Whether the start-up question about an idle stake has had its chance for the open wallet.
+  /// Reset in [clear] when the wallet is removed or switched.
+  bool idleAsked = false;
+
+  int get generation => _gen;
 
   List<core.StakeEntry> get stakes => _stakes;
   core.DelegationRecord? get delegation => _delegation;
+  DateTime? get delegationAt => _delegationAt;
+
+  /// The membership counted in the figure: the last one read, for at most [keepReading].
+  core.DelegationRecord? get countedDelegation {
+    final at = _delegationAt;
+    if (_delegation == null || at == null || clock().difference(at) > keepReading) return null;
+    return _delegation;
+  }
+
   DateTime? get readAt => _readAt;
   String? get error => _error;
 
   /// Every atom of the Sequence token at the staking key.
-  BigInt get stakedAtoms => stakedTotal(_stakes.map((s) => s.value), _delegation?.value);
+  BigInt get stakedAtoms => stakedTotal(_stakes.map((s) => s.value), countedDelegation?.value);
 
   /// Read the stakes, and the delegation record unless [readDelegation] is false (the
   /// stake screen reads that itself with the pool board's signers as probes, then
-  /// hands it to [setDelegation]).
-  Future<void> refresh(String mnemonic, {bool force = false, bool readDelegation = true}) {
+  /// hands it to [setDelegation]). When [expectedGen] is given and no longer matches
+  /// [generation], the call returns at once without reading, mutating, or notifying.
+  Future<void> refresh(String mnemonic, {bool force = false, bool readDelegation = true, int? expectedGen}) {
+    if (expectedGen != null && expectedGen != _gen) return Future.value();
     final last = _readAt;
-    if (!force && last != null && DateTime.now().difference(last) < minInterval) return Future.value();
-    return _inFlight ??= _read(mnemonic, readDelegation).whenComplete(() => _inFlight = null);
+    if (!force && last != null && clock().difference(last) < minInterval) return Future.value();
+    final existing = _inFlight;
+    if (existing != null) return existing;
+    final gen = _gen;
+    late final Future<void> run;
+    run = _read(mnemonic, readDelegation, gen).whenComplete(() {
+      if (identical(_inFlight, run)) _inFlight = null;
+    });
+    _inFlight = run;
+    return run;
   }
 
-  Future<void> _read(String mnemonic, bool readDelegation) async {
+  Future<void> _read(String mnemonic, bool readDelegation, int gen) async {
     try {
-      final s = await core.listStakes(
-          mnemonic: mnemonic, esploraUrl: Backend.esplora, anchorUrl: Backend.anchorBase);
+      final s = debugListStakes != null
+          ? await debugListStakes!(mnemonic)
+          : await core.listStakes(
+              mnemonic: mnemonic, esploraUrl: Backend.esplora, anchorUrl: Backend.anchorBase);
+      if (gen != _gen) return;
+      core.DelegationRecord? d;
+      DateTime? dAt;
+      if (readDelegation) {
+        if (debugFindDelegation != null) {
+          d = await debugFindDelegation!(mnemonic);
+        } else {
+          final key = await core.stakerPublicKey(mnemonic: mnemonic);
+          if (gen != _gen) return;
+          d = await core.findDelegation(
+              mnemonic: mnemonic,
+              esploraUrl: Backend.esplora,
+              probeSigners: await _hints(),
+              knownRecord: knownRecordOf(await PrefsNoteStore.open(), key));
+        }
+        if (gen != _gen) return;
+        dAt = clock();
+      }
+      if (gen != _gen) return;
       _stakes = s;
       if (readDelegation) {
-        _delegation = await core.findDelegation(
-            mnemonic: mnemonic, esploraUrl: Backend.esplora, probeSigners: await _hints());
+        _delegation = d;
+        _delegationAt = dAt;
       }
-      _readAt = DateTime.now();
+      _readAt = clock();
       _error = null;
     } catch (e) {
+      if (gen != _gen) return;
       // The last reading stays: an explorer that is briefly away must not make the
       // stake disappear from the balance.
       _error = plainErr(e);
     }
+    if (gen != _gen) return;
     notifyListeners();
   }
 
-  void setDelegation(core.DelegationRecord? d) {
+  void setDelegation(core.DelegationRecord? d, {int? expectedGen}) {
+    if (expectedGen != null && expectedGen != _gen) return;
     _delegation = d;
+    _delegationAt = clock();
     notifyListeners();
   }
 
   @visibleForTesting
-  void debugSet(List<core.StakeEntry> stakes, {core.DelegationRecord? delegation}) {
+  void debugSet(List<core.StakeEntry> stakes, {core.DelegationRecord? delegation, DateTime? delegationAt}) {
     _stakes = stakes;
     _delegation = delegation;
-    _readAt = DateTime.now();
+    _delegationAt = delegationAt ?? clock();
+    _readAt = clock();
+    _error = null;
+    notifyListeners();
+  }
+
+  /// A reading that failed, as the explorer being away gives one.
+  @visibleForTesting
+  void debugFail(String e) {
+    _error = e;
     notifyListeners();
   }
 
   /// A different wallet opened on this phone: nothing of the last one's stays.
   void clear() {
+    _gen++;
+    _inFlight = null;
+    idleAsked = false;
     _stakes = const [];
     _delegation = null;
+    _delegationAt = null;
     _readAt = null;
     _error = null;
     notifyListeners();

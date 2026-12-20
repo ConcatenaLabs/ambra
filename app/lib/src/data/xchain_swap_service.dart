@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'app_store.dart';
 import 'package:http/http.dart' as http;
 
 import '../rust/api.dart' as core;
@@ -157,20 +157,20 @@ class XchainSwapRecord {
 class XchainStore {
   XchainStore._();
   static const _key = 'ambra.xchain.active';
-  static const _storage = FlutterSecureStorage();
 
   static Future<XchainSwapRecord?> load() async {
-    final s = await _storage.read(key: _key);
+    final s = await AppStore.instance.read(_key);
     if (s == null || s.isEmpty) return null;
     try {
       return XchainSwapRecord.fromJson(jsonDecode(s) as Map<String, dynamic>);
-    } catch (_) {
-      return null;
+    } catch (e) {
+      // Never "no swap": an empty slot would let a new swap be saved over this record.
+      throw StoreUnreadable(_key, 'the cross-chain record does not decode: $e');
     }
   }
 
-  static Future<void> save(XchainSwapRecord r) => _storage.write(key: _key, value: jsonEncode(r.toJson()));
-  static Future<void> clear() => _storage.delete(key: _key);
+  static Future<void> save(XchainSwapRecord r) => AppStore.instance.write(_key, jsonEncode(r.toJson()));
+  static Future<void> clear() => AppStore.instance.delete(_key);
 
   /// A persisted swap that is NOT terminal AND has committed BTC (its HTLC is or may be
   /// funded) — the single-slot record that a new swap would overwrite, destroying the only

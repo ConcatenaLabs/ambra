@@ -18,6 +18,7 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:ambra/src/data/app_store.dart';
 import 'package:ambra/src/data/ln_take_service.dart';
 import 'package:ambra/src/data/lsp_bridge_service.dart';
 import 'package:ambra/src/data/lsp_client.dart' show SubOffer;
@@ -311,6 +312,34 @@ void main() {
       expect(await TradeSlots.refusalIfFull(), isNull);
     });
 
+    test('a count that meets a store that cannot be read refuses a new trade, never counts it as none', () async {
+      await SubBuyStore.save(_buy());
+      fake.throwOnRead = true;
+      final msg = await TradeSlots.refusalIfFull();
+      fake.throwOnRead = false;
+      expect(msg, isNotNull);
+      expect(msg, contains('could not all be read'));
+      expect(await TradeSlots.refusalIfFull(), isNull, reason: 'once the stores read, the slot is free again');
+    });
+
+    test('a subswap list alone that failed to read during prime refuses a new trade until it reads', () async {
+      fake.data['ambra.subswaps'] = '{not a json array';
+      await SubswapStore.primeInFlight();
+      expect(SubswapStore.primed, isTrue);
+      expect(SubswapStore.primeErrored, isTrue);
+      final msg = await TradeSlots.refusalIfFull();
+      expect(msg, isNotNull);
+      expect(msg, contains('could not all be read'));
+      fake.data.remove('ambra.subswaps');
+      expect(await TradeSlots.refusalIfFull(), isNull);
+    });
+
+    test('a list of Lightning takes that cannot be read throws: never "no takes"', () async {
+      fake.throwOnRead = true;
+      await expectLater(LnTakeStore.loadAll(), throwsA(anything));
+      fake.throwOnRead = false;
+    });
+
     test('xr and bridge records count; a pure-LN take never does', () async {
       await XrSwapStore.save(_xr());
       await LspBridgeStore.save(_bridge());
@@ -398,7 +427,7 @@ void main() {
 
     test('a secure-storage read THROW with NO mirror copy still propagates (fail-safe unchanged)', () async {
       fake.throwOnRead = true;
-      expect(mk().readAll(), throwsA(isA<PlatformException>()));
+      expect(mk().readAll(), throwsA(isA<StoreUnreadable>()));
     });
 
     test('the mirror is NEVER adopted while secure storage HAS entries', () async {

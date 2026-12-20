@@ -20,6 +20,7 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:ambra/src/data/app_store.dart';
 import 'package:ambra/src/data/channel_move_service.dart';
 
 const MethodChannel _channel = MethodChannel('plugins.it_nomads.com/flutter_secure_storage');
@@ -154,11 +155,15 @@ void main() {
       expect(all.first.nodeKey, _nodeB);
     });
 
-    test('an undecodable store reads as empty and is NOT overwritten', () async {
+    test('an undecodable store says it cannot be read, and is NOT overwritten', () async {
       final fake = _FakeSecureStorage();
       fake.install();
       fake.data[_listKey] = 'not json at all';
-      expect(await ChannelMoveStore.list(), isEmpty);
+      // Never "no moves": an empty list would let the next put write a shorter list over these bytes.
+      await expectLater(ChannelMoveStore.list(), throwsA(isA<StoreUnreadable>()));
+      await expectLater(
+          ChannelMoveStore.put(ChannelMove.fromJson({'id': 'x', 'nodeKey': 'k', 'ticker': 'T', 'startedMs': 1})),
+          throwsA(isA<StoreUnreadable>()));
       // The bytes stand for funds sitting on a node with no channel. A read must never drop them.
       expect(fake.data[_listKey], 'not json at all');
     });

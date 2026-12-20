@@ -1,0 +1,65 @@
+{
+  "phases": [
+    {
+      "add": [],
+      "inBlock": {},
+      "phase": "restored",
+      "read": {
+        "live": null,
+        "tip": 4,
+        "waiting": null
+      },
+      "spender": {},
+      "status": {},
+      "steps": []
+    },
+    {
+      "add": [
+        {
+          "at": 4,
+          "coin": "a7559bd32044b9ac83cef7843633d4f5f598d7c546d846dfc07ff2e105eca80b:0",
+          "expiry": 148,
+          "kind": "join",
+          "pay": "a7559bd32044b9ac83cef7843633d4f5f598d7c546d846dfc07ff2e105eca80b",
+          "payIns": [
+            "9de800663500bd0dd2328366d451d1c1d8aa13af2986813893eb0cf769925916:1"
+          ],
+          "signer": "02cd171d08fc0c19b17efda91e59fc06afc9713380b713ef3f68f8f9dd2f1693df",
+          "txid": "2afe379774da4144af12d41151ad77ad55a6fac94bfa637a048ef1b6680ded3d"
+        }
+      ],
+      "inBlock": {
+        "2afe379774da4144af12d41151ad77ad55a6fac94bfa637a048ef1b6680ded3d|a7559bd32044b9ac83cef7843633d4f5f598d7c546d846dfc07ff2e105eca80b:0": true,
+        "a7559bd32044b9ac83cef7843633d4f5f598d7c546d846dfc07ff2e105eca80b|9de800663500bd0dd2328366d451d1c1d8aa13af2986813893eb0cf769925916:1": true
+      },
+      "phase": "joined",
+      "read": {
+        "live": {
+          "confirmed": true,
+          "signer": "02cd171d08fc0c19b17efda91e59fc06afc9713380b713ef3f68f8f9dd2f1693df",
+          "txid": "2afe379774da4144af12d41151ad77ad55a6fac94bfa637a048ef1b6680ded3d",
+          "value": 100000,
+          "vout": 0
+        },
+        "tip": 5,
+        "waiting": null
+      },
+      "spender": {
+        "9de800663500bd0dd2328366d451d1c1d8aa13af2986813893eb0cf769925916:1": "a7559bd32044b9ac83cef7843633d4f5f598d7c546d846dfc07ff2e105eca80b",
+        "a7559bd32044b9ac83cef7843633d4f5f598d7c546d846dfc07ff2e105eca80b:0": "2afe379774da4144af12d41151ad77ad55a6fac94bfa637a048ef1b6680ded3d"
+      },
+      "status": {
+        "2afe379774da4144af12d41151ad77ad55a6fac94bfa637a048ef1b6680ded3d": [
+          true,
+          true
+        ],
+        "a7559bd32044b9ac83cef7843633d4f5f598d7c546d846dfc07ff2e105eca80b": [
+          true,
+          true
+        ]
+      },
+      "steps": []
+    }
+  ],
+  "rule": "rule from block 1,000"
+}

@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import 'found_again_screen.dart';
 import '../rust/api.dart' as core;
 import '../data/ark_btc_service.dart';
 import '../data/asset_picker.dart';
@@ -18,6 +20,7 @@ import '../data/dev_mode.dart';
 import '../data/fee_asset_rule.dart';
 import '../data/address_payments.dart';
 import '../data/format.dart';
+import '../data/send_request.dart';
 import '../data/home_coins.dart';
 import '../data/pretty_error.dart';
 import '../data/hidden_assets.dart';
@@ -45,12 +48,16 @@ import '../data/registry_service.dart';
 import '../data/seqln_keys.dart' as lnkeys;
 import '../data/site_link.dart' show SiteLinkWords;
 import '../data/site_service.dart';
+import '../data/idle_stake.dart';
+import '../data/stake_words.dart';
 import '../data/stakes.dart';
 import '../data/subasset_buy_service.dart';
 import '../data/subasset_sell_service.dart';
 import '../data/subswap_service.dart';
 import '../data/wallet_cache.dart';
 import '../data/wallet_repository.dart';
+import '../data/secret_import/phrase_acts.dart';
+import '../data/wallet_switch.dart';
 import '../theme/theme.dart';
 import '../widgets/ln_cards.dart';
 import 'contracts_screen.dart';
@@ -68,6 +75,7 @@ import 'mix_screen.dart';
 import 'sites_screen.dart';
 import 'stake_screen.dart';
 import 'swap_screen.dart';
+import 'kept_phrases_screen.dart';
 
 
 /// How often Balance, while in front, reads the chain again: about one block of the network.
@@ -99,6 +107,15 @@ class _ShellState extends State<Shell> {
     DevMode.instance.addListener(_onMode);
     _loadMode();
     _loadTab();
+    SendRequest.instance.addListener(_onSendRequest);
+  }
+
+  /// Another screen asked the Send tab to review a payment: the screens above the shell close and
+  /// the Send tab opens with it.
+  void _onSendRequest() {
+    if (!mounted || !SendRequest.instance.pending) return;
+    Navigator.of(context).popUntil((r) => r.isFirst);
+    _setTab(1);
   }
 
   // The tab shown is kept, so an app the system closed in the background opens where the person
@@ -121,12 +138,13 @@ class _ShellState extends State<Shell> {
     if (m != null) await DevMode.instance.loadFor(m);
     _onMode();
     // The sites this wallet is connected to reach it while the wallet is open.
-    unawaited(AmbraSites.instance.start());
+    unawaited(AmbraSites.instance.start().catchError((Object _) {/* the sites screen says the pairings did not read */}));
   }
 
   @override
   void dispose() {
     DevMode.instance.removeListener(_onMode);
+    SendRequest.instance.removeListener(_onSendRequest);
     unawaited(AmbraSites.instance.stop());
     super.dispose();
   }
@@ -261,6 +279,70 @@ class BalanceTab extends StatefulWidget {
 }
 
 class _BalanceTabState extends State<BalanceTab> {
+  /// Once per open wallet, after the stakes are first read: a stake in no pool whose question has
+  /// never been answered is asked about here (Sequentia #446), by the same [IdleFlow] as the Stake
+  /// screen, from a fresh reading in which every lookup answered, and only while the wallet is
+  /// unlocked and Balance is in front. Joining or taking back opens the Stake screen, which carries
+  /// the choice out with its own confirmation and remembers it only once done; "Not now" is
+  /// remembered here; a dismissed question is not, and is asked at the next opening.
+  /// [_askIdleAtStartup] as a test starts it, once more this run.
+  @visibleForTesting
+  Future<void> debugAskIdleAtStartup(String m) {
+    StakeHoldings.instance.idleAsked = false;
+    return _askIdleAtStartup(m);
+  }
+
+  Future<void> _askIdleAtStartup(String m) async {
+    final h = StakeHoldings.instance;
+    if (h.idleAsked || h.readAt == null || h.error != null || h.stakes.isEmpty) return;
+    final gen = h.generation;
+    h.idleAsked = true;
+    try {
+      final reminders = await PrefsIdleAnswers.reminders();
+      if (h.generation != gen) return;
+      final store = await PrefsIdleAnswers.open();
+      if (h.generation != gen) return;
+      final flow = IdleFlow(
+        read: () => readIdleLive(m, expectedGen: gen),
+        store: store,
+        canAsk: idleCanAskIn(this, active: () => widget.isActive, expectedGen: gen),
+        ask: (idle, offered, r) => askAboutIdleStake(context, idle: idle, offered: offered, reading: r),
+        join: (pool) => h.generation == gen ? _carryOut(IdleChoice.join(pool)) : Future.value(false),
+        takeBack: (stake) => h.generation == gen ? _carryOut(IdleChoice.takeBack(stake)) : Future.value(false),
+        reminders: reminders,
+        remind: (step) => h.generation == gen ? _carryOutReminder(step) : Future.value(false),
+      );
+      debugIdleFlowMade?.call(flow);
+      final outcome = await flow.run();
+      debugPrint('[balance] the question about a stake in no pool at start-up: ${outcome.name}');
+      if (h.generation != gen) return;
+      if (outcome == IdleOutcome.remindLater && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(ambraSnack(StakeWords.idleSet));
+      }
+      // Not asked (locked, or another screen in front): it may be asked again later this run. A
+      // reading that failed is not retried until the next opening.
+      if (outcome == IdleOutcome.notAsked) h.idleAsked = false;
+    } catch (_) {
+      if (h.generation == gen) h.idleAsked = false;
+    }
+  }
+
+  /// Open the Stake screen to carry out [choice]; it remembers the answer once the step is done.
+  Future<bool> _carryOut(IdleChoice choice) async {
+    if (!mounted) return false;
+    unawaited(Navigator.of(context).push(MaterialPageRoute(builder: (_) => StakeScreen(then: choice))));
+    return false;
+  }
+
+  /// Open the Stake screen on a reminder that is due: that step's confirmation shows there, on the
+  /// stake's own line, once per opening of the app.
+  Future<bool> _carryOutReminder(ReminderStep step) async {
+    if (!mounted) return false;
+    unawaited(Navigator.of(context).push(MaterialPageRoute(builder: (_) => StakeScreen(remind: step))));
+    return false;
+  }
+
+
   core.WalletSync? _sync;
   /// When the scan that gave [_sync] began: a board the leaf wallet broadcast before it is held
   /// in that reading (LeafService.onchainLessBoards).
@@ -367,14 +449,16 @@ class _BalanceTabState extends State<BalanceTab> {
   }
 
   Future<void> _refresh() async {
+    final gen = StakeHoldings.instance.generation;
     if (mounted) setState(() => _error = null);
     PriceService.instance.refreshPrices();
     try {
       final m = await WalletRepository.instance.readMnemonic();
-      if (m == null) return;
+      if (m == null || StakeHoldings.instance.generation != gen) return;
       // The per-wallet hidden set drives the visible/hidden row split below. A local
       // prefs read, awaited so the first render already partitions correctly.
       await HiddenAssets.instance.loadFor(m);
+      if (StakeHoldings.instance.generation != gen) return;
       // Scan both chains. Kick off the Bitcoin scan concurrently; a BTC failure
       // must not break the Sequentia balance, so it resolves to null on error.
       final btcF = () async {
@@ -391,21 +475,24 @@ class _BalanceTabState extends State<BalanceTab> {
       // as on an origin whose explorer does not answer, must not hide what the wallet holds in
       // Lightning). Non-blocking so the balance render never waits on the LSP.
       final lnBalances = _sync?.balances ?? _cachedBalances ?? const <core.AssetBalance>[];
-      unawaited(_refreshLn(m, lnBalances));
+      unawaited(_refreshLn(m, lnBalances, gen: gen));
       final from = DateTime.now();
       final s = await core.syncWallet(mnemonic: m, esploraUrl: Backend.esplora);
       final btc = await btcF;
       final amp = await ampF;
+      if (StakeHoldings.instance.generation != gen) return;
       WalletCache.saveBalances(s.balances); // persist for the next launch
       if (btc != null) WalletCache.saveBtc(btc.balanceSats); // persist last-known BTC
       // Feed both chains' indices into the shared cross-chain receive cycling.
       BtcState.instance.observe(btc: btc, seqNext: s.nextIndex);
       // Read again only when the sync found an asset the read above did not name a node for.
       final named = {for (final b in lnBalances) b.assetId};
-      if (s.balances.any((b) => !named.contains(b.assetId))) unawaited(_refreshLn(m, s.balances));
+      if (s.balances.any((b) => !named.contains(b.assetId))) unawaited(_refreshLn(m, s.balances, gen: gen));
       // What is staked is the holder's Sequence token and counts in its figure; read
       // from the explorer at most every few minutes (the stake screen reads it at once).
-      unawaited(StakeHoldings.instance.refresh(m));
+      unawaited(StakeHoldings.instance.refresh(m, expectedGen: gen).then((_) {
+        if (StakeHoldings.instance.generation == gen) return _askIdleAtStartup(m);
+      }));
       if (mounted) {
         setState(() {
           _sync = s;
@@ -427,7 +514,7 @@ class _BalanceTabState extends State<BalanceTab> {
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && StakeHoldings.instance.generation == gen) {
         setState(() {
           _syncFailed = true; // latest refresh failed; chip reflects it (may show stale data)
           // Surface an error only when there's nothing (not even stale data) to show.
@@ -444,19 +531,22 @@ class _BalanceTabState extends State<BalanceTab> {
   /// status includes channels this wallet opened even across restarts. OWN-only (node_key present):
   /// a shared/demo channel is never counted as this wallet's funds. Best-effort + fully gated on
   /// [LightningService.configured] — a no-op when Lightning is dormant.
-  Future<void> _refreshLn(String mnemonic, List<core.AssetBalance> balances) async {
+  Future<void> _refreshLn(String mnemonic, List<core.AssetBalance> balances, {int? gen}) async {
     if (!LightningService.instance.configured) return;
+    final expectedGen = gen ?? StakeHoldings.instance.generation;
+    if (StakeHoldings.instance.generation != expectedGen) return;
     try {
       // Every registry-known asset, not just assets with an on-chain balance: an asset held ONLY inside
       // a channel (0 on-chain) still has a node/channel this view must show its Lightning split + close
       // affordance for. Keying off balances alone hid those channels. Set-dedup; union the balance ids.
       final nodes = lnkeys.ownNodeKeysFor(mnemonic, [...SeqAssets.resolvedIds, for (final b in balances) b.assetId]);
       final st = await LightningService.instance.getStatus(nodes: nodes);
+      if (StakeHoldings.instance.generation != expectedGen) return;
       final own = ((st.raw['channels'] as List?) ?? const [])
           .whereType<Map>()
           .where((c) => '${c['node_key'] ?? ''}'.isNotEmpty)
           .toList();
-      if (mounted) setState(() => _lnChannels = own);
+      if (mounted && StakeHoldings.instance.generation == expectedGen) setState(() => _lnChannels = own);
     } catch (_) {/* LN status best-effort; the balance rows still render on-chain amounts */}
   }
 
@@ -580,6 +670,18 @@ class _BalanceTabState extends State<BalanceTab> {
             Text(PriceService.instance.ref,
                 style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: AmbraColors.amber2)),
           ]),
+          if (PriceService.instance.refUnreadable)
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text('Your chosen currency could not be read, so values are shown in US dollars until it can be.',
+                  style: AmbraText.sub),
+            ),
+          if (NodeConfig.instance.unreadable && !NodeConfig.instance.defaultForNow)
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text('Your node settings could not be read, so Ambra connects to no node. Choose one under More, Node.',
+                  style: TextStyle(color: AmbraColors.red)),
+            ),
           if (balances != null && total == null)
             const Padding(
               padding: EdgeInsets.only(top: 6),
@@ -3132,12 +3234,24 @@ class MoreTab extends StatelessWidget {
     if (!ok) return;
     final m = await repo.readMnemonic();
     if (m == null || !context.mounted) return;
+    // Android: the other recovery phrases kept on this phone, under this one, behind the same credential.
+    var kept = 0;
+    if (Platform.isAndroid) {
+      try {
+        kept = (await PhraseActs.kept()).length;
+      } catch (_) {
+        kept = -1; // they cannot be read now: the entry still shows, and its screen says so
+      }
+    }
+    if (!context.mounted) return;
+    // Scrollable: 24 words and the kept phrases' entry do not fit half a phone's height.
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: AmbraColors.panel,
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(AmbraRadii.card))),
-      builder: (_) => Padding(
+      builder: (_) => SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           const Text('Recovery phrase', style: AmbraText.h1),
@@ -3145,6 +3259,14 @@ class MoreTab extends StatelessWidget {
           AmbraCard(child: MnemonicWordGrid(words: m.split(' '))),
           const SizedBox(height: 16),
           const WarnCallout('Never share these words. Anyone with them controls your funds.'),
+          if (kept != 0) ...[
+            const SizedBox(height: 16),
+            SecondaryButton(
+              label: kept > 0 ? 'Recovery phrases kept on this phone ($kept)' : 'Recovery phrases kept on this phone',
+              icon: Icons.key_outlined,
+              onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const KeptPhrasesScreen(walletOpen: true))),
+            ),
+          ],
         ]),
       ),
     );
@@ -3192,15 +3314,50 @@ class MoreTab extends StatelessWidget {
     await LightningService.instance.reapplyPaymentLimit();
   }
 
+  static String removeWalletDialogText({required bool android, required int kept}) => android
+      ? 'Ambra stops keeping this wallet\'s recovery phrase. Have it written down: you can only restore '
+          'this wallet with it. (If it came from Ambra\'s earlier storage, a sealed copy of that storage '
+          'stays inside Ambra\'s storage on this phone until the app\'s data is cleared.)${switch (kept) {
+          0 => '',
+          1 => '\n\nThe one other recovery phrase kept on this phone stays; Ambra shows it when it opens.',
+          -1 => '\n\nThe list of other recovery phrases kept on this phone could not be read; any that are there stay untouched.',
+          _ => '\n\nThe $kept other recovery phrases kept on this phone stay; Ambra shows them when it opens.',
+        }}'
+      : 'This deletes the recovery phrase from this device. You can only restore '
+          'it if you have your 12 words backed up.';
+
   Future<void> _remove(BuildContext context) async {
+    var kept = 0;
+    if (WalletRepository.useSecretStart) {
+      // The one gate first: never while trades are in flight (the open wallet drives them).
+      try {
+        await PhraseActs.gate(PhraseAct.remove);
+      } on FundsInFlight catch (f) {
+        if (!context.mounted) return;
+        await showDialog<void>(
+          context: context,
+          builder: (c) => AlertDialog(
+            backgroundColor: AmbraColors.panel,
+            content: Text(f.sentence, style: AmbraText.muted),
+            actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('OK'))],
+          ),
+        );
+        return;
+      }
+      try {
+        kept = (await PhraseActs.kept()).length;
+      } catch (_) {
+        kept = -1;
+      }
+    }
+    if (!context.mounted) return;
     final confirm = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
         backgroundColor: AmbraColors.panel,
         title: const Text('Remove wallet?', style: AmbraText.title),
-        content: const Text(
-          'This deletes the recovery phrase from this device. You can only restore '
-          'it if you have your 12 words backed up.',
+        content: Text(
+          removeWalletDialogText(android: WalletRepository.useSecretStart, kept: kept),
           style: AmbraText.muted,
         ),
         actions: [
@@ -3216,13 +3373,22 @@ class MoreTab extends StatelessWidget {
       // The leaf wallet and the Bitcoin ark wallet of this phrase close, and what was read
       // of them is forgotten, before the phrase goes: the next wallet shows and spends only
       // its own.
-      await LeafService.instance.forget();
-      ArkBtcService.instance.stop();
-      PaymentNameService.instance.stop();
-      await WalletRepository.instance.removeWallet();
-      await WalletCache.clear();
-      StakeHoldings.instance.clear();
-      await LeafService.forgetCare();
+      try {
+        await WalletRepository.instance.removeWallet(); // asks the gate again, at the moment of removing
+      } on FundsInFlight catch (f) {
+        if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(ambraSnack(f.sentence));
+        return;
+      } catch (e) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            ambraSnack(PhraseActs.actErrorMessage(e, prefix: 'Removing the wallet did not finish.')),
+          );
+        }
+        return;
+      }
+      try {
+        await forgetOpenWallet();
+      } catch (_) {}
     }
   }
 
@@ -3264,7 +3430,9 @@ class MoreTab extends StatelessWidget {
               const SectionLabel('Node'),
               const SizedBox(height: 12),
               const _Kv('Network', 'sequentia-testnet'),
-              _Kv('Node', NodeConfig.instance.origin),
+              _Kv('Node', NodeConfig.instance.unreadable && !NodeConfig.instance.defaultForNow
+                  ? 'none: its settings could not be read'
+                  : NodeConfig.instance.origin),
               _Kv('Source', NodeConfig.instance.isDefault ? 'Default (public testnet)' : 'Custom'),
               const SizedBox(height: 12),
               SecondaryButton(
@@ -3408,6 +3576,15 @@ class MoreTab extends StatelessWidget {
             const SectionLabel('Wallet'),
             const SizedBox(height: 12),
             SecondaryButton(label: 'Reveal recovery phrase', icon: Icons.visibility, onPressed: () => _reveal(context)),
+            if (Platform.isAndroid) ...[
+              const SizedBox(height: 10),
+              SecondaryButton(
+                label: 'Found on this phone',
+                icon: Icons.inventory_2_outlined,
+                onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const FoundAgainScreen())),
+              ),
+              const PartNotReadLine(top: 10),
+            ],
             const SizedBox(height: 10),
             DangerButton(label: 'Remove wallet', onPressed: () => _remove(context)),
           ]),

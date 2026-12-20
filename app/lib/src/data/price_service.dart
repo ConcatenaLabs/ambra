@@ -1,7 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'app_store.dart';
 
 import 'api_client.dart';
 import 'format.dart';
@@ -14,15 +14,24 @@ class PriceService extends ChangeNotifier {
   static final PriceService instance = PriceService._();
 
   static const _kRef = 'ambra.refccy';
-  final FlutterSecureStorage _storage = const FlutterSecureStorage();
   Map<String, double> _prices = {}; // TICKER(upper) -> USD price
   String _ref = 'USD';
 
   String get ref => _ref;
   bool get hasPrices => _prices.isNotEmpty;
 
+  /// The saved reference currency could not be read: 'USD' is shown meanwhile, and nothing is written
+  /// over the saved one until the person chooses again.
+  bool refUnreadable = false;
+
   Future<void> load() async {
-    _ref = (await _storage.read(key: _kRef)) ?? 'USD';
+    try {
+      _ref = (await AppStore.instance.read(_kRef)) ?? 'USD';
+      refUnreadable = false;
+    } on StoreUnreadable {
+      _ref = 'USD';
+      refUnreadable = true;
+    }
     await refreshPrices();
   }
 
@@ -34,8 +43,10 @@ class PriceService extends ChangeNotifier {
   }
 
   Future<void> setRef(String r) async {
+    // The person's new choice over a saved one that did not read: that one is kept aside, never deleted.
+    if (refUnreadable) await AppStore.instance.setAside(_kRef);
     _ref = r;
-    await _storage.write(key: _kRef, value: r);
+    await AppStore.instance.write(_kRef, r);
     notifyListeners();
   }
 

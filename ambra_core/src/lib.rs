@@ -28,6 +28,9 @@ pub mod issuance;
 /// delegation record. `api` wraps it for the testnet.
 pub mod staking;
 
+/// Max on the Send screen: the coins behind its figure, drained with no change.
+pub mod send_max;
+
 /// Contract spends under the five-point rule, through the kit's contract engine.
 pub mod contracts;
 /// Leaves of an operator's covenant trees: the operator's wallet library
@@ -59,7 +62,33 @@ pub type AmbraResult<T> = Result<T, String>;
 
 /// The Sequentia testnet network handle (policy asset, genesis, address params).
 pub fn sequentia_testnet() -> Network {
+    #[cfg(feature = "test-chain")]
+    if let Some((network, _)) = TEST_CHAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return network;
+    }
     Network::sequentia_testnet()
+}
+
+/// The chain the core's app-facing functions run on in a test build (feature `test-chain`, never in
+/// the app): a regtest node's network and the height its statements rule binds from (0: none).
+#[cfg(feature = "test-chain")]
+static TEST_CHAIN: std::sync::Mutex<Option<(Network, u32)>> = std::sync::Mutex::new(None);
+
+/// Run the app-facing functions (`api`) on `network`, its statements rule from `statements_from`
+/// (0: none), every wallet the app had open forgotten. A test build only.
+#[cfg(feature = "test-chain")]
+pub fn use_test_chain(network: Network, statements_from: u32) {
+    *TEST_CHAIN.lock().unwrap_or_else(|e| e.into_inner()) = Some((network, statements_from));
+    api::forget_wallets();
+}
+
+/// The statements rule's height of the chain [`use_test_chain`] set, if any.
+pub fn test_statements_from() -> Option<u32> {
+    #[cfg(feature = "test-chain")]
+    if let Some((_, h)) = TEST_CHAIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return Some(h);
+    }
+    None
 }
 
 /// Generate a fresh 12-word BIP39 recovery phrase (testnet).
@@ -117,18 +146,42 @@ pub fn clear_data_dir() {
     }
 }
 
-/// Build a watch-only wallet for `descriptor` on Sequentia testnet. Holds no
-/// keys. When a data dir is set, restores prior scanned state from disk on build
-/// (and persists future updates there). If the on-disk store is missing or
-/// unreadable, falls back to a fresh in-memory wallet rather than failing: the
-/// next scan rebuilds and re-persists the state.
-pub fn build_wollet(descriptor: &str) -> AmbraResult<Wollet> {
-    if let Some(dir) = DATA_DIR.lock().ok().and_then(|g| g.clone()) {
+/// The wallet's staking key (`m/2/0`) for `mnemonic`, as 33-byte compressed hex: the key every
+/// wallet of this app is built with ([`build_wollet`]).
+pub fn staker_hex(mnemonic: &str) -> AmbraResult<String> {
+    let secret = staking::staker_secret(mnemonic).map_err(|e| format!("{e:?}"))?;
+    Ok(staking::public_bytes(&secret)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+/// Build a watch-only wallet for `descriptor` on Sequentia testnet, with its staking key
+/// (`staker`, [`staker_hex`]) as part of it: coins at the staking address count in the balance and
+/// ordinary sends spend them, whatever left them there (a join that did not finish, a pool's
+/// payout, anyone's payment). Holds no keys. When a data dir is set, restores prior scanned state
+/// from disk on build (and persists future updates there). If the on-disk store is missing or
+/// unreadable, falls back to a fresh in-memory wallet rather than failing: the next scan rebuilds
+/// and re-persists the state.
+pub fn build_wollet(descriptor: &str, staker: &str) -> AmbraResult<Wollet> {
+    let dir = DATA_DIR.lock().ok().and_then(|g| g.clone());
+    build_wollet_on(sequentia_testnet(), descriptor, staker, dir.as_deref())
+}
+
+/// [`build_wollet`] on any network, with the store in `dir` (none: in memory).
+pub fn build_wollet_on(
+    network: Network,
+    descriptor: &str,
+    staker: &str,
+    dir: Option<&str>,
+) -> AmbraResult<Wollet> {
+    if let Some(dir) = dir {
         let persisted = WolletDescriptor::from_str(descriptor)
             .map_err(|e| format!("{e:?}"))
             .and_then(|d| {
-                WolletBuilder::new(sequentia_testnet(), d)
-                    .with_legacy_fs_store(&dir)
+                WolletBuilder::new(network, d)
+                    .with_staking_key(staker)
+                    .with_legacy_fs_store(dir)
                     .map_err(|e| format!("{e:?}"))
             })
             .and_then(|b| b.build().map_err(|e| format!("{e:?}")));
@@ -138,7 +191,8 @@ pub fn build_wollet(descriptor: &str) -> AmbraResult<Wollet> {
         // Fall through to a non-persisted wallet so a bad store never bricks the app.
     }
     let desc = WolletDescriptor::from_str(descriptor).map_err(|e| format!("{e:?}"))?;
-    WolletBuilder::new(sequentia_testnet(), desc)
+    WolletBuilder::new(network, desc)
+        .with_staking_key(staker)
         .build()
         .map_err(|e| format!("{e:?}"))
 }
@@ -174,7 +228,7 @@ pub fn validate_mnemonic(mnemonic: &str) -> AmbraResult<()> {
 /// confidential toggle.
 pub fn receive_address_at(mnemonic: &str, index: u32, confidential: bool) -> AmbraResult<String> {
     let descriptor = descriptor_from_mnemonic(mnemonic)?;
-    let wollet = build_wollet(&descriptor)?;
+    let wollet = build_wollet(&descriptor, &staker_hex(mnemonic)?)?;
     let res = wollet.address(Some(index)).map_err(|e| format!("{e:?}"))?;
     let addr = res.address();
     Ok(if confidential {

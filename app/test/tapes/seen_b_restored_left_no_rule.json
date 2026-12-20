@@ -1,0 +1,65 @@
+{
+  "phases": [
+    {
+      "add": [],
+      "inBlock": {},
+      "phase": "restored",
+      "read": {
+        "live": null,
+        "tip": 4,
+        "waiting": null
+      },
+      "spender": {},
+      "status": {},
+      "steps": []
+    },
+    {
+      "add": [
+        {
+          "at": 4,
+          "coin": "a7559bd32044b9ac83cef7843633d4f5f598d7c546d846dfc07ff2e105eca80b:0",
+          "expiry": 148,
+          "kind": "join",
+          "pay": "a7559bd32044b9ac83cef7843633d4f5f598d7c546d846dfc07ff2e105eca80b",
+          "payIns": [
+            "9de800663500bd0dd2328366d451d1c1d8aa13af2986813893eb0cf769925916:1"
+          ],
+          "signer": "03458d45cb86dc96a0aff342f291938507f454a6df61b51bd58aaa23ba4b321b9c",
+          "txid": "8756a47662c12ae66202021eded7ef87ef41317c399bbf7ae28208c0d8e23f2c"
+        }
+      ],
+      "inBlock": {
+        "8756a47662c12ae66202021eded7ef87ef41317c399bbf7ae28208c0d8e23f2c|a7559bd32044b9ac83cef7843633d4f5f598d7c546d846dfc07ff2e105eca80b:0": true,
+        "a7559bd32044b9ac83cef7843633d4f5f598d7c546d846dfc07ff2e105eca80b|9de800663500bd0dd2328366d451d1c1d8aa13af2986813893eb0cf769925916:1": true
+      },
+      "phase": "joined",
+      "read": {
+        "live": {
+          "confirmed": true,
+          "signer": "03458d45cb86dc96a0aff342f291938507f454a6df61b51bd58aaa23ba4b321b9c",
+          "txid": "8756a47662c12ae66202021eded7ef87ef41317c399bbf7ae28208c0d8e23f2c",
+          "value": 100000,
+          "vout": 0
+        },
+        "tip": 5,
+        "waiting": null
+      },
+      "spender": {
+        "9de800663500bd0dd2328366d451d1c1d8aa13af2986813893eb0cf769925916:1": "a7559bd32044b9ac83cef7843633d4f5f598d7c546d846dfc07ff2e105eca80b",
+        "a7559bd32044b9ac83cef7843633d4f5f598d7c546d846dfc07ff2e105eca80b:0": "8756a47662c12ae66202021eded7ef87ef41317c399bbf7ae28208c0d8e23f2c"
+      },
+      "status": {
+        "8756a47662c12ae66202021eded7ef87ef41317c399bbf7ae28208c0d8e23f2c": [
+          true,
+          true
+        ],
+        "a7559bd32044b9ac83cef7843633d4f5f598d7c546d846dfc07ff2e105eca80b": [
+          true,
+          true
+        ]
+      },
+      "steps": []
+    }
+  ],
+  "rule": "no rule"
+}

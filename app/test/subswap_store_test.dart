@@ -25,6 +25,7 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:ambra/src/data/app_store.dart';
 import 'package:ambra/src/data/subswap_service.dart';
 import 'package:ambra/src/data/tx_flow.dart';
 
@@ -382,7 +383,7 @@ void main() {
     test('a TRANSIENT read error fails SAFE (in-flight) + marks primeErrored, NOT corrupt', () async {
       fake.data[_storeKey] = jsonEncode(_rec(state: SubState.funding).toJson());
       fake.failReads = true;
-      await expectLater(SubswapStore.load(), throwsA(isA<PlatformException>()));
+      await expectLater(SubswapStore.load(), throwsA(isA<StoreUnreadable>()));
       expect(SubswapStore.hasInFlight, isTrue, reason: 'block rather than clobber a possibly-live record');
       expect(SubswapStore.primed, isTrue);
       expect(SubswapStore.primeErrored, isTrue, reason: 'healable at the next choke point');
@@ -453,7 +454,7 @@ void main() {
   test('primeErrored HEALS on the next successful load (idle wallet becomes startable again)', () async {
     // A transient read error at cold start leaves the guard closed + errored (would block an idle wallet).
     fake.failReads = true;
-    await expectLater(SubswapStore.load(), throwsA(isA<PlatformException>()));
+    await expectLater(SubswapStore.load(), throwsA(isA<StoreUnreadable>()));
     expect(SubswapStore.primeErrored, isTrue);
     expect(SubswapStore.hasInFlight, isTrue);
     // The keystore recovers and the store is genuinely empty: a now-succeeding load HEALS the guard.

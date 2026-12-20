@@ -1,0 +1,80 @@
+{
+  "note": {
+    "at": 3,
+    "coin": "068d08d41431109a237ac4e6c21754665b43bcf93a551ec98e2a15c834c49c12:0",
+    "expiry": 147,
+    "kind": "join",
+    "signer": "032dc37af5945ae6ac617e8b5de8941ffe4962ca4bb4ef5ccfe99d21ad9aadb1b2",
+    "txid": "1f57116705030c6c400e59d2ddef75526da83e4945356f2f6f09e7af0b495a39"
+  },
+  "phases": [
+    {
+      "inBlock": true,
+      "phase": "mined",
+      "read": {
+        "live": {
+          "confirmed": true,
+          "signer": "032dc37af5945ae6ac617e8b5de8941ffe4962ca4bb4ef5ccfe99d21ad9aadb1b2",
+          "txid": "1f57116705030c6c400e59d2ddef75526da83e4945356f2f6f09e7af0b495a39",
+          "value": 100000,
+          "vout": 0
+        },
+        "tip": 4,
+        "waiting": null
+      },
+      "spender": "1f57116705030c6c400e59d2ddef75526da83e4945356f2f6f09e7af0b495a39",
+      "status": {
+        "1f57116705030c6c400e59d2ddef75526da83e4945356f2f6f09e7af0b495a39": [
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "inBlock": false,
+      "phase": "replaced",
+      "read": {
+        "live": null,
+        "tip": 3,
+        "waiting": {
+          "expiry": 147,
+          "moves": false,
+          "signer": "032dc37af5945ae6ac617e8b5de8941ffe4962ca4bb4ef5ccfe99d21ad9aadb1b2",
+          "txid": "1f57116705030c6c400e59d2ddef75526da83e4945356f2f6f09e7af0b495a39",
+          "value": 100000,
+          "vout": 0
+        }
+      },
+      "spender": "1f57116705030c6c400e59d2ddef75526da83e4945356f2f6f09e7af0b495a39",
+      "status": {
+        "1f57116705030c6c400e59d2ddef75526da83e4945356f2f6f09e7af0b495a39": [
+          true,
+          false
+        ]
+      }
+    },
+    {
+      "inBlock": true,
+      "phase": "mined_again",
+      "read": {
+        "live": {
+          "confirmed": true,
+          "signer": "032dc37af5945ae6ac617e8b5de8941ffe4962ca4bb4ef5ccfe99d21ad9aadb1b2",
+          "txid": "1f57116705030c6c400e59d2ddef75526da83e4945356f2f6f09e7af0b495a39",
+          "value": 100000,
+          "vout": 0
+        },
+        "tip": 4,
+        "waiting": null
+      },
+      "spender": "1f57116705030c6c400e59d2ddef75526da83e4945356f2f6f09e7af0b495a39",
+      "status": {
+        "1f57116705030c6c400e59d2ddef75526da83e4945356f2f6f09e7af0b495a39": [
+          true,
+          true
+        ]
+      }
+    }
+  ],
+  "rule": "rule from block 1"
+}

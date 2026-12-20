@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'app_store.dart';
 
 import '../rust/api.dart' as core;
 import 'config.dart';
@@ -18,7 +18,6 @@ class NodeConfig extends ChangeNotifier {
   static const _kToken = 'ambra.node.token';
   static const _kUser = 'ambra.node.user';
   static const _kPass = 'ambra.node.pass';
-  final FlutterSecureStorage _storage = const FlutterSecureStorage();
 
   String _token = '';
   String _user = '';
@@ -47,23 +46,69 @@ class NodeConfig extends ChangeNotifier {
     core.setAuthHeader(value: h ?? '');
   }
 
-  /// Apply any saved custom node and credentials at startup (call before
-  /// PriceService.load()).
+  /// The saved node settings could not be read. Ambra then connects to NO node (the person may have chosen
+  /// their own to keep their addresses from the public one), says so, and writes nothing over them until
+  /// the person chooses: the default node for now ([useDefaultForNow], nothing written), or a node set again.
+  bool unreadable = false;
+
+  /// The person chose the default node for this session while the saved settings do not read.
+  bool defaultForNow = false;
+
+  /// Where no request reaches: the `.invalid` name never resolves.
+  static const noNode = 'https://node-settings-unreadable.invalid';
+
+  /// Apply any saved custom node and credentials at startup (call before PriceService.load()).
   Future<void> load() async {
-    final saved = await _storage.read(key: _key);
-    if (saved != null && saved.trim().isNotEmpty) Backend.origin = saved;
-    _token = (await _storage.read(key: _kToken)) ?? '';
-    _user = (await _storage.read(key: _kUser)) ?? '';
-    _pass = (await _storage.read(key: _kPass)) ?? '';
+    try {
+      // The import found a node setting it could not read: as one that does not read now.
+      if (await AppStore.instance.read('ambra.node.unread') != null) throw const StoreUnreadable('ambra.node.unread', 'the import could not read it');
+      final saved = await AppStore.instance.read(_key);
+      final token = (await AppStore.instance.read(_kToken)) ?? '';
+      final user = (await AppStore.instance.read(_kUser)) ?? '';
+      final pass = (await AppStore.instance.read(_kPass)) ?? '';
+      if (saved != null && saved.trim().isNotEmpty) Backend.origin = saved;
+      _token = token;
+      _user = user;
+      _pass = pass;
+      unreadable = false;
+    } on StoreUnreadable {
+      unreadable = true;
+      defaultForNow = false;
+      Backend.origin = noNode;
+      _token = _user = _pass = '';
+    }
     _applyAuth();
   }
 
+  /// The default node, for this session only, while the saved settings do not read: nothing is written.
+  void useDefaultForNow() {
+    defaultForNow = true;
+    Backend.origin = Backend.defaultOrigin;
+    _token = _user = _pass = '';
+    _applyAuth();
+    notifyListeners();
+  }
+
+  /// A new choice over saved settings that did not read: those are kept aside first, never deleted.
+  Future<void> _setAsideUnreadable() async {
+    if (!unreadable) return;
+    for (final n in [_key, _kToken, _kUser, _kPass]) {
+      await AppStore.instance.setAside(n);
+    }
+    try {
+      await AppStore.instance.delete('ambra.node.unread');
+    } catch (_) {}
+    unreadable = false;
+    defaultForNow = false;
+  }
+
   Future<void> setOrigin(String origin, {String token = '', String user = '', String pass = ''}) async {
+    await _setAsideUnreadable();
     Backend.origin = origin; // normalized by the setter
     _token = token;
     _user = user;
     _pass = pass;
-    await _storage.write(key: _key, value: Backend.origin);
+    await AppStore.instance.write(_key, Backend.origin);
     await _writeOrDelete(_kToken, token);
     await _writeOrDelete(_kUser, user);
     await _writeOrDelete(_kPass, pass);
@@ -72,23 +117,24 @@ class NodeConfig extends ChangeNotifier {
   }
 
   Future<void> resetToDefault() async {
+    await _setAsideUnreadable();
     Backend.origin = Backend.defaultOrigin;
     _token = '';
     _user = '';
     _pass = '';
-    await _storage.delete(key: _key);
-    await _storage.delete(key: _kToken);
-    await _storage.delete(key: _kUser);
-    await _storage.delete(key: _kPass);
+    await AppStore.instance.delete(_key);
+    await AppStore.instance.delete(_kToken);
+    await AppStore.instance.delete(_kUser);
+    await AppStore.instance.delete(_kPass);
     _applyAuth();
     notifyListeners();
   }
 
   Future<void> _writeOrDelete(String key, String value) async {
     if (value.isEmpty) {
-      await _storage.delete(key: key);
+      await AppStore.instance.delete(key);
     } else {
-      await _storage.write(key: key, value: value);
+      await AppStore.instance.write(key, value);
     }
   }
 }
