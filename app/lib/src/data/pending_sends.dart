@@ -8,6 +8,7 @@
 // it (it may sign), 'waiting' after an answer that signed nothing (it waits for a round). A wallet
 // that opens finds:
 //   - 'waiting': nothing of it was signed: asked again, with what was reviewed;
+//   - 'moving': follows a single bring-in submission, then checks the saved fee ceiling before sending;
 //   - 'asking': the app closed while the library was being asked, and it may have paid: never asked
 //     again (dropped, and said once on Balance: [DefaultWords.pendingMaybeSent]).
 // A record ends (is removed) once the payment is made or refused, and lapses after [kPendingMost].
@@ -92,7 +93,7 @@ void Function(String stage) stageWriter(PendingStore s, String tag, Map<String, 
     final at = (r['at'] as num?)?.toInt() ?? 0;
     if (now.millisecondsSinceEpoch - at > kPendingMost.inMilliseconds) {
       dropped.add({...r, 'why': 'lapsed'});
-    } else if (r['state'] == 'waiting') {
+    } else if (r['state'] == 'waiting' || r['state'] == 'moving') {
       resume.add(r);
     } else {
       dropped.add({...r, 'why': 'asking'});

@@ -49,6 +49,7 @@ import '../data/market_view.dart';
 import '../data/price_service.dart';
 import '../data/seqln_keys.dart' as lnkeys;
 import '../data/user_trade.dart';
+import '../data/user_onchain.dart';
 import '../data/user_trade_btc.dart' show kSettleLateMs;
 import '../data/wallet_cache.dart';
 import '../data/wallet_repository.dart';
@@ -119,9 +120,24 @@ BtcLightning? appBtcOn(String rail, String walletTag) =>
 /// `user-mode/pairs.json`, served at [Backend.userModePairs]). One per wallet: the Swap tab and
 /// a connected site's orders share it, and with it one list of trades.
 final _engines = <String, UserTradeEngine>{};
-UserTradeEngine appTradeEngine({required String walletTag}) => _engines[walletTag] ??= _newTradeEngine(walletTag);
+UserTradeEngine appTradeEngine({required String walletTag}) {
+  final generation = LeafService.instance.walletGeneration;
+  _engines.removeWhere((key, _) => !key.endsWith(':$generation'));
+  return _engines['$walletTag:$generation'] ??= _newTradeEngine(walletTag);
+}
 
 UserTradeEngine _newTradeEngine(String walletTag) {
+  final generation = LeafService.instance.walletGeneration;
+  bool current() => generation == LeafService.instance.walletGeneration && (DevMode.instance.tag ?? 'default') == walletTag;
+  void check() { if (!current()) throw const BringRefusal('wallet-changed'); }
+  final arkGeneration = ArkBtcService.instance.walletGeneration;
+  final pinnedArk = ArkBtcLightning(CoreArkCalls(current: () => current() && arkGeneration == ArkBtcService.instance.walletGeneration), onMoved: () async {
+    if (current() && arkGeneration == ArkBtcService.instance.walletGeneration) await ArkBtcService.instance.refresh();
+  });
+  BtcLightning? btcOn(String rail) {
+    check();
+    return rail == 'ark' ? (ArkBtcService.instance.open ? pinnedArk : null) : appBtcOn(rail, walletTag);
+  }
   // A read (a maker's quotes) that has not answered in 20 s is given up, so a silent maker costs
   // the price one source rather than holding it. A POST runs for as long as [kMakerPostTimeout]:
   // a firm offer or an acceptance can take minutes at a busy maker, and a firm cut short reads as
@@ -165,7 +181,11 @@ UserTradeEngine _newTradeEngine(String walletTag) {
     // refusal user mode has plain words for is said in them.
     // The engine's own following of a trade (its syncs and reads) is not a person's action: it
     // keeps no board waiting, so coins arriving while a trade waits still move in.
+    current: current,
+    chain: (asset) { check(); return asset == kUserBtc && appBtcRail() == 'ark' ? ArkBtcService.instance.chainMoney() : LeafService.instance.chainMoney(asset); },
+    bringIn: (asset, want, bound, prepared) { check(); return asset == kUserBtc && appBtcRail() == 'ark' ? ArkBtcService.instance.bringIn(want, bound, prepared) : LeafService.instance.bringIn(asset, want, bound, prepared); },
     run: (cmd, args) {
+      check();
       if (cmd == 'offboard') LeafService.instance.keepOnChain(kMoveWait + kKeepOnChain);
       return LeafService.instance.pay(cmd, args, true, !kFollowCommands.contains(cmd));
     },
@@ -213,19 +233,22 @@ UserTradeEngine _newTradeEngine(String walletTag) {
     write: (v) async {
       if (!await (await SharedPreferences.getInstance()).setString(key, v)) throw StateError('the trade records were not written');
     },
-    btc: () => appBtcOn(appBtcRail(), walletTag),
+    btc: () => btcOn(appBtcRail()),
     btcRail: appBtcRail,
-    btcOf: (rail) => appBtcOn(rail, walletTag),
+    btcOf: btcOn,
     // What the balance shows of an asset (on the chain and as leaves): one held but not payable
     // yet reads as not ready, and default mode is asked to board it.
     held: (a) async {
+      check();
+      if (a == kUserBtc && appBtcRail() == 'ark') return ArkBtcService.instance.held + (BigInt.tryParse(BtcState.instance.last?.balanceSats ?? '') ?? BigInt.zero);
       var chain = BigInt.zero;
       for (final b in await WalletCache.loadBalances() ?? const []) {
         if (b.assetId == a) chain = BigInt.tryParse(b.atoms) ?? BigInt.zero;
       }
+      check();
       return chain + (LeafService.instance.leafAtoms()[a] ?? BigInt.zero);
     },
-    prepare: (_) => LeafService.instance.boardSoon(),
+    prepare: (_) { check(); LeafService.instance.boardSoon(); },
     leavesOpen: () => LeafService.instance.open || !LeafService.instance.joined,
     // Coins a refresh plan keeps are freed for a trade in the wallet's next round.
     release: (a, leaves) => LeafService.instance.releaseFor(a, leaves),
@@ -234,10 +257,11 @@ UserTradeEngine _newTradeEngine(String walletTag) {
     // trade's BTC is paid from.
     // BTC already on its way onto the ark (a board waiting for its blocks) counts too: the trade
     // says it is being moved rather than only what can be paid now.
+    btcArriving: () { check(); return appBtcRail() == 'ark' ? ArkBtcService.instance.arriving : BigInt.zero; },
     btcAtAddress: () async => appBtcRail() == 'ark'
         ? (BigInt.tryParse(BtcState.instance.last?.balanceSats ?? '') ?? BigInt.zero) + ArkBtcService.instance.arriving
         : BigInt.zero,
-    btcMove: (sats) => ArkBtcService.instance.boardFor(sats),
+    btcMove: (sats) { check(); ArkBtcService.instance.boardFor(sats); },
     btcMoveBlocks: () => ArkBtcService.instance.boardConfirmations,
     log: (m) => debugPrint(m),
   ));
@@ -702,6 +726,8 @@ class _UserComposerState extends State<UserComposer> {
             'readying' => UserWords.readying(p, q.soon),
             'btc-moving' => UserWords.btcMoving(widget.engine.btcMoveBlocks),
             'part-ready' => UserWords.moreThanHeld(_amt(pay, q.ready ?? BigInt.zero)),
+            'chain-dust' => UserWords.chainDust(p),
+            'chain-stays' => UserWords.chainStays(p),
             'too-small' => UserWords.tooSmall,
             'no-firm-offer' => UserWords.noFirmOffer,
             'wallet-busy' => UserWords.walletBusy,
@@ -1010,9 +1036,11 @@ class _UserComposerState extends State<UserComposer> {
         _line(UserWords.get, t.indicative ? '${UserWords.about} ${_amt(t.receiveAsset, t.about!)}' : _amt(t.receiveAsset, t.amountOut), 'ucOut'),
         Text(t.indicative ? UserWords.atLeast(_amt(t.receiveAsset, t.amountOut)) : costLine(t.fees, _amt, t.payAsset),
             key: const ValueKey('ucCost'), style: Theme.of(context).textTheme.bodySmall),
+        if (t.bringBlocks != null) Text(UserWords.btcMoving(t.bringBlocks!), style: Theme.of(context).textTheme.bodySmall),
+        if (t.bringBlocks == null && t.bringMinutes != null) Text(UserWords.bringIn(t.bringMinutes!), style: Theme.of(context).textTheme.bodySmall),
         if (t.indicative && t.fees.isNotEmpty)
           Text(costLine(t.fees, _amt, t.payAsset), key: const ValueKey('ucFees'), style: Theme.of(context).textTheme.bodySmall),
-        if (t.indicative)
+        if (t.indicative && t.bringBlocks == null && t.bringMinutes == null)
           Text(
               t.finalBy == null
                   ? UserWords.settling

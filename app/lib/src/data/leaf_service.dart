@@ -1,6 +1,7 @@
 import 'lightning_to_ark.dart';
 import 'speed_up_service.dart';
 import 'dart:async';
+import 'user_onchain.dart' as chain;
 import 'dart:convert';
 import 'dart:io' show Platform;
 import 'dart:math' show Random;
@@ -370,6 +371,55 @@ class LeafService extends ChangeNotifier {
   final List<Timer> _restoreTimers = [];
   // Bumped by each [stop]: a restore that outlives a stop does not open the wallet.
   int _gen = 0;
+  int get walletGeneration => _gen;
+
+  Future<chain.ChainMoney?> chainMoney(String asset) async {
+    final gen = _gen;
+    if (!open || DevMode.instance.on) return null;
+    final b = await run('balance');
+    if (gen != _gen) throw const chain.BringRefusal('wallet-changed');
+    final on = b is Map ? b['sequentia_onchain'] : null;
+    final held = BigInt.tryParse('${on is Map ? on[asset] : 0}') ?? BigInt.zero;
+    if (held <= BigInt.zero) return null;
+    final min = minLeaves(info)[asset];
+    if (min == null) return chain.ChainMoney(atoms: held, movable: BigInt.zero, margin: BigInt.zero, stays: 'unserved');
+    final q = await run('board_quote', {'asset': asset, 'amount': '$min', 'fee_asset': asset});
+    if (gen != _gen) throw const chain.BringRefusal('wallet-changed');
+    final fee = boardFee(q);
+    if (fee == null) return null;
+    return chain.ChainMoney(atoms: held, movable: held, minimum: min, margin: fee * BigInt.from(8),
+      stays: held <= min + fee ? 'dust' : null, minutes: boardMinutes(anchorDepth()));
+  }
+
+  Future<BigInt> bringIn(String asset, BigInt want, BigInt bound,
+      Future<void> Function(BigInt) prepared) async {
+    final gen = _gen;
+    if (_boarding || _keptOnChain || DevMode.instance.on) throw const chain.BringRefusal('busy');
+    _boarding = true;
+    try {
+      final min = minLeaves(info)[asset];
+      if (min == null) throw const chain.BringRefusal('unserved');
+      final b = await run('balance');
+      if (gen != _gen) throw const chain.BringRefusal('wallet-changed');
+      final on = b is Map ? b['sequentia_onchain'] : null;
+      final held = on is Map ? BigInt.tryParse('${on[asset]}') ?? BigInt.zero : BigInt.zero;
+      final amount = want > min ? want : min;
+      BigInt? boarded;
+      final fee = await chain.bringIn(asset: asset, amount: amount, minimum: min, bound: bound,
+        current: () => gen == _gen && open,
+        run: (cmd, args) {
+          if (cmd == 'board') boarded = BigInt.parse('${args['amount']}');
+          return _runKeepingBoards(cmd, args);
+        }, prepared: prepared);
+      if (boarded != null) _boardSpent[asset] = (spent: boarded! + fee, below: held - boarded! - fee, at: DateTime.now());
+      boardsMade++;
+      return fee;
+    } on LeafRefusal catch (e) {
+      if (e.kind == 'refused' || e.kind == 'server_refused') throw const chain.BringRefusal(DefaultWords.bringRefused);
+      rethrow;
+    } finally { _boarding = false; }
+  }
+
   int? _openGen;
 
   DateTime _restoreStarts() {
@@ -724,6 +774,7 @@ class LeafService extends ChangeNotifier {
   /// left for [boardBackoff]. Whatever is boarded shows as arriving until its board is
   /// final, then in the figure as before.
   Future<void> autoBoard() async {
+    final generation = _gen;
     final skip = !open
         ? 'not open'
         : DevMode.instance.on
@@ -747,6 +798,7 @@ class LeafService extends ChangeNotifier {
         _boardReadAt = DateTime.now();
       } catch (_) {}
     }
+    if (generation != _gen || _boarding || !open) return;
     final served = minLeaves(info);
     final on = balance?['sequentia_onchain'];
     if (on is! Map || served.isEmpty) return _boardWhy('no on-chain balance or no served asset read');
@@ -763,7 +815,7 @@ class LeafService extends ChangeNotifier {
         if (refused != null && DateTime.now().difference(refused) < boardBackoff) continue;
         if (_asking > 0) break;
         try {
-          final done = await boardAll(_runKeepingBoards, asset: asset, held: held, min: min, stop: () => _asking > 0);
+          final done = await boardAll(_runKeepingBoards, asset: asset, held: held, min: min, stop: () => _asking > 0 || generation != _gen);
           if (done == null) {
             debugPrint('[leaves] board of ${asset.substring(0, 8)} left for the next pass: no fee leaves room for itself, or a person asked');
             continue;
@@ -924,7 +976,9 @@ class LeafService extends ChangeNotifier {
 
   /// [run], keeping the transaction of each board it makes ([boardTxids]).
   Future<dynamic> _runKeepingBoards(String command, [Map<String, dynamic> args = const {}]) async {
+    final generation = _gen;
     final r = await run(command, args);
+    if (generation != _gen) throw const chain.BringRefusal('wallet-changed');
     if (command == 'board' && r is Map && r['txid'] is String) await _keepBoards({r['txid'] as String});
     return r;
   }
@@ -1771,12 +1825,25 @@ class LeafService extends ChangeNotifier {
   /// 'asking' while it is asked (it may sign), 'waiting' while it waits for a round (nothing
   /// signed). [payPending] keeps them, so an app closed meanwhile makes the payment once.
   Future<dynamic> _pay(String command, Map<String, dynamic> args, bool plain, bool person,
-      {void Function(String stage)? stage}) async {
+      {void Function(String stage)? stage, BigInt? maxSendFee}) async {
     // Whether this command holds the wallet's own reads and upkeep off (`_asking`). It does while
     // the library works for the person, and not while the command waits for a round to free the
     // planned coins it needs (up to hours): the wallet then goes on reading its mailbox and its
     // channels and taking in what is paid to it, or a payment to it would show only once that
     // round came (ambra#244).
+    final generation = _gen;
+    Future<dynamic> pinned(String cmd, [Map<String, dynamic> a = const {}]) async {
+      if (generation != _gen) throw const chain.BringRefusal('wallet-changed');
+      // A retry after settlement rechecks the accepted ceiling immediately before sending.
+      if (cmd == 'send' && maxSendFee != null) {
+        final q = await run('send_quote', a);
+        if (generation != _gen) throw const chain.BringRefusal('wallet-changed');
+        final fee = q is Map ? BigInt.tryParse('${q['fee']}') : null;
+        if (fee == null || fee < BigInt.zero) throw const chain.BringRefusal(DefaultWords.bringRefused);
+        if (fee > maxSendFee) throw chain.BringFeeMoved(fee);
+      }
+      return run(cmd, a);
+    }
     var holding = false;
     void hold(bool on) {
       if (!person || holding == on) return;
@@ -1790,7 +1857,7 @@ class LeafService extends ChangeNotifier {
       return await payThroughRelease(
         command,
         args,
-        run: run,
+        run: pinned,
         synced: (v) async {
           lastSync = DateTime.now();
           _mailReadAt = lastSync;
@@ -1847,21 +1914,88 @@ class LeafService extends ChangeNotifier {
   /// Otherwise as [pay] with `plain`.
   Future<dynamic> payPending(String command, Map<String, dynamic> args,
       {required String kind, required String asset, required BigInt atoms, required String to,
-      Map<String, dynamic>? history, String? ticker, int? precision}) async {
+      Map<String, dynamic>? history, String? ticker, int? precision, chain.BringPlan? bring}) async {
+    final generation = _gen, tag = _sendTag;
     final store = await _pendingStore();
+    if (generation != _gen) throw const chain.BringRefusal('wallet-changed');
     final rec = <String, dynamic>{
       'id': '${DateTime.now().microsecondsSinceEpoch}-${asset.length > 8 ? asset.substring(0, 8) : asset}',
       'kind': kind, 'asset': asset, 'atoms': atoms.toString(), 'to': to,
       'command': command, 'args': args, 'history': ?history, 'ticker': ?ticker, 'precision': ?precision,
-      'at': DateTime.now().millisecondsSinceEpoch, 'state': 'asking',
+      'at': DateTime.now().millisecondsSinceEpoch, 'state': bring == null ? 'asking' : 'moving',
+      if (bring != null) 'bringWant': '${bring.want}',
+      if (bring != null) 'bringBound': '${bring.margin}',
+      if (bring != null) 'bringUntil': DateTime.now().add(Duration(minutes: bring.minutes)).millisecondsSinceEpoch,
     };
-    final write = stageWriter(store, _sendTag, rec);
+    final write = stageWriter(store, tag, rec);
     try {
-      return await _pay(command, args, true, true, stage: write);
+      if (bring != null) {
+        putPending(store, tag, rec);
+        await _finishMoving(rec, store, tag, generation);
+      }
+      if (generation != _gen) throw const chain.BringRefusal('wallet-changed');
+      return await _pay(command, args, true, true, stage: write,
+        maxSendFee: bring == null ? null : bring.margin - BigInt.parse('${rec['bringFee'] ?? rec['bringBound']}'));
     } finally {
-      dropPending(store, _sendTag, '${rec['id']}');
+      dropPending(store, tag, '${rec['id']}');
       notifyListeners();
     }
+  }
+
+  /// A persisted send waits for credit after one submission, even across restart.
+  Future<void> _finishMoving(Map<String, dynamic> rec, PendingStore store, String tag, int generation) async {
+    try {
+      await _finishMovingChecked(rec, store, tag, generation);
+    } on chain.BringRefusal {
+      rethrow;
+    } catch (_) {
+      throw const chain.BringRefusal(DefaultWords.bringRefused);
+    }
+  }
+
+  Future<void> _finishMovingChecked(Map<String, dynamic> rec, PendingStore store, String tag, int generation) async {
+    void check() { if (generation != _gen || tag != _sendTag) throw const chain.BringRefusal('wallet-changed'); }
+    final asset = '${rec['asset']}';
+    final atoms = BigInt.parse('${rec['atoms']}'), bound = BigInt.parse('${rec['bringBound']}');
+    check();
+    if (rec['bringAsked'] != true) {
+      rec['bringAsked'] = true;
+      putPending(store, tag, rec);
+      try {
+        await bringIn(asset, BigInt.parse('${rec['bringWant']}'), bound, (fee) async {
+          check(); rec['bringFee'] = '$fee'; putPending(store, tag, rec);
+        });
+      } catch (e) {
+        if (rec['bringFee'] == null || e is chain.BringRefusal || LeafRefusal.of(e).kind == 'refused') rethrow;
+        // An unanswered broadcast may have moved the coins. Follow credit, never submit twice.
+      }
+    }
+    final fee = BigInt.parse('${rec['bringFee'] ?? rec['bringBound']}');
+    while (DateTime.now().millisecondsSinceEpoch <= (rec['bringUntil'] as int)) {
+      check();
+      dynamic b;
+      try { b = await run('balance'); } catch (_) { /* Retry transient reads. */ }
+      check();
+      if (b is Map) balance = Map<String, dynamic>.from(b);
+      final a = b is Map ? b['arca'] : null;
+      final v = a is Map ? a[asset] : null;
+      final live = v is Map ? BigInt.tryParse('${v['live']}') ?? BigInt.zero : BigInt.zero;
+      if (live >= atoms) {
+        final args = Map<String, dynamic>.from(rec['args'] as Map);
+        final q = await run('send_quote', args);
+        check();
+        final sendFee = q is Map ? BigInt.tryParse('${q['fee']}') : null;
+        if (sendFee == null || sendFee < BigInt.zero) throw const chain.BringRefusal(DefaultWords.bringRefused);
+        if (fee + sendFee > bound) throw chain.BringFeeMoved(sendFee);
+        return;
+      }
+      try { await run('sync'); } catch (_) { /* Credit may still arrive. */ }
+      check();
+      try { await run('settle_first', {'asset': asset}); } catch (_) { /* Retry next pass. */ }
+      check();
+      await Future<void>.delayed(const Duration(seconds: 2));
+    }
+    throw const chain.BringLate();
   }
 
   /// Whether the same payment (asset, amount, recipient) is written down and not ended: the
@@ -1889,8 +2023,10 @@ class LeafService extends ChangeNotifier {
   Future<void> resumePending() async {
     if (_resumed || !open) return;
     _resumed = true;
+    final generation = _gen, tag = _sendTag;
     final store = await _pendingStore();
-    final got = takePending(store, _sendTag, DateTime.now());
+    if (generation != _gen) return;
+    final got = takePending(store, tag, DateTime.now());
     for (final d in got.dropped) {
       debugPrint('[send] not asked again (${d['why']}): ${d['kind']} ${d['atoms']}');
     }
@@ -1899,7 +2035,10 @@ class LeafService extends ChangeNotifier {
       debugPrint('[send] made after the app was closed while it waited: ${rec['kind']} ${rec['atoms']}');
       final args = Map<String, dynamic>.from((rec['args'] as Map?) ?? const {});
       try {
-        final v = await _pay('${rec['command']}', args, true, true, stage: stageWriter(store, _sendTag, rec));
+        if (rec['state'] == 'moving') await _finishMoving(rec, store, tag, generation);
+        if (generation != _gen) return;
+        final v = await _pay('${rec['command']}', args, true, true, stage: stageWriter(store, tag, rec),
+          maxSendFee: rec['bringBound'] == null ? null : BigInt.parse('${rec['bringBound']}') - BigInt.parse('${rec['bringFee'] ?? rec['bringBound']}'));
         final h = rec['history'];
         if (h is Map && !offboardAlready(v)) {
           final id = v is Map && v['offboard'] != null ? '${v['offboard']}' : null;
@@ -1907,9 +2046,9 @@ class LeafService extends ChangeNotifier {
         }
       } catch (e) {
         debugPrint('[send] the payment made after the app was closed was refused: $e');
-        noteEnd(store, _sendTag, rec, 'refused', DateTime.now());
+        noteEnd(store, tag, rec, 'refused', DateTime.now());
       } finally {
-        dropPending(store, _sendTag, '${rec['id']}');
+        dropPending(store, tag, '${rec['id']}');
         notifyListeners();
       }
     }
@@ -2656,6 +2795,7 @@ Future<dynamic> payThroughRelease(
     try {
       return await run(command, args);
     } catch (e) {
+      if (e is chain.BringRefusal) rethrow;
       final r = LeafRefusal.of(e);
       if (notLiveRefusal(r) && kNotLiveEvery * notLive < kNotLiveFor) {
         notLive++;

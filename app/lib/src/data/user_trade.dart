@@ -19,6 +19,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'btc_lightning.dart';
+import 'user_onchain.dart';
 import 'restricted_engine.dart';
 import 'restricted_composed.dart';
 import 'restricted_trade.dart';
@@ -276,7 +277,7 @@ bool spentElsewhere(Object e, List? held) {
 }
 
 /// What a trade priced again has paid already, in the asset paid: a cancel's respend margins.
-BigInt paidAlready(Map r) => _big(r['cancelFees']);
+BigInt paidAlready(Map r) => _big(r['cancelFees']) + _big(r['bringFee']);
 
 /// Words a default screen must never show. Lower case; matched as whole words.
 const List<String> kUserModeForbiddenWords = [
@@ -407,6 +408,8 @@ class UserWords {
   static const priceMoved = 'The price moved. Here is the new one.';
   // What is paid waits for the network to settle it first, and the wallet has not said how long: the
   // trade goes ahead by itself after, and no time is promised until the wallet says one.
+  static const atMost = 'at most';
+  static String bringIn(int n) => n <= 1 ? 'Goes through in about a minute' : 'Goes through within about $n minutes';
   static const settling = 'Goes through by itself once what you pay is ready';
   // A ticket accepted before what it pays is settled: the book's price now, and the least it goes for
   // once settled, its fees taken; less than that and it comes back.
@@ -414,6 +417,9 @@ class UserWords {
   static String goesThrough(int minutes) => minutes <= 1 ? 'Goes through in about a minute' : 'Goes through within about $minutes minutes';
   static const goesThroughLate = 'Taking longer than usual: this goes ahead by itself, or is returned with nothing traded';
   // A trade that waited for its coins past the most it was to wait.
+  static String chainDust(String pay) => 'This $pay arrived in too small an amount to trade yet. You can send it, and once more arrives you can trade it.';
+  static String chainStays(String pay) => 'Nobody offers to trade this $pay now. You can send it.';
+  static const returnedRefused = 'Returned: nothing traded, and your money stays in your wallet. You can send it to an address.';
   static const returnedLate = 'Returned: nothing traded. It took too long to get ready.';
   static const sent = 'Sent';
   static const settled = 'Settled';
@@ -517,11 +523,16 @@ class UserWords {
     btcMore(2),
     priceMoved,
     settling,
+    bringIn(5),
+    atMost,
     atLeast('1 YT'),
     goesThrough(1),
     goesThrough(6),
     goesThroughLate,
     returnedLate,
+    returnedRefused,
+    chainDust('XT'),
+    chainStays('XT'),
     sent,
     settled,
     waitingOther(1),
@@ -575,11 +586,14 @@ String? tradeStateWord(Map r, int nowMs) {
   if (st == 'returned' && r['whyKind'] == 'lapsed') return UserWords.returnedLapsed;
   if (st == 'returned' && r['whyKind'] == 'moved') return UserWords.returnedMoved;
   if (st == 'returned' && r['whyKind'] == 'gone') return UserWords.returnedGone;
+  if (st == 'returned' && r['whyKind'] == 'refused') return UserWords.returnedRefused;
   if (st == 'returned' && r['whyKind'] == 'late') return UserWords.returnedLate;
   // Confirmed, and what it pays being settled first: it goes ahead by itself once through, within
   // the wait the library last said (`finalBy`), and past that by [kSettleLateMs], that it takes
   // longer; before the library has said, no time.
   if (st == 'settling') {
+    final blocks = r['ticket'] is Map ? (r['ticket'] as Map)['bringBlocks'] : null;
+    if (blocks is num) return UserWords.btcMore(blocks.toInt());
     final by = (r['finalBy'] as num?)?.toInt();
     if (by == null) return UserWords.settling;
     return nowMs > by + kSettleLateMs ? UserWords.goesThroughLate : UserWords.goesThrough(math.max(1, ((by - nowMs) / 60000).ceil()));
@@ -662,7 +676,7 @@ String costLine(List<Map<String, dynamic>> fees, String Function(String asset, B
   final order = per.keys.toList()..sort((a, b) => a == payAsset ? -1 : (b == payAsset ? 1 : 0));
   final parts = order.map((a) => fmt(a, per[a]!)).toList();
   final joined = parts.length > 1 ? '${parts.sublist(0, parts.length - 1).join(', ')} and ${parts.last}' : parts.first;
-  return '${UserWords.fees} $joined, ${UserWords.included}';
+  return '${UserWords.fees} ${fees.any((f) => f['most'] == true) ? '${UserWords.atMost} ' : ''}$joined, ${UserWords.included}';
 }
 
 /// The pickers' order: BTC first whatever is held, then what is held, then the rest.
@@ -937,6 +951,8 @@ class Ticket {
     this.minutes,
     this.via,
     this.keep,
+    this.bringMinutes,
+    this.bringBlocks,
   });
   final String payAsset, receiveAsset, source;
   final BigInt amountIn, amountOut;
@@ -952,13 +968,14 @@ class Ticket {
   final int? minutes;
   final String? via;
   final BigInt? keep;
+  final int? bringMinutes, bringBlocks;
   bool get indicative => about != null;
   Map<String, dynamic> toJson() => {
     'payAsset': payAsset,
     'receiveAsset': receiveAsset,
     'amountIn': '$amountIn',
     'amountOut': '$amountOut',
-    'fees': fees.map((f) => {'asset': f['asset'], 'atoms': '${f['atoms']}'}).toList(),
+    'fees': fees.map((f) => {'asset': f['asset'], 'atoms': '${f['atoms']}', if (f['most'] == true) 'most': true}).toList(),
     'source': source,
     if (upTo != null) 'upTo': '$upTo',
     if (asked != null) 'asked': '$asked',
@@ -968,6 +985,8 @@ class Ticket {
     if (minutes != null) 'minutes': minutes,
     if (via != null) 'via': via,
     if (keep != null) 'keep': '$keep',
+    if (bringMinutes != null) 'bringMinutes': bringMinutes,
+    if (bringBlocks != null) 'bringBlocks': bringBlocks,
   };
   static Ticket fromJson(Map j) => Ticket(
     payAsset: '${j['payAsset']}',
@@ -983,6 +1002,8 @@ class Ticket {
     minutes: (j['minutes'] as num?)?.toInt(),
     via: j['via'] as String?,
     keep: j['keep'] == null ? null : _big(j['keep']),
+    bringMinutes: (j['bringMinutes'] as num?)?.toInt(),
+    bringBlocks: (j['bringBlocks'] as num?)?.toInt(),
   );
 }
 
@@ -1053,6 +1074,9 @@ class UserTradeDeps {
     required this.read,
     required this.write,
     this.restricted,
+    this.chain,
+    this.bringIn,
+    this.current,
     this.relayFills,
     this.btc,
     this.btcRail,
@@ -1063,6 +1087,7 @@ class UserTradeDeps {
     this.release,
     this.anchorDepth,
     this.btcAtAddress,
+    this.btcArriving,
     this.btcMove,
     this.btcMoveBlocks,
     this.btcOnlyFirmMs,
@@ -1077,6 +1102,9 @@ class UserTradeDeps {
        now = now ?? (() => DateTime.now().millisecondsSinceEpoch),
        log = log ?? ((_) {}),
        sleep = sleep ?? ((ms) => Future.delayed(Duration(milliseconds: ms)));
+  final Future<ChainMoney?> Function(String)? chain;
+  final Future<BigInt> Function(String, BigInt, BigInt, Future<void> Function(BigInt))? bringIn;
+  final bool Function()? current;
   final RestrictedHost? restricted;
   final Future<dynamic> Function(String command, Map<String, dynamic> args) run;
   final Future<Map<String, dynamic>> Function(String url, {Map<String, dynamic>? post}) fetchJson;
@@ -1123,6 +1151,7 @@ class UserTradeDeps {
   /// with the Bitcoin blocks such a move waits for. All optional: without them BTC at the address
   /// counts for nothing here.
   final Future<BigInt> Function()? btcAtAddress;
+  final BigInt Function()? btcArriving;
   final void Function(BigInt sats)? btcMove;
   final int Function()? btcMoveBlocks;
 
@@ -1205,6 +1234,7 @@ class UserTradeEngine {
   Future<dynamic> _run(String cmd, [Map<String, dynamic> args = const {}]) async {
     // The engine's reads come in bursts (a quote asks several candidates at once): each may answer
     // from the library's look at the chain a moment old, rather than every one looking again.
+    if (d.current?.call() == false) throw const BringRefusal('wallet-changed');
     final a = kSharedViewReads.contains(cmd) ? {...args, 'shared_view': true} : args;
     for (var i = 0; ; i++) {
       final t0 = d.now();
@@ -2078,6 +2108,42 @@ class UserTradeEngine {
   /// the asking (the BTC desk alone, [kBtcOnlyFirmMs]); a late answer is let go of. The web wallet's
   /// `quote`.
   Future<QuoteResult> quote({required String pay, required String receive, required BigInt amount}) async {
+    if (d.current?.call() == false) throw const BringRefusal('wallet-changed');
+    // Restricted trading retains its own admission and routing rules.
+    if (d.chain != null && d.bringIn != null &&
+        !(d.restricted?.isRestricted(pay) ?? false) && !(d.restricted?.isRestricted(receive) ?? false)) {
+      final tree = pay == kUserBtc ? await _btcHave() : (await _spendableForQuote())[pay] ?? BigInt.zero;
+      if (pay == kUserBtc && tree < amount && (d.btcArriving?.call() ?? BigInt.zero) > BigInt.zero) {
+        return QuoteResult.no('btc-moving', moving: true);
+      }
+      final chain = tree >= amount ? null : await (() async {
+        try { return await d.chain!(pay); } catch (_) { return null; }
+      })();
+      if (chain != null) {
+        final held = await _heldNow(pay);
+        final plan = bringPlan(amount: amount, tree: tree, chain: chain);
+        if (plan != null) {
+          final net = amount - plan.margin;
+          if (net <= BigInt.zero) return QuoteResult.no('too-small');
+          final e = await estimate(pay: pay, receive: receive, payAtoms: net);
+          if (!e.ok) return QuoteResult.no(e.why ?? 'not-offered', again: e.again);
+          final fees = <Map<String, dynamic>>[{'asset': pay, 'atoms': plan.margin, 'most': true}];
+          final t = Ticket(payAsset: pay, receiveAsset: receive, amountIn: amount, amountOut: e.receive!,
+            fees: fees, source: 'settling', asked: amount, about: e.receive, bringMinutes: plan.minutes, bringBlocks: chain.blocks,
+            finalBy: d.now() + plan.minutes * 60000);
+          final entry = BookEntry(source: 'settling', id: 'bring-in', rateNum: BigInt.one, rateDen: BigInt.one,
+            maxReceive: e.receive!, minReceive: BigInt.one, lot: BigInt.zero, raw: const {});
+          return QuoteResult.ok(t, Candidate(source: 'settling', id: 'bring-in', entry: entry,
+            receive: e.receive!, give: amount, fees: fees, settle: {'bringWant': '${plan.want}',
+              'bringBound': '${plan.margin}', 'settleMost': plan.minutes * 60000, 'finalBy': t.finalBy}));
+        }
+        if (tree < amount && held >= amount) {
+          if (chain.stays != null) return QuoteResult.no(chain.stays == 'dust' ? 'chain-dust' : 'chain-stays');
+          final most = tree + chain.movable - chain.margin;
+          return QuoteResult.no('own-short', most: most > BigInt.zero ? most : BigInt.zero);
+        }
+      }
+    }
     var q = await restrictedQuote(d.restricted, pay: pay, receive: receive, amount: amount) ?? await _quote(pay: pay, receive: receive, amount: amount);
     if (pay == kUserBtc && q.why == 'btc-route' && d.restricted != null) {
       q = await composedQuote(d.restricted!, receive: receive, vias: q.card?.choices ?? [],
@@ -2176,6 +2242,49 @@ class UserTradeEngine {
   /// words when it moved, or when it waited past its bound (`settleMost`, else [kSettleMostMs]). The
   /// web wallet's advanceSettling.
   Future<Map<String, dynamic>> _advanceSettling(Map<String, dynamic> rec) async {
+    if (d.current?.call() == false) throw const BringRefusal('wallet-changed');
+    if (rec['bringWant'] != null && rec['bringAsked'] != true) {
+      // Persist before submission: restart follows credit and never submits a second move.
+      rec['bringAsked'] = true;
+      await _put(rec);
+      try {
+        if (d.current?.call() == false) throw const BringRefusal('wallet-changed');
+        if (d.bringIn == null) throw const BringRefusal('unavailable');
+        await d.bringIn!('${(rec['ticket'] as Map)['payAsset']}', _big(rec['bringWant']), _big(rec['bringBound']), (fee) async {
+          rec['bringFee'] = '$fee';
+          await _put(rec);
+        });
+      } catch (e) {
+        if (rec['bringFee'] == null || e is BringRefusal || refusalMessage(e).startsWith('refused')) {
+          rec['state'] = 'returned'; rec['whyKind'] = 'refused'; rec['returnedAt'] = d.now(); rec['error'] = '$e';
+          return _put(rec);
+        }
+        d.log('[user trade] bring-in awaiting credit: $e');
+      }
+      return rec;
+    }
+    if (rec['bringWant'] != null && (rec['ticket'] as Map)['payAsset'] == kUserBtc) {
+      final since = rec['settleSince'] as int, most = rec['settleMost'] as int;
+      final need = _big((rec['ticket'] as Map)['amountIn']) - paidAlready(rec);
+      if (await _btcHave() >= need) return _repriceWithin(rec, most, since);
+      if (d.now() - since > most) {
+        rec['state'] = 'returned'; rec['whyKind'] = 'late'; rec['returnedAt'] = d.now();
+        return _put(rec);
+      }
+      return rec;
+    }
+    if (rec['bringWant'] != null) {
+      final b = await _run('balance');
+      final a = b is Map ? b['arca'] : null;
+      final p = '${(rec['ticket'] as Map)['payAsset']}';
+      final v = a is Map ? a[p] : null;
+      final live = v is Map ? _big(v['live']) : BigInt.zero;
+      final need = _big((rec['ticket'] as Map)['amountIn']) - paidAlready(rec);
+      if (live < need && d.now() - (rec['settleSince'] as int) <= (rec['settleMost'] as int)) {
+        await _syncShared();
+        return rec;
+      }
+    }
     final since = ((rec['settleSince'] ?? rec['at']) as num?)?.toInt() ?? d.now();
     Future<Map<String, dynamic>> late() async {
       final stored = (await records()).where((r) => r['id'] == rec['id']).firstOrNull;
@@ -2445,6 +2554,7 @@ class UserTradeEngine {
   /// what it paid already ([paidAlready]) is counted in what it pays and in its fees.
   Future<Map<String, dynamic>> confirm(Candidate c, Ticket t, {void Function(String id)? started, Map<String, dynamic>? prior, Map<String, dynamic>? extra}) async {
     // What the wallet can pay changes with this trade: the next quote reads it afresh.
+    if (d.current?.call() == false) throw const BringRefusal('wallet-changed');
     _holdings = null;
     final id = extra?['id'] as String? ?? (prior != null ? '${prior['id']}' : '${d.now()}-${d.now().hashCode.toRadixString(16)}${(await records()).length}');
     final tj = t.toJson();
@@ -2472,13 +2582,15 @@ class UserTradeEngine {
         'accepted': tj,
         'settledFirst': true,
         'settleCoins': st['coins'] ?? const [],
+        if (st['bringWant'] != null) 'bringWant': st['bringWant'],
+        if (st['bringBound'] != null) 'bringBound': st['bringBound'],
         'settleSince': d.now(),
         'finalBy': st['finalBy'],
         'finalStep': st['finalStep'],
         if (st['settleMost'] != null) 'settleMost': st['settleMost'],
       });
       started?.call(id);
-      unawaited(_settleAsk(rec).then((_) {}, onError: (Object e) => d.log('[user trade] settle_first: $e')));
+      if (rec['bringWant'] == null) unawaited(_settleAsk(rec).then((_) {}, onError: (Object e) => d.log('[user trade] settle_first: $e')));
       return rec;
     }
     final cf = prior != null ? paidAlready(prior) : BigInt.zero;
@@ -2502,6 +2614,7 @@ class UserTradeEngine {
         if (prior?['settleMost'] != null) 'settleMost': prior!['settleMost'],
         if (prior?['gave'] != null) 'gave': prior!['gave'],
         if (prior?['cancelFees'] != null) 'cancelFees': prior!['cancelFees'],
+        if (prior?['bringFee'] != null) 'bringFee': prior!['bringFee'],
       });
     } catch (_) {
       _confirmingNow.remove(id);
@@ -3038,12 +3151,12 @@ class UserTradeEngine {
     final state = rec['state'];
     // Priced for at most one received atom's price above what the ticket pays, so the maker's
     // rounding gives the same ticket at the same price.
-    final aIn = _big(accepted['amountIn']), aOut = _big(accepted['amountOut']);
+    final aIn = _big(accepted['amountIn']) - _big(rec['bringFee']), aOut = _big(accepted['amountOut']);
     final step = aOut > BigInt.zero ? _ceilDiv(aIn, aOut) : BigInt.zero;
     final asked = accepted['asked'] == null ? null : _big(accepted['asked']);
-    final upTo = asked != null && asked < aIn + step ? asked : aIn + step;
+    final upTo = rec['bringFee'] != null ? aIn : (asked != null && asked < aIn + step ? asked : aIn + step);
     bool feesWithin(QuoteResult q) {
-      if (q.choice?.source != 'restricted') return true;
+      if (q.choice?.source != 'restricted' && rec['bringFee'] == null) return true;
       final allowed = <String, BigInt>{}, actual = <String, BigInt>{};
       for (final f in (accepted['fees'] as List? ?? []).whereType<Map>()) {
         final a = '${f['asset']}'; allowed[a] = (allowed[a] ?? BigInt.zero) + _big(f['atoms']);
@@ -3051,7 +3164,8 @@ class UserTradeEngine {
       for (final f in q.ticket!.fees) {
         final a = '${f['asset']}'; actual[a] = (actual[a] ?? BigInt.zero) + _big(f['atoms']);
       }
-      return actual.entries.every((e) => e.value <= (allowed[e.key] ?? BigInt.zero));
+      if (rec['bringFee'] != null) actual[pay] = (actual[pay] ?? BigInt.zero) + _big(rec['bringFee']);
+      return actual.entries.every((e) => (rec['bringFee'] != null && e.key == receive) || e.value <= (allowed[e.key] ?? BigInt.zero));
     }
     bool within(QuoteResult q) =>
         q.ok && feesWithin(q) && q.ticket!.amountOut >= aOut && q.ticket!.amountIn <= upTo && q.ticket!.amountOut * aIn >= aOut * q.ticket!.amountIn;

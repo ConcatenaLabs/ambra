@@ -17,6 +17,7 @@ import 'dart:convert';
 import '../rust/api/ark_btc.dart' as ark;
 import 'ark_btc_service.dart';
 import 'btc_lightning.dart';
+import 'user_onchain.dart';
 
 BigInt _big(Object? v) => v is BigInt ? v : (BigInt.tryParse('${v ?? 0}') ?? BigInt.zero);
 
@@ -32,24 +33,44 @@ abstract class ArkCalls {
 
 /// [ArkCalls] over the Rust core's open ark wallet.
 class CoreArkCalls implements ArkCalls {
-  const CoreArkCalls();
+  const CoreArkCalls({this.current});
+  final bool Function()? current;
+  void _check() {
+    if (current?.call() == false) throw const BringRefusal('wallet-changed');
+  }
   @override
   Future<BigInt> spendable() async {
+    _check();
     await ArkBtcService.instance.refresh();
+    _check();
     return ArkBtcService.instance.spendable;
   }
 
   @override
-  Future<String> invoice(BigInt sats, String description) => ark.arkInvoice(sats: sats, description: description);
+  Future<String> invoice(BigInt sats, String description) {
+    _check();
+    return ark.arkInvoice(sats: sats, description: description);
+  }
   @override
-  Future<String> receiveStatus(String hash, {required bool claim}) => ark.arkReceiveStatus(hash: hash, claim: claim);
+  Future<String> receiveStatus(String hash, {required bool claim}) {
+    _check();
+    return ark.arkReceiveStatus(hash: hash, claim: claim);
+  }
   @override
-  Future<String> pay(String invoice, {BigInt? maxFeeSats, int? maxDelay}) =>
-      ark.arkPay(invoice: invoice, maxFeeSats: maxFeeSats, maxDelay: maxDelay, wait: true);
+  Future<String> pay(String invoice, {BigInt? maxFeeSats, int? maxDelay}) {
+    _check();
+    return ark.arkPay(invoice: invoice, maxFeeSats: maxFeeSats, maxDelay: maxDelay, wait: true);
+  }
   @override
-  Future<String> payStatus(String hash, {required bool drive}) => ark.arkPayStatus(hash: hash, drive: drive);
+  Future<String> payStatus(String hash, {required bool drive}) {
+    _check();
+    return ark.arkPayStatus(hash: hash, drive: drive);
+  }
   @override
-  Future<String> payFee(BigInt sats) => ark.arkPayFee(sats: sats);
+  Future<String> payFee(BigInt sats) {
+    _check();
+    return ark.arkPayFee(sats: sats);
+  }
 }
 
 class ArkBtcLightning implements BtcLightning {

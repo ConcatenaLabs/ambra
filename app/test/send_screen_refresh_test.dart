@@ -16,11 +16,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _InvoiceCore implements RustLibApi {
+  static int fundingReads = 0;
   @override
   dynamic noSuchMethod(Invocation i) {
     if (i.memberName == #crateApiArkBtcArkKindOf) {
       return (i.namedArguments[#destination] as String).toLowerCase().startsWith('lntb') ? 'lightning' : 'onchain';
     }
+    if (i.memberName == #crateApiBtcConfirmed) fundingReads++;
     throw StateError('Unexpected core call: ${i.memberName}');
   }
 }
@@ -44,6 +46,29 @@ void main() {
     };
   });
   tearDown(() { sendSyncForTest = null; sendBtcSyncForTest = null; });
+
+  testWidgets('an invoice with insufficient instant BTC never starts funding', (t) async {
+    await DevMode.instance.loadFor('invoice shortage');
+    await DevMode.instance.set(false);
+    FlutterSecureStorage.setMockInitialValues({'ambra.mnemonic': '${'abandon ' * 11}about'});
+    final ark = ArkBtcService.instance;
+    final oldOpen = ark.open, oldBalance = ark.balance;
+    addTearDown(() { ark.open = oldOpen; ark.balance = oldBalance; });
+    ark.open = true;
+    ark.balance = {'spendable': '0'};
+    _InvoiceCore.fundingReads = 0;
+    await t.pumpWidget(const MaterialApp(home: Scaffold(body: SendTab())));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField).at(0), 'lntb10u1example');
+    await t.enterText(find.byType(TextField).at(1), '0.00001');
+    await t.ensureVisible(find.byKey(const Key('send-review')));
+    await t.tap(find.byKey(const Key('send-review')));
+    await t.pumpAndSettle();
+    expect(find.text(DefaultWords.btcUpTo('0')), findsOneWidget);
+    expect(find.byKey(const Key('send-btc-confirm')), findsNothing);
+    expect(_InvoiceCore.fundingReads, 0);
+    await t.pumpWidget(const SizedBox());
+  });
 
   for (final dev in [false, true]) {
     for (final code in [false, true]) {
