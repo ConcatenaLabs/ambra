@@ -30,6 +30,8 @@ pub mod staking;
 
 /// Max on the Send screen: the coins behind its figure, drained with no change.
 pub mod send_max;
+/// The kit's BTC at the shared address, confirmed coins only: what a board of the Bitcoin ark spends.
+pub mod btc_confirmed;
 
 /// Contract spends under the five-point rule, through the kit's contract engine.
 pub mod contracts;

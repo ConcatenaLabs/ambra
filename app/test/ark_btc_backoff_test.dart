@@ -4,6 +4,10 @@ import 'package:ambra/src/data/ark_btc_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  // What the ark can pay: everything spendable, for no fee (the move's sizing is ark_move_fee_test.dart's).
+  // Each move below is priced with no fee too (`overFee`).
+  final room = (max: BigInt.from(100), fee: BigInt.zero, spendable: BigInt.from(100), min: BigInt.one);
+
   setUp(() {
     final service = ArkBtcService.instance;
     final boards = service.boardsMade;
@@ -19,7 +23,7 @@ void main() {
     service.open = true;
     service.balance = {'spendable': '100'};
     final pending = Completer<void>();
-    final moving = service.holdTick(excess: BigInt.one, moveOut: (_) => pending.future);
+    final moving = service.holdTick(excess: BigInt.one, overFee: BigInt.zero, room: room, moveOut: (_) => pending.future);
     await service.holdTick(excess: BigInt.zero, moveOut: (_) async => fail('busy move ran'));
     expect(service.moveRetryDelay, Duration.zero);
     service.open = false;
@@ -34,11 +38,11 @@ void main() {
     service.open = true;
     service.balance = {'spendable': '100'};
     final now = DateTime(2026);
-    await service.holdTick(now: now, excess: BigInt.one,
+    await service.holdTick(now: now, excess: BigInt.one, overFee: BigInt.zero, room: room,
         moveOut: (_) async => throw StateError('refused'));
     final pending = Completer<void>();
     final moving = service.holdTick(now: now.add(const Duration(minutes: 2)),
-        excess: BigInt.one, moveOut: (_) => pending.future);
+        excess: BigInt.one, overFee: BigInt.zero, room: room, moveOut: (_) => pending.future);
     await service.holdTick(now: now.add(const Duration(minutes: 2)),
         excess: BigInt.zero, moveOut: (_) async => fail('busy move ran'));
     expect(service.moveRetryDelay, const Duration(minutes: 2));
@@ -58,11 +62,11 @@ void main() {
       throw StateError('refused');
     }
     for (final minutes in [2, 4, 8, 16, 32, 60, 60]) {
-      await service.holdTick(now: now, excess: BigInt.one, moveOut: refuse);
+      await service.holdTick(now: now, excess: BigInt.one, overFee: BigInt.zero, room: room, moveOut: refuse);
       final count = calls;
       expect(service.moveRetryDelay, Duration(minutes: minutes));
       await service.holdTick(force: true, now: now.add(Duration(minutes: minutes) - const Duration(milliseconds: 1)),
-          excess: BigInt.one, moveOut: refuse);
+          excess: BigInt.one, overFee: BigInt.zero, room: room, moveOut: refuse);
       expect(calls, count);
       now = now.add(Duration(minutes: minutes));
     }
@@ -77,11 +81,11 @@ void main() {
     service.balance = {'spendable': '100'};
     var now = DateTime(2026);
     Future<void> refuse(BigInt _) async => throw StateError('refused');
-    Future<void> fail() => service.holdTick(now: now, excess: BigInt.one, moveOut: refuse);
+    Future<void> fail() => service.holdTick(now: now, excess: BigInt.one, overFee: BigInt.zero, room: room, moveOut: refuse);
     await fail();
     expect(service.moveRetryDelay, const Duration(minutes: 2));
     now = now.add(const Duration(minutes: 2));
-    await service.holdTick(now: now, excess: BigInt.one, moveOut: (_) async {});
+    await service.holdTick(now: now, excess: BigInt.one, overFee: BigInt.zero, room: room, moveOut: (_) async {});
     expect(service.moveRetryDelay, Duration.zero);
     now = now.add(const Duration(minutes: 2));
     await fail();

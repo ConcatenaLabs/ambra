@@ -102,6 +102,21 @@ pub fn ark_pay(invoice: String, max_fee_sats: Option<u64>, max_delay: Option<u32
     text(ark_btc::pay(&invoice, max_fee_sats, max_delay, wait))
 }
 
+/// What paying `sats` out of the ark to the Bitcoin address `destination` costs
+/// now, the fee on top of the amount: `{fee, gross, vtxos}` (`vtxos`: the ark's
+/// coins that would pay it, 0 when it cannot now and the fee is Bark's ceiling).
+pub fn ark_offboard_fee(destination: String, sats: u64) -> Result<String> {
+    text(ark_btc::offboard_fee(&destination, sats))
+}
+
+/// The most the ark can pay the Bitcoin address `destination` now, its own fee
+/// paid out of what one offboard can draw on: `{max, fee, spendable, reach,
+/// min}` in sats (`reach`: what one offboard can draw on of what is spendable;
+/// `min`: the least the address takes).
+pub fn ark_offboard_max(destination: String) -> Result<String> {
+    text(ark_btc::offboard_max(&destination))
+}
+
 /// A payment's state under `hash` (`drive`: asked of the server first):
 /// `{state: none|pending|complete, preimage?}`.
 pub fn ark_pay_status(hash: String, drive: bool) -> Result<String> {

@@ -31,7 +31,7 @@ Future<String> leavesJoin({
 );
 
 /// Opens the leaf wallet of `mnemonic` and keeps it open; one already open
-/// with this mnemonic is kept. `node_password` empty when the node needs none.
+/// with this mnemonic is reopened. `node_password` empty when the node needs none.
 Future<void> leavesOpen({
   required String dir,
   required String mnemonic,
@@ -50,7 +50,7 @@ Future<String> leavesRun({required String command, required String argsJson}) =>
       argsJson: argsJson,
     );
 
-/// Closes the open wallet.
+/// Closes the open wallet synchronously. UI recovery uses the async command worker.
 void leavesClose() => RustLib.instance.api.crateApiLeavesLeavesClose();
 
 /// Whether a leaf wallet is open in this process.
