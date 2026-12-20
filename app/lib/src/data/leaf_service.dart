@@ -507,8 +507,10 @@ class LeafService extends ChangeNotifier {
   /// A person's ask that comes while the wallet restores waits for it, then goes on; while the
   /// operator does not answer, or once the restore has run far too long, it ends at once in words
   /// that say nothing moved.
-  Future<void> _waitRestored() async {
+  /// An ask that can end meanwhile ([payCancellable]) ends here at once when [cancelled] says so.
+  Future<void> _waitRestored([bool Function()? cancelled]) async {
     while (restoring != null) {
+      if (cancelled?.call() ?? false) throw payEnded();
       final r = restoring!;
       if (r.stalled != null) throw LeafRefusal('refused', DefaultWords.findingStalledPay, plain: true);
       if (r.slow == 'long') throw LeafRefusal('refused', DefaultWords.findingLongPay, plain: true);
@@ -1228,12 +1230,19 @@ class LeafService extends ChangeNotifier {
 
   /// Runs one of the library's commands and answers its `result`. Throws a
   /// [LeafRefusal] in the library's words.
-  Future<dynamic> run(String command, [Map<String, dynamic> args = const {}]) async {
+  Future<dynamic> run(String command, [Map<String, dynamic> args = const {}]) => _run(command, args);
+
+  Future<dynamic> runCancellable(String command, Map<String, dynamic> args, bool Function() cancelled) =>
+      _run(command, args, cancelled: cancelled);
+
+  /// [run]; with [cancelled], a command still waiting for the one before it is never made once
+  /// [cancelled] says its ask ended ([payEnded]).
+  Future<dynamic> _run(String command, Map<String, dynamic> args, {bool Function()? cancelled}) async {
     if (!open) throw LeafRefusal('refused', 'the leaf wallet is not open');
     _running++;
     final t0 = DateTime.now();
     try {
-      final out = jsonDecode(await _nativeCommand(command, jsonEncode(args)));
+      final out = jsonDecode(await _nativeCommand(command, jsonEncode(args), cancelled: cancelled));
       // A command over ten seconds says where its time went (the library's own costs), so a slow
       // phone can be read from its log.
       final ms = DateTime.now().difference(t0).inMilliseconds;
@@ -1246,8 +1255,9 @@ class LeafService extends ChangeNotifier {
       await _readForCatchUp(command, result);
       return result;
     } catch (e) {
-      // Every sync is an attempt at the catch-up a wait holds, one that throws too.
-      if (command == 'sync') await _catchUpCounted();
+      // Every sync is an attempt at the catch-up a wait holds, one that throws too (one never made
+      // because its ask ended is none).
+      if (command == 'sync' && !payEndedRefusal(e)) await _catchUpCounted();
       // A command refused after holding the library over ten seconds is named as one that
       // answered is: a refusal holds every command behind it just as long.
       final ms = DateTime.now().difference(t0).inMilliseconds;
@@ -1299,12 +1309,14 @@ class LeafService extends ChangeNotifier {
     await leaves.leavesRun(command: '__ambra_close', argsJson: dir != null && mnemonic != null ? jsonEncode({'dir': dir, 'mnemonic': mnemonic}) : '{}');
   }
 
-  Future<String> _nativeCommand(String command, String argsJson) {
+  Future<String> _nativeCommand(String command, String argsJson, {bool Function()? cancelled}) {
     final gen = _gen;
     final previous = _commandTail;
     final work = () async {
       if (previous != null) await previous;
       if (gen != _gen) throw LeafRefusal('refused', 'The wallet was closed.');
+      // An ask that ended while this command waited for the one before it: never made.
+      if (cancelled?.call() ?? false) throw payEnded();
       final watch = Stopwatch()..start();
       var outcome = 'error';
       var started = false;
@@ -1315,6 +1327,7 @@ class LeafService extends ChangeNotifier {
           final password = _sessionNodePassword ?? '';
           final dir = await dataDir();
           if (gen != _gen) throw LeafRefusal('refused', 'The wallet was closed.');
+          if (cancelled?.call() ?? false) throw payEnded();
           _openGen = gen;
           if (debugReopen != null) {
             await debugReopen!();
@@ -1332,6 +1345,7 @@ class LeafService extends ChangeNotifier {
           }
           _needsReopen = false;
         }
+        if (cancelled?.call() ?? false) throw payEnded();
         started = true;
         final result = await (debugLibrary ?? _library)(command, argsJson);
         outcome = 'ok';
@@ -1821,11 +1835,21 @@ class LeafService extends ChangeNotifier {
   Future<dynamic> pay(String command, [Map<String, dynamic> args = const {}, bool plain = false, bool person = true]) =>
       _pay(command, args, plain, person);
 
+  /// [pay] for an ask that can end before it is made (a site's request, which ends when the wallet
+  /// locks or another opens, or the site is forgotten or disconnects): [cancelled] is read before
+  /// the library is asked anything, after the wait for the wallet's restore and after every wait for
+  /// a round, and right before each command leaves the queue of the library's commands; once it says
+  /// the ask ended nothing more is asked of the library: it is refused with [kPayEnded] (code
+  /// `ended`). A command the library was already asked is never undone: its answer is returned as it
+  /// came, so what it moved is counted.
+  Future<dynamic> payCancellable(String command, Map<String, dynamic> args, {required bool Function() cancelled, bool plain = true}) =>
+      _pay(command, args, plain, true, cancelled: cancelled);
+
   /// [pay], with each stage of the payment written by [stage] before the library is asked:
   /// 'asking' while it is asked (it may sign), 'waiting' while it waits for a round (nothing
   /// signed). [payPending] keeps them, so an app closed meanwhile makes the payment once.
   Future<dynamic> _pay(String command, Map<String, dynamic> args, bool plain, bool person,
-      {void Function(String stage)? stage, BigInt? maxSendFee}) async {
+      {void Function(String stage)? stage, BigInt? maxSendFee, bool Function()? cancelled}) async {
     // Whether this command holds the wallet's own reads and upkeep off (`_asking`). It does while
     // the library works for the person, and not while the command waits for a round to free the
     // planned coins it needs (up to hours): the wallet then goes on reading its mailbox and its
@@ -1833,16 +1857,18 @@ class LeafService extends ChangeNotifier {
     // round came (ambra#244).
     final generation = _gen;
     Future<dynamic> pinned(String cmd, [Map<String, dynamic> a = const {}]) async {
+      if (cancelled?.call() ?? false) throw payEnded();
       if (generation != _gen) throw const chain.BringRefusal('wallet-changed');
       // A retry after settlement rechecks the accepted ceiling immediately before sending.
       if (cmd == 'send' && maxSendFee != null) {
-        final q = await run('send_quote', a);
+        final q = await (cancelled == null ? run('send_quote', a) : _run('send_quote', a, cancelled: cancelled));
+        if (cancelled?.call() ?? false) throw payEnded();
         if (generation != _gen) throw const chain.BringRefusal('wallet-changed');
         final fee = q is Map ? BigInt.tryParse('${q['fee']}') : null;
         if (fee == null || fee < BigInt.zero) throw const chain.BringRefusal(DefaultWords.bringRefused);
         if (fee > maxSendFee) throw chain.BringFeeMoved(fee);
       }
-      return run(cmd, a);
+      return cancelled == null ? run(cmd, a) : _run(cmd, a, cancelled: cancelled);
     }
     var holding = false;
     void hold(bool on) {
@@ -1852,12 +1878,14 @@ class LeafService extends ChangeNotifier {
     }
     hold(true);
     try {
-      if (person) await _waitRestored();
+      if (person) await _waitRestored(cancelled);
+      if (cancelled?.call() ?? false) throw payEnded();
       stage?.call('asking');
       return await payThroughRelease(
         command,
         args,
         run: pinned,
+        cancelled: cancelled,
         synced: (v) async {
           lastSync = DateTime.now();
           _mailReadAt = lastSync;
@@ -2563,6 +2591,16 @@ const kReleaseTries = 3;
 const kReleaseTimeout =
     'the next round did not free the coins this payment needs in time; nothing was paid, and the payment can be asked again';
 
+/// The refusal when what asked for a payment ended before it was made ([LeafService.payCancellable]):
+/// nothing more was asked of the library.
+const kPayEnded = 'the request ended before this payment was made; nothing more was asked, and nothing was paid';
+
+/// [kPayEnded] as a refusal (code `ended`).
+LeafRefusal payEnded() => LeafRefusal('refused', kPayEnded, code: 'ended', plain: true);
+
+/// Whether [e] is [payEnded]'s refusal.
+bool payEndedRefusal(Object e) => e is LeafRefusal && e.code == 'ended' && e.message == kPayEnded;
+
 /// `care`'s arguments: the scan reaches 20 past the kit wallet's next receive index, so a
 /// claim named by any address the wallet handed out is found (the leaf wallet's own
 /// index counter is separate from the kit's). Its planning reach is the library's own: a
@@ -2738,6 +2776,9 @@ List<String> inRoundCoins(List<dynamic> coins, String? asset) => [
 /// [DefaultWords.settleGaveUp]. Every other answer and refusal is the library's, untouched.
 /// [onWait] hears each wait start (a [ReleaseWait]), its told time move, and end (null); [synced]
 /// each sync's answer. The web wallet's `paying` (leaves.js).
+/// [cancelled], when given, is read before every command asked of the library (the payment first
+/// and every time it is asked again, and each step of a wait): once it says the ask ended, nothing
+/// more is asked and [payEnded] is thrown. What the library already answered stands.
 Future<dynamic> payThroughRelease(
   String command,
   Map<String, dynamic> args, {
@@ -2750,10 +2791,22 @@ Future<dynamic> payThroughRelease(
   Duration roundPoll = kRoundPoll,
   Duration wait = kReleaseWait,
   int tries = kReleaseTries,
+  bool Function()? cancelled,
 }) async {
   final clock = now ?? DateTime.now;
   final pause = sleep ?? (d) => Future<void>.delayed(d);
+  // Read outside every catch below: an ended ask is never taken for a refusal to wait out.
+  void unlessEnded() {
+    if (cancelled?.call() ?? false) throw payEnded();
+  }
+
+  Future<dynamic> step(String c, Map<String, dynamic> a) {
+    unlessEnded();
+    return run(c, a);
+  }
+
   Future<void> sync() async {
+    unlessEnded();
     try {
       final v = await run('sync', const {});
       await synced?.call(v);
@@ -2761,6 +2814,7 @@ Future<dynamic> payThroughRelease(
   }
 
   Future<List<dynamic>?> coinsNow() async {
+    unlessEnded();
     try {
       return (await run('coins', const {}) as List?) ?? const [];
     } catch (_) {
@@ -2792,6 +2846,7 @@ Future<dynamic> payThroughRelease(
 
   var notLive = 0;
   for (var i = 0;; i++) {
+    unlessEnded();
     try {
       return await run(command, args);
     } catch (e) {
@@ -2815,7 +2870,7 @@ Future<dynamic> payThroughRelease(
           final until = clock().add(wait);
           for (var first = true;; first = false) {
             if (!first) await sync();
-            final v = await run('settle_first', ask);
+            final v = await step('settle_first', ask);
             final n = nextFinalBy(w.finalBy, v is Map ? v : null, clock());
             if (n != w.finalBy) {
               w.finalBy = n;
@@ -2833,8 +2888,8 @@ Future<dynamic> payThroughRelease(
       if (r.kind == 'in_channel' && r.close.isNotEmpty && i < tries) {
         final close = r.close;
         await waiting(ReleaseWait(command: command, coins: close, asset: r.asset, since: clock(), why: 'channel'), () async {
-          final q = await run('quote', {'leaves': close});
-          await run('participate', {'leaves': close, 'shown': (q as Map)['coins']});
+          final q = await step('quote', {'leaves': close});
+          await step('participate', {'leaves': close, 'shown': (q as Map)['coins']});
           await released(close);
         });
         continue;
@@ -2846,8 +2901,8 @@ Future<dynamic> payThroughRelease(
         ];
         if (live.isEmpty) throw r;
         await waiting(ReleaseWait(command: command, coins: live, asset: payAsset, since: clock(), why: 'depth'), () async {
-          final q = await run('quote', {'leaves': live});
-          await run('participate', {'leaves': live, 'shown': (q as Map)['coins']});
+          final q = await step('quote', {'leaves': live});
+          await step('participate', {'leaves': live, 'shown': (q as Map)['coins']});
           await released(live);
         });
         continue;
@@ -2873,7 +2928,7 @@ Future<dynamic> payThroughRelease(
       }
       if (r.kind != 'planned' || r.release.isEmpty || i >= tries) throw r;
       await waiting(ReleaseWait(command: command, coins: r.release, asset: r.asset, since: clock()), () async {
-        await run('plan_release', {'leaves': r.release});
+        await step('plan_release', {'leaves': r.release});
         await released(r.release);
       });
     }

@@ -31,6 +31,10 @@ pub mod contracts;
 /// sealed and opened (NIP-44 v2, kind-24133 events).
 pub mod nostr;
 
+/// A paired site's own transactions: the network, the wallet's coins in the clear, a PSET the
+/// site built read and signed through the kit's signing scope, and its broadcast.
+pub mod site;
+
 use std::str::FromStr;
 
 use anyhow::Result;
