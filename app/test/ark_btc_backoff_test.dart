@@ -29,6 +29,24 @@ void main() {
     expect(service.moveRetryDelay, Duration.zero);
   });
 
+  test('busy skip preserves an existing backoff', () async {
+    final service = ArkBtcService.instance;
+    service.open = true;
+    service.balance = {'spendable': '100'};
+    final now = DateTime(2026);
+    await service.holdTick(now: now, excess: BigInt.one,
+        moveOut: (_) async => throw StateError('refused'));
+    final pending = Completer<void>();
+    final moving = service.holdTick(now: now.add(const Duration(minutes: 2)),
+        excess: BigInt.one, moveOut: (_) => pending.future);
+    await service.holdTick(now: now.add(const Duration(minutes: 2)),
+        excess: BigInt.zero, moveOut: (_) async => fail('busy move ran'));
+    expect(service.moveRetryDelay, const Duration(minutes: 2));
+    pending.completeError(StateError('refused again'));
+    await moving;
+    expect(service.moveRetryDelay, const Duration(minutes: 4));
+  });
+
   test('holdTick enforces every retry delay even when forced', () async {
     final service = ArkBtcService.instance;
     service.open = true;
