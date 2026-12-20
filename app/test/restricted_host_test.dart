@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ambra/src/data/openamp_service.dart';
 import 'package:ambra/src/data/api_client.dart';
 import 'package:ambra/src/data/config.dart';
 import 'package:ambra/src/data/cross_courier.dart';
@@ -44,6 +45,7 @@ class Rig {
     (_, _) async => [],
     generation: () => generation,
     account: () => 'aid',
+    localKey: () => key,
     readMnemonic: () async {
       reads++;
       return 'pinned';
@@ -165,6 +167,86 @@ class Rig {
 }
 
 void main() {
+  test('registration follows key changes and forget clears identity', () async {
+    final registered = <String>[];
+    final service = OpenAmpService.forTest(
+      deriveKey: (m) => m,
+      computeAid: (k) => 'aid-$k',
+      registerKey: (k) async {
+        registered.add(k);
+        return 'aid-$k';
+      },
+    );
+    await service.ensureRegistered('A');
+    await service.ensureRegistered('A');
+    expect(registered, ['A']);
+    await service.ensureRegistered('B');
+    expect(registered, ['A', 'B']);
+    expect(service.xonly, 'B');
+    expect(service.aid, 'aid-B');
+    service.forget();
+    expect(service.aid, isNull);
+    expect(service.xonly, isNull);
+    expect(service.assets, isEmpty);
+    await service.ensureRegistered('B');
+    expect(registered, ['A', 'B', 'B']);
+    service.dispose();
+  });
+
+  test('movingFor matches both destination and trade assets', () async {
+    final host = AppRestrictedHost(
+      (_, _) async => [],
+      receiveAddress: () async => 'ours',
+      readMoves: () async => [
+        {'asset': asset, 'address': 'ours', 'state': 'waiting'},
+        {'asset': 'other', 'address': 'theirs', 'state': 'waiting'},
+      ],
+    );
+    expect(
+      await host.movingFor({
+        'moveAssets': [asset],
+      }),
+      isTrue,
+    );
+    expect(
+      await host.movingFor({
+        'moveAssets': ['other'],
+      }),
+      isFalse,
+    );
+  });
+  test('gated capability follows supplied script verifier', () async {
+    expect(AppRestrictedHost((_, _) async => []).supportsGated, isFalse);
+    final r = Rig();
+    expect(r.host.supportsGated, isTrue);
+    final row = r.choice(gated: true).entry.raw;
+    row['_verified'] = true;
+    (row['gated_order'] as Map).addAll(<String, Object>{
+      'asset_a': reverseAsset(asset),
+      'asset_b': reverseAsset(SeqAssets.policy),
+    });
+    expect(
+      restrictedEntries(
+        [row],
+        payAsset: SeqAssets.policy,
+        receiveAsset: asset,
+        supportsGated: false,
+      ),
+      isEmpty,
+    );
+    expect(
+      restrictedEntries(
+        [row],
+        payAsset: SeqAssets.policy,
+        receiveAsset: asset,
+        supportsGated: true,
+      ),
+      hasLength(1),
+    );
+    await r.take(r.choice(gated: true));
+    expect(r.broadcasts, 1);
+  });
+
   test('ticker feed and 1200 vB at 2 reference atoms per vB', () async {
     final r = Rig();
     expect(await r.host.fee(SeqAssets.policy), BigInt.from(2400));
@@ -182,21 +264,48 @@ void main() {
   });
   test('account key mismatch refuses before signing', () async {
     final r = Rig()..mineKey = own;
-    await expectLater(r.take(r.choice()), throwsStateError);
+    await expectLater(
+      r.take(r.choice()),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains('account belongs to another wallet'),
+        ),
+      ),
+    );
     expect(r.signs, 0);
     expect(r.broadcasts, 0);
   });
   for (final boundary in ['/v1/check', '/v1/assets/$asset']) {
     test('wallet switch at $boundary refuses before signing', () async {
       final r = Rig()..switchAt = boundary;
-      await expectLater(r.take(r.choice()), throwsStateError);
+      await expectLater(
+        r.take(r.choice()),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('Wallet changed'),
+          ),
+        ),
+      );
       expect(r.signs, 0);
       expect(r.broadcasts, 0);
     });
   }
   test('wallet switch during durable save prevents broadcast', () async {
     final r = Rig();
-    await expectLater(r.take(r.choice(), switchOnSave: true), throwsStateError);
+    await expectLater(
+      r.take(r.choice(), switchOnSave: true),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains('Wallet changed'),
+        ),
+      ),
+    );
     expect(r.broadcasts, 0);
   });
   test('only never substitutes another wallet coin', () async {
@@ -204,7 +313,16 @@ void main() {
     c.only = [
       {'asset': SeqAssets.policy, 'txid': maker, 'vout': 0},
     ];
-    await expectLater(r.take(c), throwsStateError);
+    await expectLater(
+      r.take(c),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains('not enough on hand'),
+        ),
+      ),
+    );
     expect(r.signs, 0);
   });
   test('maker cannot name an unoffered wallet coin', () async {
@@ -214,28 +332,73 @@ void main() {
         {'txid': own, 'vout': 0},
       ],
     };
-    await expectLater(r.take(r.choice()), throwsStateError);
+    await expectLater(
+      r.take(r.choice()),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains('maker named our coin'),
+        ),
+      ),
+    );
     expect(r.signs, 0);
   });
   test('wrong maker script refuses before signing', () async {
     final r = Rig()..makerScript = '55';
-    await expectLater(r.take(r.choice()), throwsStateError);
+    await expectLater(
+      r.take(r.choice()),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains('wrong maker coins'),
+        ),
+      ),
+    );
     expect(r.signs, 0);
   });
   test('changed signed txid never broadcasts', () async {
     final r = Rig()..changeSigned = true;
-    await expectLater(r.take(r.choice()), throwsStateError);
+    await expectLater(
+      r.take(r.choice()),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains('transaction'),
+        ),
+      ),
+    );
     expect(r.broadcasts, 0);
   });
   test('cosign must answer with this transaction', () async {
     final r = Rig()..wrongAnswer = true;
-    await expectLater(r.take(r.choice()), throwsStateError);
+    await expectLater(
+      r.take(r.choice()),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains('broadcast response'),
+        ),
+      ),
+    );
     expect(r.broadcasts, 1);
   });
   test('expired maker signatures never broadcast', () async {
     final r = Rig();
     r.courier.expires = 999;
-    await expectLater(r.take(r.choice()), throwsStateError);
+    await expectLater(
+      r.take(r.choice()),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          contains('maker signatures expired'),
+        ),
+      ),
+    );
     expect(r.broadcasts, 0);
   });
   for (final wrongScript in [true, false]) {
@@ -248,7 +411,16 @@ void main() {
         } else {
           (c.entry.raw['gated_order'] as Map)['expiry'] = 999;
         }
-        await expectLater(r.take(c), throwsStateError);
+        await expectLater(
+          r.take(c),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              contains(wrongScript ? 'order script' : 'order expired'),
+            ),
+          ),
+        );
         expect(r.signs, 0);
         expect(r.broadcasts, 0);
       },

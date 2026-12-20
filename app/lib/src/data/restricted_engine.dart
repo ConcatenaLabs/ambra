@@ -4,6 +4,8 @@ import 'user_trade_btc.dart' show refusalFields;
 
 /// Wallet boundary: quotes are read-only; ensure/take are called only after confirmation.
 abstract class RestrictedHost {
+  bool get supportsGated => true;
+  int walletGeneration() => 0;
   Future<bool> available();
   Future<List<String>> offered(String pay) async => [];
   bool isRestricted(String asset);
@@ -18,11 +20,15 @@ abstract class RestrictedHost {
   Future<Map<String, dynamic>?> moveQuote(
     List<Map<String, dynamic>> needs,
   ) async => null;
-  Future<void> ensure(List<Map<String, dynamic>> needs);
+  Future<void> ensure(
+    List<Map<String, dynamic>> needs, {
+    int? walletGeneration,
+  });
   Future<String> take(
     RestrictedChoice choice,
-    Future<void> Function(String, List<Map<String, dynamic>>) onTxid,
-  );
+    Future<void> Function(String, List<Map<String, dynamic>>) onTxid, {
+    int? walletGeneration,
+  });
   Future<String> status(String txid);
   Future<bool> cancelled(String txid, Map rec) async => false;
   Future<bool> moving() async => false;
@@ -89,6 +95,7 @@ Future<QuoteResult?> restrictedQuote(
     await host.book(pay, receive),
     payAsset: pay,
     receiveAsset: receive,
+    supportsGated: host.supportsGated,
   );
   if (entries.isEmpty) {
     return QuoteResult.no(
@@ -223,6 +230,7 @@ Future<Map<String, dynamic>> restrictedConfirm(
   Future<Map<String, dynamic>> Function(Map<String, dynamic>) put,
   int Function() now,
 ) async {
+  final generation = host.walletGeneration();
   final c = choice.restricted!;
   final t = rec['ticket'] as Map;
   final pay = '${t['payAsset']}';
@@ -246,15 +254,18 @@ Future<Map<String, dynamic>> restrictedConfirm(
           'maxMoveFee':
               '${(t['fees'] as List).whereType<Map>().skip(1).where((f) => f['asset'] == c.feeAsset).fold<BigInt>(BigInt.zero, (s, f) => s + restrictedBig(f['atoms']))}',
         },
-    ]);
+    ], walletGeneration: generation);
     rec.remove('movingSince');
     await put(rec);
+    if (host.walletGeneration() != generation) {
+      throw StateError('Wallet changed. Try this trade again.');
+    }
     final txid = await host.take(c, (txid, inputs) async {
       rec['txid'] = txid;
       rec['ownInputs'] = inputs;
       rec['uncertain'] = true;
       await put(rec); // A failed durable write must prevent broadcast.
-    });
+    }, walletGeneration: generation);
     rec['txid'] = txid;
     rec['state'] = 'sent';
     rec['sentAt'] = now();
@@ -280,7 +291,9 @@ Future<Map<String, dynamic>> restrictedAdvance(
       now() - (rec['movingSince'] as num) < restrictedMoveMostMs) {
     try {
       if (await host.movingFor(rec)) return rec;
-    } catch (_) {}
+    } catch (_) {
+      return rec;
+    }
   }
   if (rec['txid'] == null) {
     rec['state'] = 'failed';

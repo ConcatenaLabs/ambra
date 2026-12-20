@@ -22,6 +22,9 @@ class AppRestrictedHost extends RestrictedHost {
     this.readMnemonic,
     this.generation,
     this.account,
+    this.localKey,
+    this.readMoves,
+    this.receiveAddress,
     this.readRates,
     this.readCoins,
     this.request,
@@ -37,6 +40,9 @@ class AppRestrictedHost extends RestrictedHost {
   final Future<String> Function()? readMnemonic;
   final int Function()? generation;
   final String? Function()? account;
+  final String? Function()? localKey;
+  final Future<List<dynamic>> Function()? readMoves;
+  final Future<String> Function()? receiveAddress;
   final Future<Map<String, BigInt>> Function()? readRates;
   final Future<List<Map<String, dynamic>>> Function(String)? readCoins;
   final Future<dynamic> Function(String, Map<String, dynamic>?)? request;
@@ -49,6 +55,10 @@ class AppRestrictedHost extends RestrictedHost {
   final Future<CrossCourier> Function(RestrictedEntry)? openCourier;
   // Must derive the script from the order terms, never trust a relay-supplied script.
   final Future<String> Function(Map)? gatedScript;
+  @override
+  bool get supportsGated => gatedScript != null;
+  @override
+  int walletGeneration() => _generation;
   final int Function()? clock;
   String? _pinnedMnemonic;
   int? _pinnedGeneration;
@@ -124,6 +134,7 @@ class AppRestrictedHost extends RestrictedHost {
           await book(pay, a.id),
           payAsset: pay,
           receiveAsset: a.id,
+          supportsGated: supportsGated,
         ).isNotEmpty) {
           out.add(a.id);
         }
@@ -161,6 +172,7 @@ class AppRestrictedHost extends RestrictedHost {
         await book(pay, receive),
         payAsset: pay,
         receiveAsset: receive,
+        supportsGated: supportsGated,
       ).isNotEmpty) {
         out.add(other);
       }
@@ -228,15 +240,22 @@ class AppRestrictedHost extends RestrictedHost {
   @override
   Future<String?> feeAsset(String pay, String receive) async {
     final rates = await _rates();
-    for (final a in [
-      pay,
-      receive,
-      ...(await _coins()).map((c) => '${c['asset']}'),
-      ...LeafService.instance.leafAtoms().keys,
-    ]) {
+    final coins = await _coins();
+    final held = Map<String, BigInt>.from(LeafService.instance.leafAtoms());
+    for (final c in coins) {
+      final a = '${c['asset']}';
+      held[a] = (held[a] ?? BigInt.zero) + restrictedBig(c['value']);
+    }
+    for (final a in {pay, receive, ...held.keys}) {
+      final rate = feeRateFor(rates, a);
       if (!isRestricted(a) &&
-          feeRateFor(rates, a) != null &&
-          (a == pay || await held(a) >= await fee(a))) {
+          rate != null &&
+          (a == pay ||
+              (held[a] ?? BigInt.zero) >=
+                  (BigInt.from(2400) * BigInt.from(100000000) +
+                          rate -
+                          BigInt.one) ~/
+                      rate)) {
         return a;
       }
     }
@@ -253,8 +272,9 @@ class AppRestrictedHost extends RestrictedHost {
   }
 
   @override
-  Future<String> address() async =>
-      core.receiveAddress(mnemonic: await _mnemonic());
+  Future<String> address() async => receiveAddress != null
+      ? receiveAddress!()
+      : core.receiveAddress(mnemonic: await _mnemonic());
   Future<String> _script() async {
     final mnemonic = await _mnemonic();
     final script = receiveScript != null
@@ -311,12 +331,20 @@ class AppRestrictedHost extends RestrictedHost {
   }
 
   @override
-  Future<void> ensure(List<Map<String, dynamic>> needs) async {
+  Future<void> ensure(
+    List<Map<String, dynamic>> needs, {
+    int? walletGeneration,
+  }) async {
     LeafService.instance.keepOnChain(kMoveWait + kKeepOnChain);
     for (final n in needs) {
       final asset = '${n['hex']}';
       final label = SeqAssets.labelFor(asset);
       await ensureOnChain(
+        checkCurrent: () {
+          if (walletGeneration != null && walletGeneration != _generation) {
+            throw StateError('Wallet changed. Try this trade again.');
+          }
+        },
         asset: asset,
         ticker: label.ticker,
         precision: label.precision,
@@ -333,14 +361,20 @@ class AppRestrictedHost extends RestrictedHost {
 
   @override
   Future<bool> moving() async =>
-      (await LeafService.instance.run('offboards') as List)
+      (await (readMoves != null
+                  ? readMoves!()
+                  : LeafService.instance.run('offboards'))
+              as List)
           .whereType<Map>()
           .any((o) => kMoveUnderWay.contains(o['state']));
   @override
   Future<bool> movingFor(Map rec) async {
     final destination = await address();
     final assets = rec['moveAssets'] as List? ?? [];
-    return (await LeafService.instance.run('offboards') as List)
+    return (await (readMoves != null
+                ? readMoves!()
+                : LeafService.instance.run('offboards'))
+            as List)
         .whereType<Map>()
         .any(
           (o) =>
@@ -475,12 +509,14 @@ class AppRestrictedHost extends RestrictedHost {
   @override
   Future<String> take(
     RestrictedChoice choice,
-    Future<void> Function(String, List<Map<String, dynamic>>) onTxid,
-  ) async {
+    Future<void> Function(String, List<Map<String, dynamic>>) onTxid, {
+    int? walletGeneration,
+  }) async {
     if (_taking) throw StateError('Another trade is being signed.');
     _taking = true;
-    _pinnedGeneration = _generation;
+    _pinnedGeneration = walletGeneration ?? _generation;
     try {
+      _current();
       _pinnedMnemonic = await _mnemonic();
       _current();
       return await _take(choice, onTxid);
@@ -537,7 +573,10 @@ class AppRestrictedHost extends RestrictedHost {
     final key = publicKey != null
         ? publicKey!(mnemonic)
         : core.openampXonlyPubkey(mnemonic: mnemonic);
-    if (mine.userPubkey.toLowerCase() != key.toLowerCase()) {
+    if (mine.userPubkey.toLowerCase() != key.toLowerCase() ||
+        ((localKey != null ? localKey!() : OpenAmpService.instance.xonly)
+                ?.toLowerCase() !=
+            key.toLowerCase())) {
       throw StateError('refused: account belongs to another wallet');
     }
     final makerAid = '${restrictedField(terms, 'maker_aid', 'makerAid')}';

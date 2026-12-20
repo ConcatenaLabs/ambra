@@ -31,6 +31,7 @@ List<RestrictedEntry> restrictedEntries(
   List<Map<String, dynamic>> offers, {
   required String payAsset,
   required String receiveAsset,
+  bool supportsGated = true,
 }) {
   final out = <RestrictedEntry>[];
   for (final o in offers) {
@@ -69,6 +70,7 @@ List<RestrictedEntry> restrictedEntries(
         ),
       );
     } else {
+      if (!supportsGated) continue;
       final g = restrictedField(o, 'gated_order', 'gatedOrder');
       if (g is! Map ||
           reverseAsset('${restrictedField(g, 'asset_a', 'assetA')}') != a ||

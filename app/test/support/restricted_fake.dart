@@ -74,15 +74,19 @@ class FakeRestrictedHost extends RestrictedHost {
   }
 
   @override
-  Future<void> ensure(List<Map<String, dynamic>> needs) async {
+  Future<void> ensure(
+    List<Map<String, dynamic>> needs, {
+    int? walletGeneration,
+  }) async {
     ensures++;
   }
 
   @override
   Future<String> take(
     RestrictedChoice c,
-    Future<void> Function(String, List<Map<String, dynamic>>) onTxid,
-  ) async {
+    Future<void> Function(String, List<Map<String, dynamic>>) onTxid, {
+    int? walletGeneration,
+  }) async {
     takes++;
     pinned = c.only;
     if (refused) throw StateError('refused');

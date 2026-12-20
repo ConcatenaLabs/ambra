@@ -264,6 +264,7 @@ Future<Map<String, dynamic>> composedAdvance(
       rec['viaCoin'] = coin['leaf_id'];
       rec['move'] = {
         'coin': coin['leaf_id'],
+        'shown': q,
         'amount': '${q['amount']}',
         'address': address,
         'at': e.now(),
@@ -289,35 +290,45 @@ Future<Map<String, dynamic>> composedAdvance(
     } catch (_) {
       return wait('Checking the move already requested.', movePollMs);
     }
-    // Follow a move identifier exposed on the recorded coin as well as
-    // coin membership in the move list; never match by address/amount alone.
     if (m['offboard'] == null) {
       try {
         final coins = (await e.run('coins', {}) as List).whereType<Map>();
         final coin = coins.where((c) => c['leaf_id'] == m['coin']).firstOrNull;
-        final linked =
-            coin?['offboard'] ??
-            RegExp(
-              r'^offboard ([0-9a-f]{64})$',
-            ).firstMatch('${coin?['spent_by'] ?? ''}')?.group(1);
-        if (linked != null) m['offboard'] = linked;
-      } catch (_) {}
+        for (final row in moves.whereType<Map>()) {
+          final pid = row['offboard'];
+          if (pid != null &&
+              (coin?['note'] == 'offboard $pid' ||
+                  coin?['spent_by'] == 'participation $pid')) {
+            m['offboard'] = pid;
+            break;
+          }
+        }
+      } catch (_) {
+        return wait('Checking the move already requested.', movePollMs);
+      }
     }
     final o = moves
         .whereType<Map>()
-        .where(
-          (x) => m['offboard'] != null
-              ? x['offboard'] == m['offboard']
-              : (x['asset'] == rec['via'] &&
-                    x['address'] == m['address'] &&
-                    ((x['coins'] as List? ?? []).any(
-                          (c) => (c is Map ? c['leaf_id'] : c) == m['coin'],
-                        ) ||
-                        x['coin'] == m['coin'])),
-        )
+        .where((x) => m['offboard'] != null && x['offboard'] == m['offboard'])
         .firstOrNull;
-    // An ambiguous move is never submitted a second time.
     if (o == null) {
+      if (m['offboard'] == null) {
+        try {
+          final args = <String, dynamic>{
+            'asset': rec['via'],
+            'coins': [m['coin']],
+            'address': m['address'],
+          };
+          final q =
+              m['shown'] as Map? ?? await e.run('offboard_quote', args) as Map;
+          if (restrictedBig((q['fee'] as Map?)?['amount']) >
+              restrictedBig(rec['moveFee'])) {
+            return wait('Moving it costs more than the ticket allowed.');
+          }
+          final moved = await e.run('offboard', {...args, 'shown': q}) as Map;
+          m['offboard'] = moved['offboard'];
+        } catch (_) {}
+      }
       return wait('Checking the move already requested.', movePollMs);
     }
     m['offboard'] = o['offboard'];

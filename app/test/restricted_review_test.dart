@@ -17,7 +17,38 @@ class MovingHost extends FakeRestrictedHost {
   }
 }
 
+class SwitchingHost extends FakeRestrictedHost {
+  int generation = 0;
+  @override
+  int walletGeneration() => generation;
+  @override
+  Future<void> ensure(
+    List<Map<String, dynamic>> needs, {
+    int? walletGeneration,
+  }) async {
+    expect(walletGeneration, 0);
+    generation++;
+  }
+}
+
 void main() {
+  test('wallet switch during ensure never takes the pending trade', () async {
+    final host = SwitchingHost();
+    final quote = await restrictedQuote(
+      host,
+      pay: paymentAsset,
+      receive: restrictedAsset,
+      amount: BigInt.from(500),
+    );
+    final rec = <String, dynamic>{
+      'ticket': {'payAsset': paymentAsset, 'fees': <Map<String, dynamic>>[]},
+    };
+    await restrictedConfirm(host, quote!.choice!, rec, (r) async => r, () => 1);
+    expect(host.takes, 0);
+    expect(rec['state'], 'failed');
+    expect(rec['error'], contains('Wallet changed'));
+  });
+
   test('move wait is related, bounded, and tolerant of read errors', () async {
     for (final scenario in ['related', 'unrelated', 'expired', 'offline']) {
       final h = MovingHost()..throws = scenario == 'offline';
@@ -32,7 +63,12 @@ void main() {
         (r) async => r,
         () => scenario == 'expired' ? restrictedMoveMostMs + 1 : 100,
       );
-      expect(rec['state'], scenario == 'related' ? 'confirming' : 'failed');
+      expect(
+        rec['state'],
+        (scenario == 'related' || scenario == 'offline')
+            ? 'confirming'
+            : 'failed',
+      );
     }
   });
 

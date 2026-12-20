@@ -75,6 +75,15 @@ class ComposedRig {
       now: () => time,
       stepCoin: (_) async => coin,
       run: (cmd, a) async {
+        if (cmd == 'coins') {
+          return [
+            {
+              'leaf_id': 'bought',
+              if (moved > 0) 'note': 'offboard move',
+              if (paid) 'spent_by': 'participation move',
+            },
+          ];
+        }
         if (cmd == 'sync') {
           if (throwSync) throw StateError('offline');
           return {};
@@ -99,7 +108,6 @@ class ComposedRig {
               'offboard': 'move',
               'asset': paymentAsset,
               'address': 'own-address',
-              'coins': ['bought'],
               'state': paid ? 'paid' : 'waiting',
               if (paid) 'txid': 'landed',
               if (paid) 'vout': 2,
@@ -169,7 +177,7 @@ void main() {
         r.listEmpty = !offline;
         r.time += movePollMs;
         await r.advance();
-        expect(r.moved, 1);
+        expect(r.moved, offline ? 1 : 2);
         r.time += composedSecondMs;
         await r.advance();
         expect(r.rec['endWhy'], 'time');

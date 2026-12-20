@@ -82,10 +82,13 @@ Future<bool> ensureOnChain({
   required void Function(String) say,
   LeafService? leavesIn,
   BigInt? maxFee,
+  void Function()? checkCurrent,
   Duration poll = const Duration(seconds: 10),
 }) async {
   final leaves = leavesIn ?? LeafService.instance;
+  checkCurrent?.call();
   final have = await onChain();
+  checkCurrent?.call();
   if (have >= need) return false;
   var missing = need - have;
   String words(BigInt a) => '${formatAtoms('$a', precision)} $ticker';
@@ -138,6 +141,7 @@ Future<bool> ensureOnChain({
     leaves.keepOnChain(kMoveWait + kKeepOnChain);
     debugPrint('[on chain] moving $missing out');
     try {
+      checkCurrent?.call();
       await leaves.pay('offboard', {...args, 'shown': q}, true);
     } catch (e) {
       debugPrint('[on chain] move refused: $e');
@@ -150,7 +154,9 @@ Future<bool> ensureOnChain({
   final until = DateTime.now().add(kMoveWait);
   var n = 0;
   while (DateTime.now().isBefore(until)) {
+    checkCurrent?.call();
     await Future<void>.delayed(poll);
+    checkCurrent?.call();
     if (++n % 3 == 0) {
       try {
         await leaves.syncNow(by: 'move');
@@ -161,11 +167,13 @@ Future<bool> ensureOnChain({
       }
     }
     try {
-      if (await onChain() >= need) {
+      final have = await onChain();
+      checkCurrent?.call();
+      if (have >= need) {
         leaves.keepOnChain(kKeepOnChain);
         return true;
       }
-    } catch (_) {}
+    } catch (_) { checkCurrent?.call(); }
   }
   throw OnChainRefusal(DefaultWords.notReady);
 }

@@ -85,6 +85,19 @@ Uint8List _hexBytes(String s) {
 /// (every call fails soft), so an on-chain-only build behaves unchanged.
 class OpenAmpService extends ChangeNotifier {
   OpenAmpService._();
+  @visibleForTesting
+  OpenAmpService.forTest({
+    required this.deriveKey,
+    required this.computeAid,
+    required this.registerKey,
+  });
+  String Function(String)? deriveKey;
+  String Function(String)? computeAid;
+  Future<String> Function(String)? registerKey;
+  String _keyFor(String mnemonic) =>
+      deriveKey?.call(mnemonic) ?? core.openampXonlyPubkey(mnemonic: mnemonic);
+
+
   static final OpenAmpService instance = OpenAmpService._();
 
   int _generation = 0;
@@ -148,7 +161,7 @@ class OpenAmpService extends ChangeNotifier {
   /// different or additional key, and the wallet must not proceed under it.
   Future<void> ensureRegistered(String mnemonic) async {
     if (_aid != null) {
-      if (_xonly == core.openampXonlyPubkey(mnemonic: mnemonic)) return;
+      if (_xonly == _keyFor(mnemonic)) return;
       forget();
     }
     final generation = _generation;
@@ -156,9 +169,9 @@ class OpenAmpService extends ChangeNotifier {
     final String localAid;
     final String aid;
     try {
-      xonly = core.openampXonlyPubkey(mnemonic: mnemonic);
-      localAid = core.openampComputeAid(pubkeys: [xonly]);
-      aid = await ApiClient.openampRegister([xonly]);
+      xonly = _keyFor(mnemonic);
+      localAid = computeAid?.call(xonly) ?? core.openampComputeAid(pubkeys: [xonly]);
+      aid = await (registerKey?.call(xonly) ?? ApiClient.openampRegister([xonly]));
     } catch (_) {
       // OpenAMP not deployed / offline: stays inactive.
       return;
