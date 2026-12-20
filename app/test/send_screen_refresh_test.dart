@@ -1,3 +1,5 @@
+import 'package:ambra/src/rust/frb_generated.dart';
+import 'package:ambra/src/data/default_words.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -13,7 +15,18 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+class _InvoiceCore implements RustLibApi {
+  @override
+  dynamic noSuchMethod(Invocation i) {
+    if (i.memberName == #crateApiArkBtcArkKindOf) {
+      return (i.namedArguments[#destination] as String).toLowerCase().startsWith('lntb') ? 'lightning' : 'onchain';
+    }
+    throw StateError('Unexpected core call: ${i.memberName}');
+  }
+}
+
 void main() {
+  setUpAll(() => RustLib.initMock(api: _InvoiceCore()));
   var reads = 0;
   var atoms = '1000000000';
   setUp(() {
@@ -31,6 +44,50 @@ void main() {
     };
   });
   tearDown(() { sendSyncForTest = null; sendBtcSyncForTest = null; });
+
+  for (final dev in [false, true]) {
+    for (final code in [false, true]) {
+      for (final limit in [0, 999, 1000, 1001]) {
+        testWidgets('invoice 1000 sats: limit $limit, code $code, developer $dev', (t) async {
+          final ark = ArkBtcService.instance;
+          final leaves = LeafService.instance;
+          final oldOpen = ark.open;
+          final oldBalance = ark.balance;
+          final oldLeafOpen = leaves.open;
+          final oldInfo = leaves.info;
+          addTearDown(() async {
+            ark.open = oldOpen;
+            ark.balance = oldBalance;
+            leaves.open = oldLeafOpen;
+            leaves.info = oldInfo;
+            await DevMode.instance.set(false);
+          });
+          await DevMode.instance.loadFor('invoice test');
+          await DevMode.instance.set(dev);
+          ark.open = true;
+          ark.balance = {'spendable': '1000000'};
+          leaves.open = true;
+          leaves.info = {'server_info': {'lightning': {'bitcoin': {'node': {
+            'max_payment': {'send': '$limit', 'receive': '999999'}
+          }}}}};
+          await t.pumpWidget(const MaterialApp(home: Scaffold(body: SendTab())));
+          await t.pumpAndSettle();
+          const inv = 'lntb10u1example';
+          await t.enterText(find.byType(TextField).at(0), code ? 'bitcoin:tb1qexample?amount=0.00001&lightning=$inv' : inv);
+          await t.enterText(find.byType(TextField).at(1), '0.00001');
+          await t.ensureVisible(find.byKey(const Key('send-review')));
+          await t.tap(find.byKey(const Key('send-review')));
+          await t.pumpAndSettle();
+          final refused = !dev && !code && limit < 1000;
+          expect(find.text('This invoice is more than can be paid in seconds now. Ask for a receive code or a Bitcoin address instead, and pay that from Send.'), refused ? findsOneWidget : findsNothing);
+          expect(find.byKey(const Key('send-btc-confirm')), !dev && !refused ? findsOneWidget : findsNothing);
+          if (!dev && code && limit < 1000) expect(find.byKey(const Key('send-why')), findsOneWidget);
+          expect(DefaultWords.payTooLarge, contains('Ask for a receive code'));
+          await t.pumpWidget(const SizedBox());
+        });
+      }
+    }
+  }
 
   testWidgets('network fee warning follows chain funding and recipient', (t) async {
     await t.pumpWidget(const MaterialApp(home: Scaffold(body: SendTab())));

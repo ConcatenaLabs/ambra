@@ -223,6 +223,7 @@ class DefaultWords {
 
   /// An invoice whose payee holds the payment and has not taken it yet (a hold invoice): not
   /// paid until they do, and it comes back if they never do. The web wallet's words.
+  static const payTooLarge = 'This invoice is more than can be paid in seconds now. Ask for a receive code or a Bitcoin address instead, and pay that from Send.';
   static const payWaiting = 'On its way: waiting for the other side to accept it.';
   static const payCameBack = 'Not paid: the payment came back, and the BTC is in your balance again.';
   static const onItsWay = 'On its way';
