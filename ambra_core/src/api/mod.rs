@@ -1703,7 +1703,9 @@ pub fn build_send_tx(
 /// and a buyer that refuses replaceable locks (as this wallet does, see the app's
 /// swap_lock_finality.dart) accepts it. The built PSET is checked before it is
 /// returned, so a builder whose defaults change fails closed rather than sending a
-/// replaceable lock. A stuck lock is still sped up by a child (CPFP).
+/// replaceable lock. The PSET carries a mark that it is a swap lock, so
+/// [`finalize_and_broadcast`] checks the finalized transaction again and refuses to
+/// send it unless it is still final. A stuck lock is still sped up by a child (CPFP).
 pub fn build_swap_lock_tx(
     mnemonic: String,
     esplora_url: String,
@@ -1765,11 +1767,29 @@ fn swap_lock_on(
     fee_asset: Option<&FeeAsset>,
 ) -> Result<String> {
     let pset = send_on(wollet, recipients, fee_rate_sat_kvb, fee_asset, false)?;
-    let tx = PartiallySignedTransaction::from_str(&pset).map_err(rerr)?.extract_tx().map_err(rerr)?;
+    let mut p = PartiallySignedTransaction::from_str(&pset).map_err(rerr)?;
+    let tx = p.extract_tx().map_err(rerr)?;
     if let Some(why) = lock_not_final(&tx) {
         return Err(err(format!("this swap lock would not be final ({why}), so it was not built")));
     }
-    Ok(pset)
+    mark_swap_lock(&mut p);
+    Ok(p.to_string())
+}
+
+/// The PSET global (BIP174 proprietary, prefix `ambra`) that marks a PSET as one of
+/// the wallet's own swap locks. It rides through signing into [`finalize_signed`],
+/// which then refuses to send the lock unless the finalized transaction is final.
+/// It is never part of the transaction that is broadcast.
+fn swap_lock_mark() -> lwk_wollet::elements::pset::raw::ProprietaryKey {
+    lwk_wollet::elements::pset::raw::ProprietaryKey { prefix: b"ambra".to_vec(), subtype: 0x01, key: vec![] }
+}
+
+fn mark_swap_lock(p: &mut PartiallySignedTransaction) {
+    p.global.proprietary.insert(swap_lock_mark(), vec![1]);
+}
+
+fn is_swap_lock(p: &PartiallySignedTransaction) -> bool {
+    p.global.proprietary.contains_key(&swap_lock_mark())
 }
 
 /// The least nSequence that signals neither BIP125 replacement nor a relative
@@ -1847,15 +1867,30 @@ pub fn sign_pset(mnemonic: String, pset: String) -> Result<String> {
 }
 
 /// Finalize a signed PSET into a transaction and broadcast it. Returns the txid.
+/// A swap lock ([`build_swap_lock_tx`]) is sent only if it is still final.
 pub fn finalize_and_broadcast(mnemonic: String, esplora_url: String, pset: String) -> Result<String> {
-    let descriptor = crate::descriptor_from_mnemonic(&mnemonic).map_err(err)?;
-    let wollet = checked_wollet(&mnemonic, &descriptor)?;
-    let mut p = PartiallySignedTransaction::from_str(&pset).map_err(rerr)?;
-    let tx = wollet.finalize(&mut p).map_err(rerr)?;
+    let tx = finalize_signed(&mnemonic, &pset)?;
     let client = esplora_client(&esplora_url).map_err(rerr)?;
     let txid = client.broadcast(&tx).map_err(rerr)?;
     clear_scan_marks(); // spent UTXOs changed; make the next sync actually rescan
     Ok(txid.to_string())
+}
+
+/// The transaction [`finalize_and_broadcast`] sends: the signed PSET finalized by
+/// the wallet of `mnemonic`. A PSET marked as a swap lock is refused here, before
+/// anything is sent, when its finalized transaction is not final (ambra#291).
+fn finalize_signed(mnemonic: &str, pset: &str) -> Result<lwk_wollet::elements::Transaction> {
+    let descriptor = crate::descriptor_from_mnemonic(mnemonic).map_err(err)?;
+    let wollet = checked_wollet(mnemonic, &descriptor)?;
+    let mut p = PartiallySignedTransaction::from_str(pset).map_err(rerr)?;
+    let swap_lock = is_swap_lock(&p);
+    let tx = wollet.finalize(&mut p).map_err(rerr)?;
+    if swap_lock {
+        if let Some(why) = lock_not_final(&tx) {
+            return Err(err(format!("this swap lock is not final ({why}), so it was not sent")));
+        }
+    }
+    Ok(tx)
 }
 
 /// A signed per-asset delta on a transaction (atoms as a string; may be negative).
@@ -4035,8 +4070,13 @@ mod swap_lock_tests {
     /// The wallet as the app builds it, holding `coins` explicit tSEQ coins of [`COIN`] each at its
     /// first address, each in its own transaction no block has taken yet.
     fn wallet_with_coins(coins: u32) -> lwk_wollet::Wollet {
-        let descriptor = crate::descriptor_from_mnemonic(WORDS).unwrap();
-        let mut w = checked_wollet(WORDS, &descriptor).unwrap();
+        wallet_of(WORDS, coins)
+    }
+
+    /// [`wallet_with_coins`] for the phrase `words`.
+    fn wallet_of(words: &str, coins: u32) -> lwk_wollet::Wollet {
+        let descriptor = crate::descriptor_from_mnemonic(words).unwrap();
+        let mut w = checked_wollet(words, &descriptor).unwrap();
         let first = w.address(Some(0)).unwrap().address().script_pubkey();
         let n = lwk_wollet::bitcoin::bip32::ChildNumber::from_normal_idx(0).unwrap();
         w.apply_update(lwk_wollet::Update {
@@ -4160,6 +4200,90 @@ mod swap_lock_tests {
         // does not hold is left to the builder.
         refuse_final(&w, &send.txid()).unwrap();
         refuse_final(&w, &Txid::all_zeros()).unwrap();
+    }
+
+    /// The phrase of the wallet only [`a_signed_finalized_swap_lock_is_final_as_broadcast`] keeps in
+    /// the shared wallet cache, so no other test's wallet is touched.
+    const KEPT_WORDS: &str = "letter advice cage absurd amount doctor acoustic avoid letter advice cage above";
+
+    /// An explorer no test reaches: a scan against it fails at once.
+    const AWAY: &str = "http://127.0.0.1:9";
+
+    /// The whole path the app takes for its own lock: `build_swap_lock_tx` (on the wallet it keeps,
+    /// seeded with coins and marked just scanned, so the away explorer is never asked), `sign_pset`,
+    /// then the finalization `finalize_and_broadcast` runs before it broadcasts. The transaction it
+    /// would broadcast is final: nLockTime 0 and every input's nSequence at least 0xfffffffe.
+    #[test]
+    fn a_signed_finalized_swap_lock_is_final_as_broadcast() {
+        let descriptor = crate::descriptor_from_mnemonic(KEPT_WORDS).unwrap();
+        wollet_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(descriptor.clone(), wallet_of(KEPT_WORDS, 3));
+        // One coin; several coins; and with the builder's default fee (no fee asset given).
+        for (atoms, with_fee_asset) in [(1_000_000, true), (COIN + COIN / 2, true), (COIN + COIN / 2, false)] {
+            mark_scanned(&descriptor);
+            let pset = build_swap_lock_tx(KEPT_WORDS.into(), AWAY.into(), lock_to(atoms), None, with_fee_asset.then(fee))
+                .unwrap_or_else(|e| panic!("build {atoms}: {e}"));
+            assert!(is_swap_lock(&PartiallySignedTransaction::from_str(&pset).unwrap()));
+            let signed = sign_pset(KEPT_WORDS.into(), pset.clone()).unwrap();
+            assert_ne!(signed, pset, "the signer signed the lock");
+            assert!(is_swap_lock(&PartiallySignedTransaction::from_str(&signed).unwrap()), "the mark survives signing");
+
+            let tx = finalize_signed(KEPT_WORDS, &signed).unwrap_or_else(|e| panic!("finalize {atoms}: {e}"));
+            assert_eq!(tx.lock_time.to_consensus_u32(), 0, "the broadcast lock carries no locktime");
+            assert!(!tx.input.is_empty());
+            if atoms > COIN {
+                assert!(tx.input.len() >= 2, "{} inputs", tx.input.len());
+            }
+            for (i, input) in tx.input.iter().enumerate() {
+                let s = input.sequence.to_consensus_u32();
+                assert!(s >= 0xffff_fffe, "input {i} of the broadcast lock signals replacement: {s:#010x}");
+                assert!(!input.witness.script_witness.is_empty(), "input {i} is signed and finalized");
+            }
+            assert_final(&tx);
+            // Signing and finalizing changed no nSequence and no nLockTime: the txid commits to both.
+            assert_eq!(tx.txid(), unsigned(&pset).txid());
+            // The output the other side claims is there.
+            let htlc = Address::parse_with_params(&htlc_address(), crate::sequentia_testnet().address_params())
+                .unwrap()
+                .script_pubkey();
+            assert!(tx.output.iter().any(|o| o.script_pubkey == htlc && o.value.explicit() == Some(atoms)));
+        }
+        forget_scan(&descriptor);
+        wollet_cache().lock().unwrap_or_else(|e| e.into_inner()).remove(&descriptor);
+    }
+
+    /// The finalization before broadcast checks a swap lock again: one that is not final is refused
+    /// before anything is sent, whatever built it. An ordinary send (unmarked) finalizes as before.
+    #[test]
+    fn finalization_refuses_a_swap_lock_that_is_not_final_and_leaves_a_send_alone() {
+        let w = wallet_with_coins(1);
+        let send = send_on(&w, &lock_to(1_000_000), None, Some(&fee()), true).unwrap();
+        assert!(!is_swap_lock(&PartiallySignedTransaction::from_str(&send).unwrap()));
+        let tx = finalize_signed(WORDS, &sign_pset(WORDS.into(), send.clone()).unwrap()).unwrap();
+        assert!(lock_not_final(&tx).unwrap().contains("signals replacement"), "a send still signals replacement");
+
+        // The same replaceable send, marked as a swap lock.
+        let mut p = PartiallySignedTransaction::from_str(&send).unwrap();
+        mark_swap_lock(&mut p);
+        let signed = sign_pset(WORDS.into(), p.to_string()).unwrap();
+        let e = finalize_signed(WORDS, &signed).unwrap_err().to_string();
+        assert!(e.contains("not final") && e.contains("signals replacement") && e.contains("not sent"), "{e}");
+        // finalize_and_broadcast refuses it before the explorer is asked (it is away: an attempt to
+        // broadcast would fail with other words).
+        let e = finalize_and_broadcast(WORDS.into(), AWAY.into(), signed).unwrap_err().to_string();
+        assert!(e.contains("not final") && e.contains("not sent"), "{e}");
+
+        // A final lock given a locktime after it was built, still marked.
+        let mut p =
+            PartiallySignedTransaction::from_str(&swap_lock_on(&w, &lock_to(1_000_000), None, Some(&fee())).unwrap())
+                .unwrap();
+        assert!(is_swap_lock(&p));
+        p.global.tx_data.fallback_locktime = Some(LockTime::from_consensus(200_000));
+        let signed = sign_pset(WORDS.into(), p.to_string()).unwrap();
+        let e = finalize_signed(WORDS, &signed).unwrap_err().to_string();
+        assert!(e.contains("locktime (200000)") && e.contains("not sent"), "{e}");
     }
 
     #[test]

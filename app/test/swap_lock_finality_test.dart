@@ -3,19 +3,26 @@
 // explorer (`/tx/<txid>`: `locktime`, `vin[].sequence`), failing CLOSED on anything missing or unreadable.
 //
 //   1. THE RULE (checkLockFinality / requireFinalLock): final locks pass; a replaceable input or a
-//      locktime is refused for good (SwapLockRefused); missing/empty vin, a missing/unparseable sequence
-//      or locktime, or the wrong transaction fails closed (SwapLockUnreadable).
+//      locktime is refused for good (SwapLockRefused); missing/empty vin, a sequence or locktime that is
+//      not a JSON integer in 0..0xffffffff (missing, null, a string even of digits, a float, a bool,
+//      out of range), or the wrong transaction fails closed (SwapLockUnreadable).
 //   2. THE FORWARD CROSS LIFT (XchainSwapService.claimSeq, the reveal): driven against a mocked core + a
 //      mocked explorer, a lock that is not final is refused BEFORE the claim that reveals the secret is
 //      ever built or broadcast; a final lock goes on to the claim.
-//   3. THE WORDS: every refusal reads as a plain sentence, so prettyErr shows it as it is (the reason
+//   3. THE SUBMARINE REVERSE BUY (SubswapService.runReverseBuy, the pay): driven against a mocked core
+//      and a loopback relay + explorer (no live network), a maker's lock that is not final is refused,
+//      and the maker told, BEFORE the Lightning invoice is paid; a final lock passes this gate.
+//   4. THE WORDS: every refusal reads as a plain sentence, so prettyErr shows it as it is (the reason
 //      surfaces, never "Something went wrong").
 //
 // The Lightning bridge's reveal gate is exercised in lsp_bridge_service_test.dart.
 //
 //   cd app && flutter test test/swap_lock_finality_test.dart
 
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -26,8 +33,11 @@ import 'package:ambra/src/data/config.dart';
 import 'package:ambra/src/data/format.dart';
 import 'package:ambra/src/data/lsp_bridge_service.dart' show kBridgeLockRefusedOutcome;
 import 'package:ambra/src/data/pretty_error.dart';
-import 'package:ambra/src/data/subswap_service.dart' show kSubLockRefusedOutcome;
+import 'package:ambra/src/data/record_mirror.dart' show RecordMirror;
+import 'package:ambra/src/data/subswap_service.dart'
+    show kSubLockRefusedOutcome, SubState, SubswapRecord, SubswapService, SubswapStore, XcSubType;
 import 'package:ambra/src/data/swap_lock_finality.dart';
+import 'package:ambra/src/data/trade_slots.dart' show NoTradeMirror, TradeListStore;
 import 'package:ambra/src/data/xchain_client.dart' show XSeqLeg;
 import 'package:ambra/src/data/xchain_swap_service.dart';
 import 'package:ambra/src/rust/api.dart' as core;
@@ -78,8 +88,9 @@ class _MemStore implements AppStore {
   Future<void> setAside(String name) async {}
 }
 
-/// The core, as far as the forward claim uses it: canned answers, and every call recorded so the test
-/// can tell whether the secret-revealing claim was ever built or broadcast.
+/// The core, as far as the forward claim and the reverse buy use it: canned answers (the courier's E2E
+/// seal is the identity), and every call recorded so the test can tell whether the secret-revealing claim
+/// was ever built or broadcast, or the anchor gate ever asked.
 class _MockCore implements RustLibApi {
   final List<String> calls = [];
 
@@ -101,6 +112,14 @@ class _MockCore implements RustLibApi {
         return Future.value('00claimhex');
       case 'crateApiXchainSeqBroadcast':
         return Future.value('ef' * 32);
+      case 'crateApiXchainSeqClaimPubkey':
+        return Future.value('02${'dd' * 32}');
+      case 'crateApiSeqobEphemeralKey':
+        return Future.value(core.SeqobKeypair(privHex: '33' * 32, pubHex: '02${'44' * 32}'));
+      case 'crateApiSeqobE2ESeal':
+        return Future.value(i.namedArguments[#plaintext] as Uint8List);
+      case 'crateApiSeqobE2EOpen':
+        return Future.value(i.namedArguments[#sealed] as Uint8List);
     }
     return super.noSuchMethod(i);
   }
@@ -151,7 +170,96 @@ Future<T> _withExplorer<T>(Map<String, dynamic> tx, Future<T> Function() body) =
       }),
     );
 
+/// A loopback relay + explorer for one reverse buy. The relay accepts the lift and answers the terms
+/// request with the maker's asset lock (and its invoice); the explorer serves [tx] as that lock. Every
+/// request is recorded, and the `fail` the wallet sends the maker is caught. Nothing else is served: a
+/// tip read, an anchor proof or the LSP's pay is recorded and answered 404.
+class _Relay {
+  _Relay(this.tx);
+  final Map<String, dynamic> tx;
+  late final HttpServer _server;
+  final List<String> paths = [];
+  final Completer<Map<String, dynamic>> failed = Completer();
+
+  String get origin => 'http://${_server.address.address}:${_server.port}';
+
+  static String _seal(Map<String, dynamic> xc) => base64Encode(utf8.encode(jsonEncode(xc)));
+
+  Future<void> start() async {
+    _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    _server.listen((req) async {
+      paths.add(req.uri.path);
+      if (req.uri.path == '/seqob/v1/ws' && WebSocketTransformer.isUpgradeRequest(req)) {
+        final ws = await WebSocketTransformer.upgrade(req);
+        ws.listen((data) => _onFrame(ws, '$data'));
+        return;
+      }
+      if (req.uri.path == '/api/tx/$kLegTxid') {
+        req.response
+          ..headers.contentType = ContentType.json
+          ..write(jsonEncode(tx));
+      } else {
+        req.response.statusCode = 404;
+      }
+      await req.response.close();
+    });
+  }
+
+  void _onFrame(WebSocket ws, String frame) {
+    final m = jsonDecode(frame) as Map<String, dynamic>;
+    if (m['start_lift'] != null) {
+      ws.add(jsonEncode({
+        'lift_accepted': {'session_id': 'sess-1'}
+      }));
+      return;
+    }
+    final env = m['swap_msg'] as Map<String, dynamic>?;
+    if (env == null) return;
+    final xc = jsonDecode(utf8.decode(base64Decode(env['ciphertext'] as String))) as Map<String, dynamic>;
+    if (xc['type'] == XcSubType.termsRequest) {
+      ws.add(jsonEncode({
+        'swap_msg': {
+          'session_id': 'sess-1',
+          'ciphertext': _seal({
+            'type': XcSubType.assetLocked,
+            'leg': {
+              'txid': kLegTxid,
+              'vout': 0,
+              'amount': '1000',
+              'asset': kAsset,
+              'locktime': 5000,
+              'redeem_script': kRedeem,
+            },
+            'bolt11': 'lntb50u1maker',
+            'hash_h': '22' * 32,
+            'maker_refund_pub': '02${'aa' * 32}',
+            'seq_locktime': 5000,
+          }),
+        }
+      }));
+    } else if (xc['type'] == 'fail' && !failed.isCompleted) {
+      failed.complete(xc);
+    }
+  }
+
+  Future<void> close() => _server.close(force: true);
+}
+
 void main() {
+  final mock = _MockCore();
+  setUpAll(() => RustLib.initMock(api: mock));
+
+  // The swaps' second (file) copies stay in memory: no test writes outside its store.
+  setUp(() {
+    final tradeMirror = TradeListStore.mirror, recordMirror = RecordMirror.target;
+    TradeListStore.mirror = const NoTradeMirror();
+    RecordMirror.target = const NoTradeMirror();
+    addTearDown(() {
+      TradeListStore.mirror = tradeMirror;
+      RecordMirror.target = recordMirror;
+    });
+  });
+
   group('the rule (checkLockFinality)', () {
     test('locktime 0 and every input at 0xfffffffe or 0xffffffff: final', () {
       for (final seqs in [
@@ -159,7 +267,6 @@ void main() {
         [0xffffffff],
         [0xfffffffe, 0xffffffff],
         [0xffffffff, 0xfffffffe, 0xffffffff],
-        ['4294967295'], // an explorer that writes the field as decimal digits
       ]) {
         final v = checkLockFinality(lockTx(sequences: seqs), txid: kLegTxid);
         expect(v.ok, isTrue, reason: '$seqs: $v');
@@ -199,9 +306,8 @@ void main() {
         expect(() => requireFinalLock(lockTx(locktime: lt), txid: kLegTxid), throwsA(isA<SwapLockRefused>()));
       }
       // Also when every input is final (0xffffffff makes nLockTime moot at consensus, but a replaced
-      // block's lock with a locktime can still be held back), and with '1' as decimal digits.
+      // block's lock with a locktime can still be held back).
       expect(checkLockFinality(lockTx(locktime: 7, sequences: [0xffffffff]), txid: kLegTxid).unsafe, isTrue);
-      expect(checkLockFinality(lockTx(locktime: '1'), txid: kLegTxid).unsafe, isTrue);
     });
 
     test('missing or empty vin, a missing or unparseable sequence or locktime: fails closed', () {
@@ -219,6 +325,10 @@ void main() {
         'sequence negative': lockTx(sequences: [-1]),
         'sequence above 32 bits': lockTx(sequences: [0x100000000]),
         'sequence fractional': lockTx(sequences: [4294967295.0]),
+        'sequence fractional 0xfffffffe': lockTx(sequences: [4294967294.0]),
+        'sequence as decimal text 0xffffffff': lockTx(sequences: ['4294967295']),
+        'sequence as decimal text 0xfffffffe': lockTx(sequences: ['4294967294']),
+        'sequence as decimal text, the other input an integer': lockTx(sequences: [0xffffffff, '4294967294']),
         'sequence as hex text': lockTx(sequences: ['0xffffffff']),
         'sequence as words': lockTx(sequences: ['final']),
         'sequence empty text': lockTx(sequences: ['']),
@@ -228,6 +338,9 @@ void main() {
         'locktime negative': lockTx(locktime: -1),
         'locktime above 32 bits': lockTx(locktime: 0x100000000),
         'locktime fractional': lockTx(locktime: 0.0),
+        'locktime as decimal text 0': lockTx(locktime: '0'),
+        'locktime as decimal text 1': lockTx(locktime: '1'),
+        'locktime a bool': lockTx(locktime: false),
         'locktime as words': lockTx(locktime: 'zero'),
         'txid missing': lockTx()..remove('txid'),
         'another transaction': lockTx(txid: 'cd' * 32),
@@ -240,16 +353,39 @@ void main() {
         expect(() => requireFinalLock(tx, txid: kLegTxid), throwsA(isA<SwapLockUnreadable>()), reason: what);
       });
     });
+
+    test('read from the explorer\'s JSON text: only JSON integers count', () {
+      String body({required String locktime, required List<String> sequences}) => '{"txid":"$kLegTxid",'
+          '"locktime":$locktime,"vin":[${sequences.map((s) => '{"txid":"${'cc' * 32}","vout":0,"sequence":$s}').join(',')}]}';
+      Object? decoded(String locktime, List<String> sequences) =>
+          jsonDecode(body(locktime: locktime, sequences: sequences));
+
+      // Integers: final, or refused for good.
+      expect(checkLockFinality(decoded('0', ['4294967294', '4294967295']), txid: kLegTxid).ok, isTrue);
+      expect(checkLockFinality(decoded('0', ['4294967293']), txid: kLegTxid).unsafe, isTrue);
+      expect(checkLockFinality(decoded('1', ['4294967295']), txid: kLegTxid).unsafe, isTrue);
+
+      // Strings (even of the right digits), floats, null, out of range: unreadable, refused.
+      for (final (lt, seqs) in [
+        ('"0"', ['4294967295']),
+        ('0', ['"4294967294"']),
+        ('0', ['"4294967295"']),
+        ('"0"', ['"4294967295"']),
+        ('0.0', ['4294967295']),
+        ('0', ['4294967295.0']),
+        ('0', ['4.294967295e9']),
+        ('null', ['4294967295']),
+        ('0', ['null']),
+        ('0', ['4294967296']),
+        ('-1', ['4294967295']),
+      ]) {
+        final v = checkLockFinality(decoded(lt, seqs), txid: kLegTxid);
+        expect(v.unreadable, isTrue, reason: 'locktime $lt, sequences $seqs: $v');
+      }
+    });
   });
 
   group('the forward cross lift: refused BEFORE the claim reveals the secret', () {
-    late _MockCore mock;
-
-    setUpAll(() {
-      mock = _MockCore();
-      RustLib.initMock(api: mock);
-    });
-
     setUp(() {
       mock.calls.clear();
       AppStore.instance = _MemStore();
@@ -315,6 +451,8 @@ void main() {
         lockTx(sequences: [0xffffffff, null]),
         lockTx()..remove('locktime'),
         lockTx(locktime: 'x'),
+        lockTx(locktime: '0'), // digits as a string: not the integer the explorer serves
+        lockTx(sequences: ['4294967295']),
       ]) {
         mock.calls.clear();
         final rec = _record();
@@ -336,6 +474,115 @@ void main() {
       );
       final ev = await _withExplorer(lockTx(), () => XchainSwapService.checkAnchor(_record()));
       expect(ev.ok, isTrue);
+    });
+  });
+
+  group('the submarine reverse buy: refused BEFORE the Lightning invoice is paid', () {
+    setUp(() {
+      mock.calls.clear();
+      AppStore.instance = _MemStore();
+      final origin = Backend.origin;
+      addTearDown(() => Backend.origin = origin);
+    });
+
+    /// Drive a reverse buy whose maker locked the asset in [tx]; returns what stopped it.
+    Future<({Object error, _Relay relay, SubswapRecord rec})> drive(Map<String, dynamic> tx) async {
+      final relay = _Relay(tx);
+      await relay.start();
+      addTearDown(relay.close);
+      Backend.origin = relay.origin;
+      final rec = SubswapRecord(
+        buy: true,
+        state: SubState.starting,
+        asset: kAsset,
+        assetAtoms: BigInt.from(1000),
+        btcSats: BigInt.from(5000),
+        offerId: 'off-1',
+        makerPubkey: '02${'cc' * 32}',
+      );
+      Object? error;
+      try {
+        await SubswapService.runReverseBuy(rec);
+      } catch (e) {
+        error = e;
+      }
+      expect(error, isNotNull, reason: 'the buy must stop before paying');
+      return (error: error!, relay: relay, rec: rec);
+    }
+
+    /// The pay persists the invoice and a `paying` marker right before it pays, then asks the node:
+    /// none of that happened, in memory or on disk.
+    Future<void> expectNotPaid(SubswapRecord rec) async {
+      for (final r in [rec, await SubswapStore.load(id: rec.id)]) {
+        expect(r, isNotNull);
+        expect(r!.state, isNot(SubState.paying));
+        expect(r.bolt11, isEmpty);
+        expect(r.btcNodeKey, isEmpty);
+        expect(r.preimageHex, isEmpty);
+        expect(r.seqClaimTxid, isEmpty);
+      }
+    }
+
+    Future<void> expectRefused(Map<String, dynamic> tx, Matcher error, String failCode) async {
+      final d = await drive(tx);
+      expect(d.error, error);
+      await expectNotPaid(d.rec);
+      expect(d.rec.state, SubState.verifying, reason: 'refused before the leg was taken as verified');
+      expect(d.rec.legTxid, isEmpty);
+      // Nothing past the lock's own read was asked: no tip read, no anchor proof, no LSP pay.
+      expect(d.relay.paths.toSet(), {'/seqob/v1/ws', '/api/tx/$kLegTxid'});
+      expect(mock.calls, isNot(contains('crateApiXchainVerifySeqLegSafe')));
+      // The maker was told why.
+      final fail = await d.relay.failed.future.timeout(const Duration(seconds: 5));
+      expect(fail['code'], failCode);
+    }
+
+    test('a lock with a replaceable input is refused before the pay, and the maker told', () async {
+      for (final seqs in [
+        [0xfffffffd],
+        [0],
+        [0xffffffff, 0xfffffffd],
+      ]) {
+        mock.calls.clear();
+        await expectRefused(
+          lockTx(sequences: seqs),
+          isA<SwapLockRefused>()
+              .having((e) => e.reason, 'reason', contains('signals replacement'))
+              .having((e) => e.message, 'message', endsWith(kSubLockRefusedOutcome)),
+          'SEQ_LEG_NOT_FINAL',
+        );
+      }
+    });
+
+    test('a lock with a locktime is refused before the pay, and the maker told', () async {
+      await expectRefused(
+        lockTx(locktime: 200000),
+        isA<SwapLockRefused>().having((e) => e.reason, 'reason', 'it carries a locktime (200000)'),
+        'SEQ_LEG_NOT_FINAL',
+      );
+    });
+
+    test('a lock that cannot be read whole fails closed before the pay', () async {
+      for (final tx in [
+        lockTx()..remove('vin'),
+        lockTx(sequences: ['4294967295']), // a string, not the integer the explorer serves
+        lockTx(locktime: '0'),
+      ]) {
+        mock.calls.clear();
+        await expectRefused(tx, isA<SwapLockUnreadable>(), 'SEQ_LEG_UNREADABLE');
+      }
+    });
+
+    test('a final lock passes this gate (and stops at the next one, still unpaid)', () async {
+      final d = await drive(lockTx());
+      expect(d.error, isNot(isA<SwapLockRefused>()));
+      expect(d.error, isNot(isA<SwapLockUnreadable>()));
+      expect('${d.error}', contains('tip is unreadable')); // the explorer here serves no tip
+      expect(d.rec.state, SubState.verified);
+      expect(d.rec.legTxid, kLegTxid);
+      expect(d.relay.paths, contains('/api/blocks/tip/height'));
+      await expectNotPaid(d.rec);
+      expect((await d.relay.failed.future.timeout(const Duration(seconds: 5)))['code'], 'SEQ_TIP_UNREADABLE');
     });
   });
 

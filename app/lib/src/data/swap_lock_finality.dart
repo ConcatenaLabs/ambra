@@ -49,17 +49,11 @@ class LockFinality {
   String toString() => ok ? 'final' : (unsafe ? 'not final: $reason' : 'unreadable: $reason');
 }
 
-/// A 32-bit field of an explorer's transaction JSON: an integer in range, or a string of decimal
-/// digits holding one. Null for anything else (missing, negative, too large, fractional, text).
-int? _u32(Object? v) {
-  int? n;
-  if (v is int) {
-    n = v;
-  } else if (v is String && RegExp(r'^[0-9]{1,10}$').hasMatch(v)) {
-    n = int.tryParse(v);
-  }
-  return (n != null && n >= 0 && n <= _kMaxU32) ? n : null;
-}
+/// A 32-bit field of an explorer's transaction JSON. Esplora serves `locktime` and `sequence` as JSON
+/// integers, so only a JSON integer in 0..0xffffffff is read; anything else is null (unreadable, so
+/// refused): missing, null, a string (even "0" or "4294967294"), a float (even 4294967294.0), a bool,
+/// negative or too large.
+int? _u32(Object? v) => (v is int && v >= 0 && v <= _kMaxU32) ? v : null;
 
 /// Judge the other side's lock from the explorer's `/tx/<txid>` JSON ([tx]). When [txid] is given the
 /// JSON must name that same transaction, so the verdict is about the lock being bound and nothing else.
