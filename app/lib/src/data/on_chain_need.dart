@@ -81,6 +81,7 @@ Future<bool> ensureOnChain({
   required String purpose,
   required void Function(String) say,
   LeafService? leavesIn,
+  BigInt? maxFee,
   Duration poll = const Duration(seconds: 10),
 }) async {
   final leaves = leavesIn ?? LeafService.instance;
@@ -122,6 +123,9 @@ Future<bool> ensureOnChain({
     } catch (e) {
       debugPrint('[on chain] quote refused: $e');
       throw OnChainRefusal(DefaultWords.notMoved);
+    }
+    if (maxFee != null && (BigInt.tryParse('${(q['fee'] as Map?)?['amount']}') ?? BigInt.from(-1)) > maxFee) {
+      throw OnChainRefusal('Moving this payment costs more than the ticket allowed.');
     }
     // A round pays the whole coin a move gives (what is moved and its change) out of the operator's
     // own coins: when that is more than it can pay now, nothing is asked, so no coin waits.

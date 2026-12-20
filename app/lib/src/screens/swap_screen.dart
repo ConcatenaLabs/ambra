@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'found_again_screen.dart';
 import '../data/ark_btc_service.dart';
 import '../data/api_client.dart';
+import '../data/openamp_service.dart';
 import '../data/asset_picker.dart';
 import '../data/book_levels.dart';
 import '../data/btc_state.dart';
@@ -288,6 +289,7 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
     // Repaint when Lightning comes up / goes down: it gates the rail toggles and the
     // route a BTC pair resolves to (the composer no longer wraps a ListenableBuilder).
     LightningService.instance.addListener(_onLnChanged);
+    OpenAmpService.instance.addListener(_onRestrictedChanged);
     DevMode.instance.addListener(_onModeChanged);
     _payAmount.addListener(_onPayChanged);
     _recvAmount.addListener(_onRecvChanged);
@@ -339,6 +341,8 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
     _fetchBook();
   }
 
+  void _onRestrictedChanged() { if (mounted) setState(() {}); }
+
   @override
   void didUpdateWidget(SwapTab oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -350,6 +354,7 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
     _poll?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     LightningService.instance.removeListener(_onLnChanged);
+    OpenAmpService.instance.removeListener(_onRestrictedChanged);
     DevMode.instance.removeListener(_onModeChanged);
     _payAmount.removeListener(_onPayChanged);
     _recvAmount.removeListener(_onRecvChanged);
@@ -2145,7 +2150,9 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
     }
     // Leaf balances are read when the pickers draw, so a trade's coins show at once.
     Map<String, BigInt> leaves() => LeafService.instance.leafAtoms();
-    BigInt held(String h) => heldFigure(
+    BigInt held(String h) => OpenAmpService.instance.isRestricted(h)
+        ? OpenAmpService.instance.balances.where((b) => b.assetId == h).fold<BigInt>(BigInt.zero, (s, b) => s + (BigInt.tryParse(b.atoms) ?? BigInt.zero))
+        : heldFigure(
         onchain: BigInt.tryParse(_bal(h)) ?? BigInt.zero,
         leaves: leaves()[h] ?? BigInt.zero,
         channels: _lnChannels,
@@ -2159,7 +2166,7 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
       // holds it (a brand-new wallet lists BTC alone).
       // An asset the wallet holds only as what vests later is listed too, so a trade of it says
       // from when it can be used.
-      assets: () => <String>{kBtcSentinel, ..._payableAssets(), ...leaves().keys, ...LeafService.instance.vestingAtoms().keys}
+      assets: () => <String>{kBtcSentinel, ..._payableAssets(), ...OpenAmpService.instance.balances.map((b) => b.assetId), ...leaves().keys, ...LeafService.instance.vestingAtoms().keys}
           .where((h) => h == kBtcSentinel || held(h) > BigInt.zero || (LeafService.instance.vestingAtoms()[h] ?? BigInt.zero) > BigInt.zero)
           .toList(),
       // Each asset's one figure, as the balance row counts it: on-chain, leaves and Lightning
@@ -2170,7 +2177,11 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
           ? null
           : LeafService.instance.notVested(h, atoms, held(h),
               ticker: SeqAssets.labelFor(h).ticker, precision: SeqAssets.labelFor(h).precision),
-      onMoved: () => LeafService.instance.refresh(),
+      onMoved: () async {
+        await LeafService.instance.refresh();
+        final mnemonic = await WalletRepository.instance.readMnemonic();
+        if (mnemonic != null) await OpenAmpService.instance.refresh(mnemonic);
+      },
       ticker: (h) => h == kBtcSentinel ? 'BTC' : SeqAssets.labelFor(h).ticker,
       precision: (h) => h == kBtcSentinel ? 8 : SeqAssets.labelFor(h).precision,
       admittedReceives: (pay) => _userEngine!.admittedReceivesFor(pay),

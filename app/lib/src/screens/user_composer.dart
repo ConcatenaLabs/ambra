@@ -23,6 +23,11 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
+import '../data/restricted_host.dart';
+import '../data/on_chain_need.dart';
+import '../data/restricted_trade.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -146,7 +151,7 @@ UserTradeEngine _newTradeEngine(String walletTag) {
       final out = <Map<String, dynamic>>[];
       for (var i = 0; i < list.length; i++) {
         if (list[i] is! Map) continue;
-        final o = Map<String, dynamic>.from(list[i] as Map);
+        final o = normalizeRestrictedOffer(Map<String, dynamic>.from(list[i] as Map));
         bool ok = false;
         try {
           ok = await core.seqobVerifyOffer(offerJson: jsonEncode(offerForVerify(o)));
@@ -172,12 +177,16 @@ UserTradeEngine _newTradeEngine(String walletTag) {
     // refusal user mode has plain words for is said in them.
     // The engine's own following of a trade (its syncs and reads) is not a person's action: it
     // keeps no board waiting, so coins arriving while a trade waits still move in.
-    run: (cmd, args) => LeafService.instance.pay(cmd, args, true, !kFollowCommands.contains(cmd)),
+    run: (cmd, args) {
+      if (cmd == 'offboard') LeafService.instance.keepOnChain(kMoveWait + kKeepOnChain);
+      return LeafService.instance.pay(cmd, args, true, !kFollowCommands.contains(cmd));
+    },
     // The operator's anchor depth: at 0 a coin not ready yet is on its way, ready in a minute or two.
     anchorDepth: () => LeafService.instance.anchorDepth(),
     fetchJson: fetchJson,
     makers: () => [Backend.leafMaker, Backend.leafMakerBtc],
     relayBook: (pay, receive) async => [...await one(receive, pay), ...await one(pay, receive)],
+    restricted: AppRestrictedHost((pay, receive) async => [...await one(receive, pay), ...await one(pay, receive)]),
     relayFills: (pay, receive) async {
       Future<List<Map<String, dynamic>>> fills(String base, String quote) async {
         try {
@@ -312,6 +321,7 @@ class _UserComposerState extends State<UserComposer> {
   final _amountFocus = FocusNode(), _receiveFocus = FocusNode();
   /// Which amount the person typed: 'pay' or 'receive'. The other follows the book.
   String _fixed = 'pay';
+  RestrictedCard? _card;
   Ticket? _ticket;
   Candidate? _choice;
   bool _busy = false;
@@ -529,6 +539,7 @@ class _UserComposerState extends State<UserComposer> {
   String? _marketNote() => _noMarket(_get) ? UserWords.noMarket(widget.ticker(_get!), widget.ticker(_pay!)) : null;
 
   void _reset() {
+    _card = null;
     _ticket = null;
     _choice = null;
     _note = null;
@@ -670,7 +681,11 @@ class _UserComposerState extends State<UserComposer> {
         return;
       }
       setState(() {
-        if (q.ok) {
+        if (q.card != null) {
+          _card = q.card;
+          _error = null;
+        } else if (q.ok) {
+          _card = null;
           _ticket = q.ticket;
           _choice = q.choice;
           _moving = q.moving;
@@ -821,6 +836,7 @@ class _UserComposerState extends State<UserComposer> {
   }
 
   String _stateWord(Map r) {
+    if (r['source'] == 'composed' && r['viaHeld'] == true) return 'Your bitcoin bought ${widget.ticker('${r['via']}')}; ${r['ended'] == 'via' ? 'it is yours to trade or send.' : r['why'] ?? 'the rest of the trade is waiting.'}';
     if (r['state'] == 'settled') return UserWords.settled;
     final fees = (r['feesPaid'] as List?) ?? const [];
     if (r['state'] == 'returned' && fees.isNotEmpty) {
@@ -924,6 +940,7 @@ class _UserComposerState extends State<UserComposer> {
     }
     final t = _ticket;
     final shown = _trades
+        .where((r) => r['partOf'] == null)
         .where((r) => (r['state'] != 'confirming' || r['uncertain'] == true || widget.engine.confirmingNow(r['id'])) && r['ticket'] is Map)
         .toList()
         .reversed
@@ -1025,6 +1042,18 @@ class _UserComposerState extends State<UserComposer> {
       if ((_error ?? _note) != null)
         Text(_error ?? _note!, key: const ValueKey('ucNote'), style: TextStyle(color: _error != null ? Theme.of(context).colorScheme.error : null)),
       const SizedBox(height: 12),
+      if (_card != null) Card(key: const ValueKey('ucCard'), child: Padding(padding: const EdgeInsets.all(12), child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(_card!.text),
+            if (_card!.reason != null) Text(_card!.reason!),
+            if (_card!.code != null) TextButton(onPressed: () => Clipboard.setData(ClipboardData(text: _card!.code!)), child: const Text(RestrictedWords.copyCode)),
+            if (_card!.url != null) TextButton(onPressed: () => launchUrl(Uri.parse(_card!.url!), mode: LaunchMode.externalApplication), child: Text(_card!.linkText ?? 'Open issuer’s page')),
+            for (final a in _card!.choices) TextButton(onPressed: () => setState(() {
+              final side = _card!.side; _reset(); if (side == 'pay') { _pay = a; } else { _get = a; }
+            }), child: Text(RestrictedWords.choice(_card!.side, widget.ticker(a)))),
+          ]))),
+        if (t?.keep != null && t!.keep! > BigInt.zero) Text(RestrictedWords.keep(_amt(t.via!, t.keep!))),
+        if (t?.minutes != null) Text(RestrictedWords.takes(t!.minutes!)),
       if (t == null)
         FilledButton(key: const ValueKey('ucReview'), onPressed: _busy || _pay == null || _get == null ? null : _review,
             child: Text(_busy ? (_pricingLong ? UserWords.pricingLong : UserWords.pricing) : UserWords.review))
