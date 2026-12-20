@@ -111,3 +111,22 @@ class ReceiveWatch {
     return _state;
   }
 }
+
+/// Balance's held parts, including channel reserves and funds moving home.
+/// [channels] uses the same move/close adjustments as Balance, so a transfer
+/// between a channel and the tree changes location, never the total owned.
+Map<String, ReceiveFigure> receiveFigures({
+  required Map<String, BigInt> onchain,
+  required Map<String, BigInt> held,
+  required Map<String, BigInt> arriving,
+  required Map<String, BigInt> channels,
+}) {
+  final out = <String, ReceiveFigure>{};
+  for (final id in {...onchain.keys, ...held.keys, ...arriving.keys, ...channels.keys}) {
+    final pending = arriving[id] ?? BigInt.zero;
+    final settled = (onchain[id] ?? BigInt.zero) + (held[id] ?? BigInt.zero) +
+        (channels[id] ?? BigInt.zero) - pending;
+    out[id] = (settled: settled > BigInt.zero ? settled : BigInt.zero, arriving: pending);
+  }
+  return out;
+}

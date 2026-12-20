@@ -301,14 +301,13 @@ class _HistoryTabState extends State<HistoryTab> {
         ],
         if (_oamp.isNotEmpty) ...[
           const SizedBox(height: 22),
-          const SectionLabel('Restricted transfers (OpenAMP)'),
+          SectionLabel(DevMode.instance.on ? 'Restricted transfers (OpenAMP)' : 'Restricted transfers'),
           const SizedBox(height: 8),
           _OampHistoryCard(xfers: _oamp),
         ],
         const SizedBox(height: 22),
-        SecondaryButton(
-          label: 'Sign an OpenAMP request',
-          icon: Icons.draw,
+        RestrictedRequestHistoryAction(
+          devMode: DevMode.instance.on,
           onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SignScreen())),
         ),
       ]),
@@ -959,4 +958,18 @@ List<Map<String, dynamic>> arkReceipts(List<Map> movements, Set<String> own) {
     });
   }
   return out;
+}
+
+/// History's restricted-request action uses the vocabulary of the selected mode.
+class RestrictedRequestHistoryAction extends StatelessWidget {
+  const RestrictedRequestHistoryAction({super.key, required this.devMode, required this.onPressed});
+  final bool devMode;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => SecondaryButton(
+          label: devMode ? 'Sign an OpenAMP request' : 'Approve a restricted-asset request',
+          icon: Icons.draw,
+          onPressed: onPressed,
+        );
 }

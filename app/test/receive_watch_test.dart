@@ -4,6 +4,34 @@ import 'package:ambra/src/data/receive_watch.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('channel-only holdings moving to pending leaves and then settling are not income', () {
+    for (final asset in ['asset-only-in-channel', 'BTC']) {
+      for (final fee in [0, 10]) {
+        Map<String, ReceiveFigure> snapshot(int channel, int held, int pending) => receiveFigures(
+          onchain: const {}, held: {asset: BigInt.from(held)},
+          arriving: {asset: BigInt.from(pending)}, channels: {asset: BigInt.from(channel)},
+        );
+        final initial = snapshot(1000, 0, 0);
+        expect(initial[asset]?.settled, BigInt.from(1000));
+        final watch = ReceiveWatch()..start(initial);
+        // With or without a routing fee, the move is not a payment.
+        final moved = 990 - fee;
+        expect(watch.update(snapshot(10, moved, moved)), isNull);
+        expect(watch.update(snapshot(10, moved, 0)), isNull);
+        expect(watch.update(snapshot(10, moved + 200, 200)), ReceiveState.arriving(asset));
+        expect(watch.update(snapshot(10, moved + 200, 0)), ReceiveState.received(asset, BigInt.from(200)));
+      }
+    }
+  });
+
+  test('snapshot combines chain, channel reserves and pending leaves', () {
+    final snap = receiveFigures(onchain: {'a': BigInt.from(10)},
+      held: {'a': BigInt.from(50)}, arriving: {'a': BigInt.from(20)},
+      channels: {'a': BigInt.from(100), 'channel-only': BigInt.from(5)});
+    expect(snap['a'], (settled: BigInt.from(140), arriving: BigInt.from(20)));
+    expect(snap['channel-only'], (settled: BigInt.from(5), arriving: BigInt.zero));
+  });
+
   final usdx = 'aa' * 32, orng = 'bb' * 32;
   ReceiveFigure f(int settled, [int arriving = 0]) => (settled: BigInt.from(settled), arriving: BigInt.from(arriving));
   ReceiveState arriving(String a) => ReceiveState.arriving(a);
