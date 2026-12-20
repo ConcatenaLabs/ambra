@@ -1853,7 +1853,7 @@ class UserTradeEngine {
         }
         return const Estimate.no('not-offered');
       }
-      final es = restrictedEntries(await rh.book(pay, receive), payAsset: pay, receiveAsset: receive);
+      final es = restrictedEntries(await rh.book(pay, receive), payAsset: pay, receiveAsset: receive, supportsGated: rh.supportsGated);
       es.sort((a, b) => (a.rateNum * b.rateDen).compareTo(b.rateNum * a.rateDen));
       for (final e in es) {
         var get = receiveAtoms ?? ((payAtoms ?? BigInt.zero) * e.rateDen ~/ e.rateNum);
