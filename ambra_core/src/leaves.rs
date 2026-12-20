@@ -52,7 +52,10 @@ thread_local! {
 struct DeadlineGuard(Option<Instant>);
 impl DeadlineGuard {
     fn new(duration: Duration) -> Self {
-        Self(DEADLINE.with(|d| d.replace(Some(Instant::now() + duration))))
+        Self(DEADLINE.with(|d| {
+            let next = Instant::now() + duration;
+            d.replace(Some(d.get().map_or(next, |outer| outer.min(next))))
+        }))
     }
 }
 impl Drop for DeadlineGuard {
@@ -65,11 +68,24 @@ fn remaining() -> Option<Duration> {
 }
 fn command_budget(cmd: &str) -> Duration {
     Duration::from_secs(match cmd {
-        "info" | "balance" | "coins" | "boards" | "schedule" | "participations"
-        | "channels" | "offboards" => 60,
-        "sync" | "deposits" | "care" | "mailbox" | "restore" | "restore_history" => 240,
+        "schedule" => 60,
+        "create" | "open" => 120,
+        "restore" => 1800,
+        "info" | "balance" | "coins" | "boards" | "participations"
+        | "channels" | "offboards" | "received" | "channel_info" | "history"
+        | "sync" | "deposits" | "care" | "mailbox" | "restore_history" => 240,
         _ => 600,
     })
+}
+
+fn finish_command(cmd: &str, budget: Duration, result: Result<Value, Value>) -> Result<Value, Value> {
+        if result.is_err() && remaining().is_some_and(|d| d.is_zero()) {
+            return Err(refusal(if cmd == "restore" { Error::Unreachable(format!("{}: restore deadline expired", TIMEOUT)) } else { Error::Io(format!("{}: command '{}' timed out after {} s", TIMEOUT, cmd, budget.as_secs())) }));
+        }
+        if result.is_ok() && remaining().is_some_and(|d| d.is_zero()) {
+            eprintln!("slow leaf command completed: {}", cmd);
+        }
+        result
 }
 
 struct Http {
@@ -111,7 +127,7 @@ impl Platform for Http {
     }
 
     fn sleep(&self, d: Duration) {
-        std::thread::sleep(remaining().map_or(d, |left| d.min(left)))
+        std::thread::sleep(remaining().map_or(d, |left| d.min(if left.is_zero() { Duration::from_millis(250) } else { left })))
     }
 }
 
@@ -269,10 +285,7 @@ impl LeafWallet {
         let budget = command_budget(cmd);
         let _deadline = DeadlineGuard::new(budget);
         let result = command::run(&mut self.w, cmd, args).map_err(refusal);
-        if remaining().is_some_and(|d| d.is_zero()) {
-            return Err(refusal(Error::Io(format!("{}: command '{}' timed out after {} s", TIMEOUT, cmd, budget.as_secs()))));
-        }
-        result
+        finish_command(cmd, budget, result)
     }
 
     /// What the scheduled job does: a `sync`, then `care` when `care` names
@@ -429,15 +442,12 @@ fn held() -> std::sync::MutexGuard<'static, Option<Held>> {
 }
 
 /// Opens the wallet of `mnemonic` and keeps it open for [`run`]; a wallet
-/// already open with the same mnemonic is kept as it is. With `config`, a
+/// already open is dropped before opening a fresh handle. With `config`, a
 /// wallet the directory does not hold is created first, and its answer then
 /// says `created`.
 pub fn start(dir: &Path, mnemonic: &str, config: Option<&Value>, node_password: Option<String>) -> Result<Value, Value> {
     let id = who(dir, mnemonic);
     let mut g = held();
-    if g.as_ref().is_some_and(|h| h.who == id) {
-        return Ok(json!({"created": false}));
-    }
     *g = None;
     let created = match config {
         Some(c) if !exists(dir, mnemonic)? => {
@@ -462,6 +472,10 @@ pub fn start(dir: &Path, mnemonic: &str, config: Option<&Value>, node_password: 
 
 /// Runs a command on the wallet [`start`] opened.
 pub fn run(cmd: &str, args: &Value) -> Result<Value, Value> {
+    if cmd == "__ambra_close" {
+        stop();
+        return Ok(Value::Null);
+    }
     match held().as_mut() {
         Some(h) => h.wallet.run(cmd, args),
         None => Err(refusal(Error::Refused("the leaf wallet is not open".into()))),
@@ -508,6 +522,10 @@ mod tests {
         assert!(remaining().is_none());
         let outer = DeadlineGuard::new(Duration::from_secs(5));
         let saved = DEADLINE.with(Cell::get);
+        {
+            let _inner = DeadlineGuard::new(Duration::from_secs(60));
+            assert_eq!(DEADLINE.with(Cell::get), saved);
+        }
         let _ = std::panic::catch_unwind(|| {
             let _inner = DeadlineGuard::new(Duration::ZERO);
             assert_eq!(remaining(), Some(Duration::ZERO));
@@ -516,6 +534,24 @@ mod tests {
         assert_eq!(DEADLINE.with(Cell::get), saved);
         drop(outer);
         assert!(remaining().is_none());
+    }
+
+    #[test]
+    fn completed_results_survive_deadline() {
+        let _guard = DeadlineGuard::new(Duration::ZERO);
+        let value = json!({"result": {"mailbox": "accepted"}});
+        assert_eq!(finish_command("sync", Duration::ZERO, Ok(value.clone())), Ok(value));
+        let error = finish_command("restore", Duration::ZERO, Err(Value::Null)).unwrap_err();
+        assert_eq!(error["error"]["kind"], "unreachable");
+    }
+
+    #[test]
+    fn expired_sleep_does_not_spin() {
+        let http = Http { client: reqwest::blocking::Client::new() };
+        let _guard = DeadlineGuard::new(Duration::ZERO);
+        let start = Instant::now();
+        http.sleep(Duration::from_secs(1));
+        assert!(start.elapsed() >= Duration::from_millis(250));
     }
 
     #[test]
@@ -549,7 +585,9 @@ mod tests {
 
     #[test]
     fn budgets_are_conservative() {
-        assert_eq!(command_budget("coins").as_secs(), 60);
+        assert_eq!(command_budget("coins").as_secs(), 240);
+        assert_eq!(command_budget("restore").as_secs(), 1800);
+        assert_eq!(command_budget("schedule").as_secs(), 60);
         for cmd in ["sync", "deposits", "care"] {
             assert_eq!(command_budget(cmd).as_secs(), 240);
         }

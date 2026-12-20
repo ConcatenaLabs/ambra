@@ -223,6 +223,7 @@ class LeafService extends ChangeNotifier {
   }
 
   Future<void> _start() async {
+    final openingGen = _gen;
     final m = await WalletRepository.instance.readMnemonic();
     if (m == null) return;
     final dir = await dataDir();
@@ -260,7 +261,12 @@ class LeafService extends ChangeNotifier {
     final t0 = DateTime.now();
     debugPrint('[leaves] opening');
     try {
-      await leaves.leavesOpen(dir: dir, mnemonic: m, nodePassword: await nodePassword() ?? '');
+      final password = await nodePassword() ?? '';
+      if (openingGen != _gen) return;
+      _sessionMnemonic = m;
+      _sessionNodePassword = password;
+      await leaves.leavesOpen(dir: dir, mnemonic: m, nodePassword: _sessionNodePassword!);
+      if (openingGen != _gen) { await _closeAsync(); return; }
       // A wallet user mode joined by itself whose restore was cut short (the app closed, or the
       // operator did not answer) restores now, before it opens: never opened as if it held nothing.
       if (!DevMode.instance.on) {
@@ -551,9 +557,12 @@ class LeafService extends ChangeNotifier {
     _historyTimer = null;
     _gen++;
     _needsReopen = false;
+    _commandTail = null;
+    _sessionMnemonic = null;
+    _sessionNodePassword = null;
     final r = restoring;
     if (r != null) _restoreEnds(r.since);
-    if (open) leaves.leavesClose();
+    if (open) await _closeAsync();
     open = false;
     info = null;
     await _stampStopped();
@@ -1066,6 +1075,7 @@ class LeafService extends ChangeNotifier {
   /// it (pinning its key and the node's chain) and restores whatever the operator
   /// and the chain hold of this mnemonic's leaves.
   Future<Map<String, dynamic>> join(LeafOperator op, String nodePassword) async {
+    final joinGen = _gen;
     final m = await WalletRepository.instance.readMnemonic();
     if (m == null) throw LeafRefusal('refused', 'no wallet is open');
     final dir = await dataDir();
@@ -1073,10 +1083,17 @@ class LeafService extends ChangeNotifier {
     notifyListeners();
     final t0 = _restoreStarts();
     try {
+      if (joinGen != _gen) throw LeafRefusal('refused', 'The wallet was closed.');
+      _sessionMnemonic = m;
+      _sessionNodePassword = nodePassword;
       final cfg = {...op.toJson(), if (nodePassword.isNotEmpty) 'node_password': nodePassword};
       Map<String, dynamic> out;
       try {
         out = jsonDecode(await leaves.leavesJoin(dir: dir, mnemonic: m, configJson: jsonEncode(cfg))) as Map<String, dynamic>;
+        if (joinGen != _gen) {
+          await _closeAsync();
+          throw LeafRefusal('refused', 'The wallet was closed.');
+        }
         await _setRestored();
         _restoreEnds(t0);
       } catch (e) {
@@ -1088,6 +1105,10 @@ class LeafService extends ChangeNotifier {
         debugPrint('[leaves] join: made, its restore not answered: ${r.message}');
         await restoreOnce();
         out = {'info': jsonDecode(await _nativeCommand('info', '{}'))['result']};
+      }
+      if (joinGen != _gen) {
+        await _closeAsync();
+        throw LeafRefusal('refused', 'The wallet was closed.');
       }
       await AppStore.instance.write(_kOperator, jsonEncode(op.toJson()));
       await AppStore.instance.write(_kNodePassword, nodePassword);
@@ -1175,6 +1196,13 @@ class LeafService extends ChangeNotifier {
 
   Future<void>? _commandTail;
   bool _needsReopen = false;
+  String? _sessionMnemonic;
+  String? _sessionNodePassword;
+
+  static Future<void> _closeAsync() async {
+    if (debugClose != null) { debugClose!(); return; }
+    await leaves.leavesRun(command: '__ambra_close', argsJson: '{}');
+  }
 
   Future<String> _nativeCommand(String command, String argsJson) {
     final gen = _gen;
@@ -1184,21 +1212,30 @@ class LeafService extends ChangeNotifier {
       if (gen != _gen) throw LeafRefusal('refused', 'The wallet was closed.');
       final watch = Stopwatch()..start();
       var outcome = 'error';
+      var started = false;
       debugPrint('[leaves] command $command start');
       try {
         if (_needsReopen) {
           if (debugReopen != null) {
             await debugReopen!();
           } else {
-            final mnemonic = await WalletRepository.instance.readMnemonic();
+            final mnemonic = _sessionMnemonic;
             final dir = await dataDir();
-            final password = await nodePassword() ?? '';
+            final password = _sessionNodePassword ?? '';
             if (gen != _gen || mnemonic == null) throw LeafRefusal('refused', 'The wallet was closed.');
             await leaves.leavesOpen(dir: dir, mnemonic: mnemonic, nodePassword: password);
-            if (gen != _gen) throw LeafRefusal('refused', 'The wallet was closed.');
+            if (gen != _gen) {
+              await _closeAsync();
+              throw LeafRefusal('refused', 'The wallet was closed.');
+            }
+          }
+          if (gen != _gen) {
+            await _closeAsync();
+            throw LeafRefusal('refused', 'The wallet was closed.');
           }
           _needsReopen = false;
         }
+        started = true;
         final result = await (debugLibrary ?? _library)(command, argsJson);
         outcome = 'ok';
         return result;
@@ -1207,12 +1244,13 @@ class LeafService extends ChangeNotifier {
         if (refusal.message.contains('LEAF_COMMAND_TIMEOUT')) {
           outcome = 'timeout';
           if (gen == _gen) {
-            // This is a native refusal: command::run has returned and released HELD.
-            (debugClose ?? leaves.leavesClose)();
+            // The next open drops the old handle on the native worker.
+
             _needsReopen = true;
             debugPrint('[leaves] command $command timeout; recovery reopen on next command');
           }
-          throw LeafRefusal('timeout', leafTimeoutWords(command), plain: true);
+          throw LeafRefusal(command == 'restore' ? 'unreachable' : 'timeout',
+            started ? leafTimeoutWords(command) : 'Reopening the wallet timed out. The command has not started.', plain: true);
         }
         rethrow;
       } finally {
