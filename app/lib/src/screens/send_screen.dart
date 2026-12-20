@@ -1302,7 +1302,7 @@ class _SendTabState extends State<SendTab> {
     final canPickFee = _feeOptions().length > 1; // more than one held asset to choose from
     final canSend = !_loading && _error == null;
     final prec = _isBtc ? 8 : label.precision;
-    final balStr = formatAtoms(_balanceOf(_assetId), prec);
+    final balStr = formatDisplayAtoms(_balanceOf(_assetId), prec);
     // The form spends on-chain coins; when part of the holding sits in Lightning or
     // leaves, the field says which part it can send.
     final elsewhere = _lnAtoms(_assetId) + _leafAtoms(_assetId) > BigInt.zero;
@@ -1345,7 +1345,7 @@ class _SendTabState extends State<SendTab> {
                 key: const ValueKey('send-asset-picker'),
                 label: _isBtc ? 'BTC' : label.ticker,
                 trailing: !DevMode.instance.on
-                    ? 'balance ${formatAtoms(_totalOf(_assetId).toString(), prec)}'
+                    ? 'balance ${formatDisplayAtoms(_totalOf(_assetId).toString(), prec)}'
                     : (elsewhere ? '$balStr on-chain' : 'balance $balStr'),
                 onTap: _pickAsset,
               ),
