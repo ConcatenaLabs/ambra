@@ -113,6 +113,36 @@ class FakeLibrary {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  for (final scenario in ['channel', 'retry', 'forget', 'prune']) {
+    test('arrival receipts: $scenario', () async {
+      SharedPreferences.setMockInitialValues({});
+      const host = MethodChannel('receipt-test');
+      const key = 'ambra.leaves.arrivalReceipts';
+      final coin = <String, dynamic>{'leaf_id': 'same', 'asset': 'a', 'value': '5'};
+      final p = await SharedPreferences.getInstance();
+      var calls = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(host, (call) async {
+        calls++;
+        if (scenario == 'retry' && calls == 1) throw PlatformException(code: 'failed');
+        return null;
+      });
+      addTearDown(() => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(host, null));
+      if (scenario == 'prune') {
+        final old = DateTime.now().millisecondsSinceEpoch - kJobEntryKeepMs - 1000;
+        await p.setString(key, jsonEncode({'same': old, 'obsolete': old}));
+      }
+      await notifyArrived(coin, channel: host, dedupe: scenario != 'channel');
+      if (scenario == 'retry') expect(p.getString(key), isNull);
+      if (scenario == 'forget') {
+        await LeafService.forgetCare();
+        expect(p.getString(key), isNull);
+      }
+      await notifyArrived({...coin, 'value': '9'}, channel: host, dedupe: scenario != 'channel');
+      expect(calls, scenario == 'prune' ? 1 : 2);
+      if (scenario == 'prune') expect((jsonDecode(p.getString(key)!) as Map).keys, ['same']);
+    });
+  }
+
   group('the rules', () {
     test('kept until held, whole catch-ups counted, every attempt counted, the gate in median time', () {
       expect(phraseCoinsRefused({
@@ -623,7 +653,7 @@ void main() {
         once = true;
         await (await SharedPreferences.getInstance()).remove(kAppAliveKey);
         await jobOutcome(heldPass(coins: [live]), host: host);
-        await notifyArrived(live, channel: host);
+        await notifyArrived(live, channel: host, dedupe: true);
       };
       lib.elsewhere.add('z');
       await l.run('mailbox');

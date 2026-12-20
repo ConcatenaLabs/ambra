@@ -23,7 +23,8 @@ class StandIn {
   List<Map<String, dynamic>>? quotes;
   List<String>? last;
   bool away = false;
-  Map<String, dynamic>? topUp;
+  Object? topUp;
+  final settleQuotes = <Map<String, dynamic>>[];
   BigInt deduction = BigInt.zero;
   String? stored;
 
@@ -52,6 +53,7 @@ class StandIn {
           'dates': {'expiry': 1800000000},
         };
       case 'settle_quote':
+        settleQuotes.add(Map<String, dynamic>.from(a));
         return {'asset': a['asset'], 'value': a['value'], 'fee': '3', 'after': '${int.parse('${a['value']}') - 3}'};
       case 'swap_accept':
         last = '${a['offer']}'.split(':');
@@ -162,20 +164,24 @@ class StandIn {
 }
 
 void main() {
-  for (final scenario in ['valid', 'short', 'wrong asset', 'negative', 'overflow']) {
+  for (final scenario in ['valid', 'short', 'wrong asset', 'negative', 'overflow', 'garbage', 'zero']) {
     test('maker top-up: $scenario', () async {
       final s = StandIn()
         ..deduction = BigInt.from(scenario == 'short' ? 8 : 7)
         ..topUp = {
           'asset': scenario == 'wrong asset' ? x : y,
-          'margin': scenario == 'negative' ? '-7' : scenario == 'overflow' ? '${BigInt.one << 64}' : '7',
+          'margin': scenario == 'zero'
+              ? '0'
+              : scenario == 'negative' ? '-7' : scenario == 'overflow' ? '${BigInt.one << 64}' : '7',
         };
+      if (scenario == 'garbage') s.topUp = 'garbage';
       var now = 0;
       final q = await s.engine(now: () => now += 1000).quote(pay: x, receive: y, amount: BigInt.from(400000));
       expect(q.ok, scenario == 'valid');
       if (q.ok) {
         final c = q.choice!;
         final gets = BigInt.parse('${(c.terms!['gets'] as Map)['value']}');
+        expect(s.settleQuotes.where((a) => a['asset'] == y).last['value'], '$gets');
         expect(c.receive, gets - BigInt.from(3));
         expect(c.fees.any((f) => f['asset'] == y && f['atoms'] == BigInt.from(7)), isTrue);
         expect(q.ticket!.amountOut, c.receive);

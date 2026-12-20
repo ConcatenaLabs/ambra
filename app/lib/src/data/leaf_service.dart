@@ -1349,7 +1349,7 @@ class LeafService extends ChangeNotifier {
     for (final a in arrived) {
       arrivedCount++;
       _noteArrived(a);
-      unawaited(notifyArrived(a, channel: _channel));
+      unawaited(notifyArrived(a, channel: _channel, dedupe: true));
     }
     debugPrint('[leaves] ${arrived.length} coin(s) paid to another wallet\'s code taken in by the catch-up');
     // What the catch-up took in shows in the figures at once.
@@ -2094,8 +2094,13 @@ class LeafService extends ChangeNotifier {
 
   /// A different wallet opened on this phone: its own clock and index.
   static Future<void> forgetCare() async {
+    await _arrivalWrites;
+    try {
+      await _channel.invokeMethod('clearArrivalReceipts');
+    } catch (_) {}
     try {
       final p = await SharedPreferences.getInstance();
+      await p.remove('ambra.leaves.arrivalReceipts');
       await p.remove(_kCareAt);
       await p.remove(_kScanNext);
       await p.remove(_kClaims);
@@ -2724,29 +2729,28 @@ Duration nextAsk(Map<String, dynamic>? schedule, bool moving) {
 /// The notification for one coin received.
 Future<void> _arrivalWrites = Future.value();
 
-Future<void> notifyArrived(Map<String, dynamic> a, {required MethodChannel channel}) {
-  final next = _arrivalWrites.then((_) => _notifyArrivedOnce(a, channel: channel));
+Future<void> notifyArrived(Map<String, dynamic> a, {required MethodChannel channel, bool dedupe = false}) {
+  final next = _arrivalWrites.then((_) => _notifyArrivedOnce(a, channel: channel, dedupe: dedupe));
   _arrivalWrites = next.catchError((Object _) {});
   return next;
 }
 
-Future<void> _notifyArrivedOnce(Map<String, dynamic> a, {required MethodChannel channel}) async {
-  // Claim before calling the host, including when another catch-up pass is in flight.
-  // Keep receipts through the entire lifetime of job entries, then prune them.
-  final id = a['leaf_id'];
+Future<void> _notifyArrivedOnce(Map<String, dynamic> a, {required MethodChannel channel, required bool dedupe}) async {
+  const key = 'ambra.leaves.arrivalReceipts';
+  final id = dedupe ? a['leaf_id'] : null;
+  SharedPreferences? p;
+  final receipts = <String, int>{};
+  final now = DateTime.now().millisecondsSinceEpoch;
   if (id != null) {
-    final p = await SharedPreferences.getInstance();
+    p = await SharedPreferences.getInstance();
     await p.reload();
-    const key = 'ambra.leaves.arrivalReceipts';
     final raw = jsonDecode(p.getString(key) ?? '{}') as Map;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final receipts = <String, int>{
-      for (final e in raw.entries)
-        if (e.value is int && now - (e.value as int) <= kJobEntryKeepMs) '${e.key}': e.value as int,
-    };
+    for (final e in raw.entries) {
+      if (e.value is int && now - (e.value as int) <= kJobEntryKeepMs) {
+        receipts['${e.key}'] = e.value as int;
+      }
+    }
     if (receipts.containsKey('$id')) return;
-    receipts['$id'] = now;
-    if (!await p.setString(key, jsonEncode(receipts))) return;
   }
   final asset = '${a['asset'] ?? ''}';
   final label = SeqAssets.labelFor(asset);
@@ -2754,10 +2758,15 @@ Future<void> _notifyArrivedOnce(Map<String, dynamic> a, {required MethodChannel 
   try {
     await channel.invokeMethod('notify', {
       'id': '${a['leaf_id'] ?? asset}',
+      if (id != null) 'dedupeKey': '$id',
       'title': 'Payment received',
       'body': '$amount ${label.ticker} arrived.',
     });
-  } catch (_) {/* host tests: no platform */}
+    if (p != null) {
+      receipts['$id'] = now;
+      await p.setString(key, jsonEncode(receipts));
+    }
+  } catch (_) {/* A failed host call leaves the arrival retryable. */}
 }
 
 /// The scheduled job's pass, from a Flutter engine with no UI: open the leaf
@@ -2917,7 +2926,7 @@ Future<Map<String, dynamic>> jobOutcome(Map<String, dynamic> out, {required Meth
   final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
   final arrived = arrivals({'accepted': out['arrived']});
   for (final a in arrived) {
-    await notifyArrived(a, channel: host);
+    await notifyArrived(a, channel: host, dedupe: true);
   }
   final s = out['schedule'] as Map?;
   final libNow = s?['now'] as num?;
@@ -2944,7 +2953,7 @@ Future<Map<String, dynamic>> jobOutcome(Map<String, dynamic> out, {required Meth
   final a = catchUpAfterSync(base.wait, sync: sync, now: now);
   final h = catchUpHeld(a.wait, out['coins'], now);
   for (final c in [...a.arrived, ...h.arrived]) {
-    await notifyArrived(c, channel: host);
+    await notifyArrived(c, channel: host, dedupe: true);
   }
   await _jobEntry(base, h.wait, openAt, now);
   final waitMs = catchUpSyncIn(h.wait, now: now, libNow: libNow, openAt: openAt);
