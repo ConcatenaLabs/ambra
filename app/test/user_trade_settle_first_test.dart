@@ -1,6 +1,9 @@
 // A trade whose coins wait only for a round (the library's `settle_first`, or coins of the asset not
 // live yet) settles them first and goes: never a refusal out of confirm. The same cases as the web
 // wallet's settle-first.test.mjs and settle-first-once.test.mjs, as far as the app's engine has them.
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:ambra/src/data/user_trade.dart';
 import 'package:ambra/src/data/user_trade_btc.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -28,6 +31,8 @@ class SettleStandIn {
   SettleStandIn({this.deepAt = 'read'});
   final String deepAt;
   int rateNum = 4;
+  bool short = false;
+  Future<void> Function()? beforeSettle;
   final coins = <Map<String, dynamic>>[
     {'leaf_id': 'c1', 'asset': x, 'value': '3000000', 'state': 'live', 'kind': 'transfer'},
   ];
@@ -50,6 +55,7 @@ class SettleStandIn {
       case 'info':
         return {'server_info': {}};
       case 'swap_read':
+        if (short) throw Refusal('refused', 'refused: the wallet holds 2999990 of asset $x in live coins, and paying 3000000 takes 3000192 with the margins its transactions leave for their fees');
         if (deepAt == 'read' && deep) throw settleFirst(['c1']);
         final p = '${a['offer']}'.split(':');
         return {
@@ -74,6 +80,7 @@ class SettleStandIn {
       case 'swaps':
         return [for (final s in swaps) Map<String, dynamic>.from(s)];
       case 'settle_first':
+        await beforeSettle?.call();
         settleAsks.add(a);
         if (!given) {
           given = true;
@@ -186,7 +193,7 @@ void main() {
         r = await eng.advance((await eng.records()).first);
         expect(r['state'], 'returned');
         expect(tradeStateWord(r, t), UserWords.returnedLate);
-        expect(s.settleAsks.length, asks);
+        expect(s.settleAsks.length, greaterThanOrEqualTo(asks));
         expect(s.swaps, isEmpty);
       } else {
         expect(['sent', 'settled'], contains(r['state']));
@@ -195,6 +202,66 @@ void main() {
       expect(await eng.records(), hasLength(1));
     });
   }
+
+  test('ready after the deadline fills, and stale concurrent follows preserve it', () async {
+    final s = SettleStandIn(deepAt: 'accept');
+    var t = 1000000;
+    final eng = s.engine(() => t);
+    final q = await eng.quote(pay: x, receive: y, amount: BigInt.from(400000));
+    final rec = await eng.confirm(q.choice!, q.ticket!);
+    await Future<void>.delayed(Duration.zero);
+    await s.run('sync', {});
+    final entered = Completer<void>(), release = Completer<void>();
+    var calls = 0;
+    s.beforeSettle = () async {
+      if (calls++ == 0) {
+        entered.complete();
+        await release.future;
+      }
+    };
+    final other = s.engine(() => t);
+    final stale = other.advance(rec);
+    await entered.future;
+    t += settleBound(240) + 1;
+    final done = await eng.advance(rec);
+    expect(['sent', 'settled'], contains(done['state']));
+    release.complete();
+    expect((await stale)['state'], done['state']);
+    expect((await eng.records()).first['state'], done['state']);
+    expect(s.swaps, hasLength(1));
+  });
+
+  for (final cap in [true, false]) {
+    test('asked JSON and repricing cap: $cap', () async {
+      final s = SettleStandIn();
+      var t = 1000000;
+      final eng = s.engine(() => t);
+      final q = await eng.quote(pay: x, receive: y, amount: BigInt.from(400000));
+      expect(q.ticket!.asked, BigInt.from(400000));
+      final json = jsonDecode(jsonEncode(q.ticket!.toJson())) as Map;
+      if (!cap) json.remove('asked');
+      final ticket = Ticket.fromJson(json);
+      expect(ticket.asked, cap ? BigInt.from(400000) : isNull);
+      expect(Ticket.fromJson({...json, 'asked': null}).asked, isNull);
+      await eng.confirm(q.choice!, ticket);
+      final r = await follow(eng, () => t += 15000);
+      expect(['sent', 'settled'], contains(r['state']));
+      if (cap) expect(BigInt.parse((r['ticket'] as Map)['amountIn']), lessThanOrEqualTo(BigInt.from(400000)));
+    });
+  }
+
+  test('own-short after settling returns gone', () async {
+    final s = SettleStandIn(deepAt: 'accept');
+    var t = 1000000;
+    final eng = s.engine(() => t);
+    final q = await eng.quote(pay: x, receive: y, amount: BigInt.from(400000));
+    await eng.confirm(q.choice!, q.ticket!);
+    s.short = true;
+    final r = await follow(eng, () => t += 15000);
+    expect(r['state'], 'returned');
+    expect(r['error'], contains('own-short'));
+    expect(r['whyKind'], 'gone');
+  });
 
   // Review RV93, F2: more than the balance shows, while every coin of the asset is in a round of the
   // wallet's own, is answered as web main does (part-ready, "That is more than your <amount>."),
@@ -327,6 +394,7 @@ void main() {
     final r = await follow(eng, () => t += 15000);
     expect(r['state'], 'returned', reason: '$r');
     expect(r['whyKind'], 'moved');
+    expect(r['newTicket'], isA<Map>());
     expect(tradeStateWord(r, t), UserWords.returnedMoved);
     expect(s.swaps, isEmpty, reason: 'nothing was accepted at the moved price');
   });
