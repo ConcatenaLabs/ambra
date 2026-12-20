@@ -46,6 +46,9 @@ pub mod seqob_covenant_derive;
 /// sign/verify + cancel + maker identity key) — byte-matched to the Go relay.
 pub mod seqob_wire;
 pub mod seqob_courier;
+/// A resting order's terms in a note the wallet writes to itself in the order's funding (the web
+/// wallet's order-note.js format), and the orders those notes rebuild on a restore.
+pub mod order_note;
 // The cross-chain (BTC<->SEQ asset) swap glue now lives in the kit
 // (lwk_wollet::btc::xchain); api/mod.rs's xchain_* shims call into it.
 mod frb_generated;

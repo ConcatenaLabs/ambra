@@ -6,8 +6,9 @@
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `anchor_of`, `anchors_and_spendable`, `apply_fee_and_finish`, `base64_encode`, `btc_params`, `check_recipients`, `checked_on`, `checked_wollet`, `clear_scan_marks`, `coin_join_on`, `coins_of`, `controller_and_signer`, `covenant_display_ids`, `ct_str`, `ct_u64`, `derive_maker_payout`, `derive_maker_secret`, `enclave_prevout_to_txout`, `enclave_prevouts_to_txouts`, `enclave_sighash_inner`, `err`, `esplora_client`, `family_of`, `family_plan`, `fetch_utxo`, `find_own_stakes`, `forget_scan`, `fresh_unblinded_spk`, `hexbytes`, `hexstr_bytes`, `join_built`, `join_payment`, `join_sent`, `known_of`, `last_scan`, `lock_not_final`, `maker_identity_priv`, `mark_scanned`, `openamp_keypair`, `order_from_terms`, `outpoint_of`, `own_stake`, `parse_openamp_tx`, `payment_on`, `policy_native_rate`, `priv32`, `record_coins`, `record_in_force`, `recoverable_signature`, `refuse_final`, `refuse_pool_step`, `refuse_speed_up`, `rerr`, `rev_hex`, `reviewed_fee`, `reviewed_record`, `same_plan`, `scan_into`, `scanned_recently`, `select_taker_inputs`, `send_on`, `seq_addr_params`, `sequence_fee`, `shape_of`, `spend_ends`, `steps_now`, `swap_lock_on`, `synced_now`, `thresholds_at`, `tohex`, `view_sent`, `with_synced_wollet`, `wollet_cache`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
+// These functions are ignored because they are not marked as `pub`: `anchor_of`, `anchors_and_spendable`, `apply_fee_and_finish`, `base64_encode`, `btc_params`, `build_funding_on`, `check_funding`, `check_recipients`, `checked_on`, `checked_wollet`, `clear_scan_marks`, `coin_join_on`, `coins_of`, `controller_and_signer`, `covenant_address_of`, `covenant_display_ids`, `ct_str`, `ct_u64`, `derive_maker_secret`, `enclave_prevout_to_txout`, `enclave_prevouts_to_txouts`, `enclave_sighash_inner`, `err`, `esplora_client`, `family_of`, `family_plan`, `fetch_utxo`, `finalize_signed`, `find_own_stakes`, `forget_scan`, `fresh_unblinded_spk`, `funding_of`, `hexbytes`, `hexstr_bytes`, `is_swap_lock`, `join_built`, `join_payment`, `join_sent`, `known_of`, `last_scan`, `lock_not_final`, `maker_address_of`, `maker_identity_priv_of`, `maker_identity_priv`, `maker_payout_of`, `mark_scanned`, `mark_swap_lock`, `note_order`, `notes_in`, `openamp_keypair`, `order_from_terms`, `outpoint_of`, `own_stake`, `parse_openamp_tx`, `payment_on`, `policy_native_rate`, `prepare_with`, `priv32`, `record_coins`, `record_in_force`, `recoverable_signature`, `refuse_final`, `refuse_pool_step`, `refuse_speed_up`, `rerr`, `rev_hex`, `reviewed_fee`, `reviewed_record`, `same_plan`, `scan_into`, `scanned_recently`, `select_taker_inputs`, `send_on`, `seq_addr_params`, `sequence_fee`, `shape_of`, `spend_ends`, `steps_now`, `swap_lock_mark`, `swap_lock_on`, `synced_now`, `thresholds_at`, `tohex`, `view_sent`, `with_synced_wollet`, `wollet_cache`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Funding`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `cpfp_child`
 
 /// Whether a refused send is the network holding another transaction on the same coins
@@ -228,6 +229,49 @@ Future<CovenantPrepared> covenantPrepareOffer({
   tipHeight: tipHeight,
   expiryBlocks: expiryBlocks,
   makerIndex: makerIndex,
+);
+
+/// Build the funding of a covenant resting order, an UNSIGNED PSET (base64) to sign and broadcast
+/// as any send ([`sign_pset`], [`finalize_and_broadcast`]): `sell_atoms` of the sold asset to the
+/// covenant of `prepared_json` ([`covenant_prepare_offer`]), and the order's note
+/// ([`crate::order_note`]) in a data output of the fee asset (the policy asset when `fee_asset` is
+/// None), so a restore from the phrase alone rebuilds the order. The note is the web wallet's, so
+/// either wallet restores it.
+///
+/// Before anything is built the note's terms are checked to derive the covenant's very script,
+/// and the built transaction is checked to pay the covenant exactly and to carry the note: an
+/// order is never funded with a note that would not rebuild it. Refused when the terms do not fit
+/// a note (a maker key index above 65535). The funding is final and marked as a swap lock
+/// ([`build_swap_lock_tx`], ambra#291): no input signals replacement, nLockTime is 0.
+Future<String> covenantBuildFundingTx({
+  required String mnemonic,
+  required String esploraUrl,
+  required String preparedJson,
+  double? feeRateSatKvb,
+  FeeAsset? feeAsset,
+}) => RustLib.instance.api.crateApiCovenantBuildFundingTx(
+  mnemonic: mnemonic,
+  esploraUrl: esploraUrl,
+  preparedJson: preparedJson,
+  feeRateSatKvb: feeRateSatKvb,
+  feeAsset: feeAsset,
+);
+
+/// The resting orders the wallet's notes rebuild from its own transactions (synced first). Each
+/// transaction the wallet paid from that carries a note (a 59-byte data output) is opened with the
+/// phrase's note key, and an order is kept only when its terms, with the asset and amount of a
+/// taproot output beside it, derive that output's very script: a note that does not open, or
+/// opens to terms of another script, rebuilds nothing. `known_spks` are the covenant scripts the
+/// wallet's records hold already; they are not rebuilt again. Where each order's coin rests now
+/// (unspent, re-rested by a partial fill, or gone by a fill or a refund) is the caller's to ask.
+Future<List<NoteOrder>> covenantOrdersFromNotes({
+  required String mnemonic,
+  required String esploraUrl,
+  required List<String> knownSpks,
+}) => RustLib.instance.api.crateApiCovenantOrdersFromNotes(
+  mnemonic: mnemonic,
+  esploraUrl: esploraUrl,
+  knownSpks: knownSpks,
 );
 
 /// After funding the covenant, assemble the `seqob.v1.Offer` (covenant resting
@@ -655,7 +699,9 @@ Future<String> buildSendTx({
 /// and a buyer that refuses replaceable locks (as this wallet does, see the app's
 /// swap_lock_finality.dart) accepts it. The built PSET is checked before it is
 /// returned, so a builder whose defaults change fails closed rather than sending a
-/// replaceable lock. A stuck lock is still sped up by a child (CPFP).
+/// replaceable lock. The PSET carries a mark that it is a swap lock, so
+/// [`finalize_and_broadcast`] checks the finalized transaction again and refuses to
+/// send it unless it is still final. A stuck lock is still sped up by a child (CPFP).
 Future<String> buildSwapLockTx({
   required String mnemonic,
   required String esploraUrl,
@@ -696,6 +742,7 @@ Future<String> signPset({required String mnemonic, required String pset}) =>
     RustLib.instance.api.crateApiSignPset(mnemonic: mnemonic, pset: pset);
 
 /// Finalize a signed PSET into a transaction and broadcast it. Returns the txid.
+/// A swap lock ([`build_swap_lock_tx`]) is sent only if it is still final.
 Future<String> finalizeAndBroadcast({
   required String mnemonic,
   required String esploraUrl,
@@ -2345,6 +2392,76 @@ class MempoolStep {
           signer == other.signer &&
           coin == other.coin &&
           payIns == other.payIns;
+}
+
+/// A resting order the wallet's own notes rebuild ([`covenant_orders_from_notes`]): what My
+/// orders keeps of an order it placed, at the funding's covenant output.
+class NoteOrder {
+  /// The funding transaction, and its output that locked the order.
+  final String fundTxid;
+  final int fundVout;
+
+  /// The asset locked, display hex.
+  final String pay;
+
+  /// The asset asked for, display hex.
+  final String receive;
+
+  /// The atoms the funding locked.
+  final String sellAtoms;
+
+  /// The atoms asked for the whole amount locked.
+  final String recvAtoms;
+  final int makerIndex;
+  final String covenantSpkHex;
+
+  /// The covenant recipe, as [`covenant_prepare_offer`] gives it: what Reclaim rebuilds from.
+  final String preparedJson;
+
+  /// The refund's lock: a height below 500,000,000, else a median time.
+  final int expiryLocktime;
+
+  const NoteOrder({
+    required this.fundTxid,
+    required this.fundVout,
+    required this.pay,
+    required this.receive,
+    required this.sellAtoms,
+    required this.recvAtoms,
+    required this.makerIndex,
+    required this.covenantSpkHex,
+    required this.preparedJson,
+    required this.expiryLocktime,
+  });
+
+  @override
+  int get hashCode =>
+      fundTxid.hashCode ^
+      fundVout.hashCode ^
+      pay.hashCode ^
+      receive.hashCode ^
+      sellAtoms.hashCode ^
+      recvAtoms.hashCode ^
+      makerIndex.hashCode ^
+      covenantSpkHex.hashCode ^
+      preparedJson.hashCode ^
+      expiryLocktime.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is NoteOrder &&
+          runtimeType == other.runtimeType &&
+          fundTxid == other.fundTxid &&
+          fundVout == other.fundVout &&
+          pay == other.pay &&
+          receive == other.receive &&
+          sellAtoms == other.sellAtoms &&
+          recvAtoms == other.recvAtoms &&
+          makerIndex == other.makerIndex &&
+          covenantSpkHex == other.covenantSpkHex &&
+          preparedJson == other.preparedJson &&
+          expiryLocktime == other.expiryLocktime;
 }
 
 /// An ownership proof over a round-bound message: ECDSA/SHA-256, DER, with the coin's own key.

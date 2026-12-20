@@ -152,6 +152,7 @@ checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 name = "ambra_core"
 version = "0.1.0"
 dependencies = [
+ "aes",
  "aes-gcm",
  "android_logger 0.14.1",
  "anyhow",
@@ -160,6 +161,7 @@ dependencies = [
  "arca-wallet",
  "base64 0.22.1",
  "chacha20 0.9.1",
+ "ctr",
  "flutter_rust_bridge",
  "getrandom 0.2.17",
  "hkdf",

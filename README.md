@@ -289,7 +289,13 @@ module that implements it.
   (`app/lib/src/screens/cross_walk_screen.dart`). The BTC is refundable after the
   timeout and the secret reveals only on an anchor-safe asset leg.
 - **My orders**: the maker's own resting covenant orders (funded on-chain, posted to the
-  relay) with a reclaim path (`app/lib/src/screens/my_orders_screen.dart`).
+  relay) with a reclaim path (`app/lib/src/screens/my_orders_screen.dart`). Each order's
+  funding carries a note of its terms (a 59-byte data output in the fee asset, sealed to a key
+  only the phrase gives, in the web wallet's format: `ambra_core/src/order_note.rs`). After a
+  restore from the phrase or a reinstall, My orders reads the wallet's own transactions and
+  lists again every order whose note's terms derive its covenant's very script, placed here or
+  in the web wallet, at the coin it rests at, ready for Reclaim
+  (`app/lib/src/data/order_notes.dart`).
 
 **The mode, and leaves**
 - More > Mode is one setting, kept for each wallet, in the words every Sequentia wallet
