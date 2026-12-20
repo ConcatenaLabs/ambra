@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:ambra/src/data/ark_btc_service.dart';
 import 'package:ambra/src/data/config.dart';
+import 'package:ambra/src/data/fee_asset_rule.dart';
+import 'package:ambra/src/data/dev_mode.dart';
 import 'package:ambra/src/data/leaf_service.dart';
 import 'package:ambra/src/rust/api.dart' as core;
 import 'package:ambra/src/screens/send_screen.dart';
@@ -29,6 +31,86 @@ void main() {
     };
   });
   tearDown(() { sendSyncForTest = null; sendBtcSyncForTest = null; });
+
+  testWidgets('network fee warning follows chain funding and recipient', (t) async {
+    await t.pumpWidget(const MaterialApp(home: Scaffold(body: SendTab())));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('send-asset-picker')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('tSEQ').last);
+    await t.pumpAndSettle();
+    expect(find.text(noFeeAssetMessage), findsNothing);
+    await t.enterText(find.byType(TextField).at(0), 'tb1qexampleexampleexampleexampleexampleexample');
+    await t.enterText(find.byType(TextField).at(1), '1');
+    await t.pumpAndSettle();
+    expect(find.text('NETWORK FEE'), findsOneWidget);
+    expect(find.text(noFeeAssetMessage), findsOneWidget);
+    await t.enterText(find.byType(TextField).at(1), '11');
+    await t.pumpAndSettle();
+    expect(find.text(noFeeAssetMessage), findsNothing);
+    final vectors = jsonDecode(File('test/pay_code_vectors.json').readAsStringSync()) as Map;
+    final leaves = LeafService.instance;
+    final info = leaves.info;
+    final open = leaves.open;
+    final joined = leaves.joined;
+    addTearDown(() {
+      leaves.info = info;
+      leaves.open = open;
+      leaves.joined = joined;
+    });
+    leaves.open = true;
+    leaves.joined = true;
+    leaves.info = Map<String, dynamic>.from(vectors['info'] as Map);
+    await t.enterText(find.byType(TextField).at(0), vectors['cases'][0]['library'] as String);
+    await t.enterText(find.byType(TextField).at(1), '1');
+    await t.pumpAndSettle();
+    expect(find.text(noFeeAssetMessage), findsNothing);
+  });
+
+  for (final dev in [false, true]) {
+    testWidgets('tree-only USDX fee panel in developer mode $dev', (t) async {
+      const usd = '2a515539da5e6a60caa7766ecd65bac0c10d15717ddd2088844ba58f4d04b9de';
+      final leaves = LeafService.instance;
+      final oldOpen = leaves.open;
+      final oldJoined = leaves.joined;
+      final oldBalance = leaves.balance;
+      final oldInfo = leaves.info;
+      addTearDown(() async {
+        leaves.open = oldOpen;
+        leaves.joined = oldJoined;
+        leaves.balance = oldBalance;
+        leaves.info = oldInfo;
+        await DevMode.instance.load();
+      });
+      await DevMode.instance.loadFor('fee panel test wallet');
+      await DevMode.instance.set(dev);
+      final vectors = jsonDecode(File('test/pay_code_vectors.json').readAsStringSync()) as Map;
+      leaves.open = true;
+      leaves.joined = true;
+      leaves.info = Map<String, dynamic>.from(vectors['info'] as Map);
+      leaves.balance = {'held': {usd: '1000000000'}};
+      sendSyncForTest = () async => core.WalletSync(
+          tipHeight: 1, tipHash: '', nextIndex: 0, balances: [], largestCoins: []);
+      await t.pumpWidget(const MaterialApp(home: Scaffold(body: SendTab())));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('send-asset-picker')));
+      await t.pumpAndSettle();
+      await t.tap(find.text('USDX').last);
+      await t.pumpAndSettle();
+      for (final destination in [
+        'tb1qexampleexampleexampleexampleexampleexample',
+        vectors['cases'][0]['library'] as String,
+      ]) {
+        await t.enterText(find.byType(TextField).at(0), destination);
+        await t.enterText(find.byType(TextField).at(1), '1');
+        await t.pumpAndSettle();
+        expect(find.text(noFeeAssetMessage), dev ? findsOneWidget : findsNothing);
+        expect(find.text('NETWORK FEE'), findsNothing);
+        expect(find.text('PAY FEE IN'), dev ? findsOneWidget : findsNothing);
+      }
+      await t.pumpWidget(const SizedBox());
+    });
+  }
 
   testWidgets('board notifications refresh Send; unrelated notifications do not', (t) async {
     await t.pumpWidget(const MaterialApp(home: Scaffold(body: SendTab())));

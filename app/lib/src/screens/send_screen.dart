@@ -218,6 +218,8 @@ class _SendTabState extends State<SendTab> {
   @override
   void initState() {
     super.initState();
+    _addr.addListener(_feeFormChanged);
+    _amount.addListener(_feeFormChanged);
     WalletRepository.instance.addListener(_walletChanged);
     _btc = BtcState.instance.last; // show BTC at once if the Balance tab already scanned
     _loadCached(); // render the form from last-known balances at once
@@ -299,6 +301,8 @@ class _SendTabState extends State<SendTab> {
     LeafService.instance.removeListener(_onLeaves);
     ArkBtcService.instance.removeListener(_onLeaves);
     WalletRepository.instance.removeListener(_walletChanged);
+    _addr.removeListener(_feeFormChanged);
+    _amount.removeListener(_feeFormChanged);
     _addr.dispose();
     _amount.dispose();
     _feeRateCtl.dispose();
@@ -1419,6 +1423,31 @@ class _SendTabState extends State<SendTab> {
     }
   }
 
+  /// Offboards quote their own fee from leaves, not the wallet's chain coins.
+  void _feeFormChanged() {
+    if (mounted) setState(() {});
+  }
+
+  bool get _showNetworkFee {
+    if (DevMode.instance.on) return true;
+    final input = _addr.text.trim();
+    if (input.isEmpty || LeafService.instance.paysInTree(input)) return false;
+    try {
+      if (PayCode.read(input) != null) return false;
+    } on FormatException {
+      return false;
+    }
+    final bal = BigInt.tryParse(_balanceOf(_assetId)) ?? BigInt.zero;
+    final atoms = parseAtoms(_amount.text, SeqAssets.labelFor(_assetId).precision) ?? BigInt.zero;
+    if (bal <= BigInt.zero || atoms > bal) return false;
+    if (!isConfidentialAddress(input) && _feeAsset == null &&
+        LeafService.instance.open && atoms > BigInt.zero &&
+        atoms <= LeafService.instance.spendableAtoms(_assetId)) {
+      return false;
+    }
+    return true;
+  }
+
   @override
   Widget build(BuildContext context) {
     final label = SeqAssets.labelFor(_assetId);
@@ -1545,15 +1574,15 @@ class _SendTabState extends State<SendTab> {
                   AmbraField(label: 'Fee rate (sat/vB, optional)', controller: _feeRateCtl, hint: 'default 2'),
                 ] else
                   const Text(DefaultWords.btcFee, style: AmbraText.sub),
-              ] else if (DevMode.instance.on) ...[
-                // Default mode's form names no fee asset, as the web wallet's: the fee is the asset
-                // sent, said in the review, and the instant part pays its own (ambra #257).
-                const SectionLabel('Pay fee in'),
+              ] else if (_showNetworkFee) ...[
+                // The instant part quotes its own fee in review (ambra #257).
+                // Default mode shows this panel only for the wallet's chain coins.
+                SectionLabel(DevMode.instance.on ? 'Pay fee in' : 'Network fee'),
                 const SizedBox(height: 8),
                 _PickerField(
                   label: _feeLabel,
-                  trailing: canPickFee ? 'any asset you hold' : null,
-                  onTap: canPickFee ? _pickFee : null,
+                  trailing: DevMode.instance.on && canPickFee ? 'any asset you hold' : null,
+                  onTap: DevMode.instance.on && canPickFee ? _pickFee : null,
                 ),
                 const SizedBox(height: 10),
                 if (_feeAsset == null)
