@@ -422,6 +422,84 @@ pub fn send(destination: &str, sats_amount: Option<u64>) -> Result<Value, Value>
     }
 }
 
+/// A Bitcoin address, read before the wallet is asked anything: an
+/// offboard's destination ([`offboard_fee`], [`offboard_max`]).
+fn bitcoin_address(destination: &str) -> Result<Address<bitcoin::address::NetworkUnchecked>, Value> {
+    Address::from_str(destination.trim()).map_err(|_| refusal("not a Bitcoin address"))
+}
+
+/// The address checked against the open wallet's network.
+fn on_network(w: &Wallet, a: Address<bitcoin::address::NetworkUnchecked>) -> Result<Address, Value> {
+    a.require_network(runtime().block_on(w.network()).map_err(err)?)
+        .map_err(|e| refusal(format!("the address: {}", e)))
+}
+
+/// What paying `sats` out of the ark to the Bitcoin address `destination`
+/// costs now (an offboard: [`send`]'s `onchain`), its fee on top of the
+/// amount: `{"fee", "gross"}`. When the ark cannot cover the amount the fee is
+/// the most it could be (Bark's estimate). The native twin of bark-wasm's
+/// `offboard_fee`.
+pub fn offboard_fee(destination: &str, sats_amount: u64) -> Result<Value, Value> {
+    let a = bitcoin_address(destination)?;
+    if sats_amount == 0 {
+        return Err(refusal("an amount greater than zero"));
+    }
+    let w = wallet()?;
+    let dest = on_network(&w, a)?;
+    let e = runtime().block_on(w.estimate_send_onchain(&dest, Amount::from_sat(sats_amount))).map_err(err)?;
+    Ok(json!({"fee": sats(e.fee), "gross": sats(e.gross_amount)}))
+}
+
+/// The most a payment out of `have` sats can carry once its own fee is paid
+/// out of them, `fee_of` pricing each amount tried: everything priced, the fee
+/// taken off, priced again (a fee may grow with the amount), at most six
+/// times, keeping the largest amount that fits with its own fee. `(amount, its
+/// fee)`; `(0, the fee)` when the fee takes everything. The web wallet's
+/// `btcArk.max` (btc-ark.js `max`): change the two together.
+pub fn largest_payable<E>(have: u64, mut fee_of: impl FnMut(u64) -> Result<u64, E>) -> Result<(u64, u64), E> {
+    let (mut amount, mut best, mut best_fee, mut last_fee) = (have, 0u64, 0u64, 0u64);
+    for _ in 0..6 {
+        if amount == 0 {
+            break;
+        }
+        let fee = fee_of(amount)?;
+        last_fee = fee;
+        if amount.saturating_add(fee) <= have && amount > best {
+            best = amount;
+            best_fee = fee;
+        }
+        let next = have.saturating_sub(fee);
+        if next == amount {
+            break;
+        }
+        amount = next;
+    }
+    Ok((best, if best > 0 { best_fee } else { last_fee }))
+}
+
+/// The most the ark can pay the Bitcoin address `destination` now, the
+/// payment's own fee paid out of what it can spend: what is spendable, priced
+/// as [`offboard_fee`] prices it, sized by [`largest_payable`]. `{"max", "fee",
+/// "spendable", "min"}` in sats: `max` is "0" when the fee takes all that is
+/// spendable, and `min` is the least the destination takes (its dust), under
+/// which the ark sends nothing. The web wallet's `btcArk.max(to)`.
+pub fn offboard_max(destination: &str) -> Result<Value, Value> {
+    let a = bitcoin_address(destination)?;
+    let w = wallet()?;
+    let dest = on_network(&w, a)?;
+    let have = runtime().block_on(w.balance()).map_err(err)?.spendable.to_sat();
+    let (max, fee) = largest_payable(have, |amount| {
+        runtime().block_on(w.estimate_send_onchain(&dest, Amount::from_sat(amount))).map(|e| e.fee.to_sat())
+    })
+    .map_err(err)?;
+    Ok(json!({
+        "max": max.to_string(),
+        "fee": fee.to_string(),
+        "spendable": have.to_string(),
+        "min": sats(dest.script_pubkey().minimal_non_dust()),
+    }))
+}
+
 /// An invoice of `sats` paid into the ark: claimed by [`sync`] while the app
 /// runs, or at once by [`receive_status`] with `claim`. The answer is
 /// `{"invoice", "payment_hash", "expires_at"}`.
@@ -714,6 +792,9 @@ mod tests {
             Err(e) => println!("invoice refused {}", e),
         }
         println!("pay fee {}", pay_fee(20_000).expect("pay fee"));
+        let own = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
+        println!("offboard fee {:?}", offboard_fee(own, 20_000));
+        println!("offboard max {:?}", offboard_max(own));
         println!("board address {}", board_address().expect("board address"));
         close();
     }
@@ -722,5 +803,62 @@ mod tests {
     fn hex() {
         assert_eq!(hex_decode("00ff10").unwrap(), vec![0, 255, 16]);
         assert!(hex_decode("abc").is_err());
+    }
+
+    /// #212 as the testnet met it: 11 649 sat spendable while a board still
+    /// arrived, the move priced at 7 584 sat. Sent whole it needed 19 233; the
+    /// most that fits with its own fee is what is spendable less that fee.
+    #[test]
+    fn the_largest_payment_leaves_room_for_its_fee() {
+        let mut asked = vec![];
+        let r = largest_payable(11_649, |a| {
+            asked.push(a);
+            Ok::<_, ()>(7_584)
+        });
+        assert_eq!(r, Ok((4_065, 7_584)));
+        assert_eq!(asked, [11_649, 4_065]);
+    }
+
+    #[test]
+    fn a_fee_that_takes_everything_leaves_nothing_to_pay() {
+        assert_eq!(largest_payable(7_584, |_| Ok::<_, ()>(7_584)), Ok((0, 7_584)));
+        assert_eq!(largest_payable(5_000, |_| Ok::<_, ()>(7_584)), Ok((0, 7_584)));
+        // Nothing spendable: nothing is priced.
+        assert_eq!(largest_payable(0, |_| -> Result<u64, ()> { panic!("priced") }), Ok((0, 0)));
+    }
+
+    #[test]
+    fn a_fee_that_grows_with_the_amount_is_priced_again() {
+        // 100 sat and 1% of the amount.
+        let fee = |a: u64| Ok::<_, ()>(100 + a / 100);
+        let (amount, f) = largest_payable(100_000, fee).unwrap();
+        assert_eq!((amount, f), (98_911, 1_089));
+        assert!(amount + f <= 100_000);
+        assert!(amount + 1 + fee(amount + 1).unwrap() > 100_000, "one sat more would not fit");
+        // A fee that steps up past 5 000 sat: never an amount that does not fit with its own fee,
+        // and at most six prices.
+        let mut calls = 0;
+        let (amount, f) = largest_payable(5_300, |a| {
+            calls += 1;
+            Ok::<_, ()>(if a > 5_000 { 500 } else { 200 })
+        })
+        .unwrap();
+        assert_eq!((amount, f), (4_800, 200));
+        assert!(calls <= 6);
+    }
+
+    #[test]
+    fn a_price_refused_is_the_answer() {
+        assert_eq!(largest_payable(10_000, |_| Err::<u64, _>("the server")), Err("the server"));
+    }
+
+    /// The offboard's destination and amount are read before the wallet is asked.
+    #[test]
+    fn offboard_pricing_refuses_what_is_not_an_offboard() {
+        for f in [offboard_fee("hello", 1_000), offboard_max("hello"), offboard_max("")] {
+            assert_eq!(f.unwrap_err()["error"]["message"], "not a Bitcoin address");
+        }
+        let e = offboard_fee("tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", 0).unwrap_err();
+        assert_eq!(e["error"]["message"], "an amount greater than zero");
     }
 }

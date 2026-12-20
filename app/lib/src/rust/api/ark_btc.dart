@@ -110,6 +110,22 @@ Future<String> arkPay({
   wait: wait,
 );
 
+/// What paying `sats` out of the ark to the Bitcoin address `destination` costs
+/// now, the fee on top of the amount: `{fee, gross}`.
+Future<String> arkOffboardFee({
+  required String destination,
+  required BigInt sats,
+}) => RustLib.instance.api.crateApiArkBtcArkOffboardFee(
+  destination: destination,
+  sats: sats,
+);
+
+/// The most the ark can pay the Bitcoin address `destination` now, its own fee
+/// paid out of what is spendable: `{max, fee, spendable, min}` in sats (`min`:
+/// the least the address takes).
+Future<String> arkOffboardMax({required String destination}) =>
+    RustLib.instance.api.crateApiArkBtcArkOffboardMax(destination: destination);
+
 /// A payment's state under `hash` (`drive`: asked of the server first):
 /// `{state: none|pending|complete, preimage?}`.
 Future<String> arkPayStatus({required String hash, required bool drive}) =>

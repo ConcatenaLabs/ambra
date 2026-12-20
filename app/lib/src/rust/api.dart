@@ -134,6 +134,30 @@ Future<BtcTx> btcPrepare({
   feeRate: feeRate,
 );
 
+/// Reads the wallet's Bitcoin coins, each with its confirmation: [`BtcConfirmed`].
+Future<BtcConfirmed> btcConfirmed({
+  required String mnemonic,
+  required String t4Api,
+}) =>
+    RustLib.instance.api.crateApiBtcConfirmed(mnemonic: mnemonic, t4Api: t4Api);
+
+/// As [`btc_prepare`], but spending confirmed coins only: a board's funding,
+/// which a coin still in the mempool would leave invalid were its transaction
+/// replaced or dropped. Built and signed, not broadcast.
+Future<BtcTx> btcPrepareConfirmed({
+  required String mnemonic,
+  required String t4Api,
+  required String address,
+  required BigInt amountSats,
+  required double feeRate,
+}) => RustLib.instance.api.crateApiBtcPrepareConfirmed(
+  mnemonic: mnemonic,
+  t4Api: t4Api,
+  address: address,
+  amountSats: amountSats,
+  feeRate: feeRate,
+);
+
 /// Broadcast a prepared Bitcoin testnet4 transaction hex; returns the txid.
 Future<String> btcBroadcast({required String t4Api, required String txHex}) =>
     RustLib.instance.api.crateApiBtcBroadcast(t4Api: t4Api, txHex: txHex);
@@ -1522,6 +1546,38 @@ class BtcBalance {
           balanceSats == other.balanceSats &&
           externalNext == other.externalNext &&
           changeNext == other.changeNext;
+}
+
+/// The kit's Bitcoin (testnet4) coins by confirmation, in sats as strings:
+/// what the coins whose transaction is in a block hold (`confirmed_sats`, all a
+/// board of the Bitcoin ark may spend: [`btc_prepare_confirmed`]), what those
+/// still in the mempool hold (`unconfirmed_sats`), and how many coins are
+/// confirmed. [`btc_sync`]'s balance counts both.
+class BtcConfirmed {
+  final String confirmedSats;
+  final String unconfirmedSats;
+  final int confirmedCoins;
+
+  const BtcConfirmed({
+    required this.confirmedSats,
+    required this.unconfirmedSats,
+    required this.confirmedCoins,
+  });
+
+  @override
+  int get hashCode =>
+      confirmedSats.hashCode ^
+      unconfirmedSats.hashCode ^
+      confirmedCoins.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BtcConfirmed &&
+          runtimeType == other.runtimeType &&
+          confirmedSats == other.confirmedSats &&
+          unconfirmedSats == other.unconfirmedSats &&
+          confirmedCoins == other.confirmedCoins;
 }
 
 /// A located BTC HTLC funding output (value as a string for FFI precision).

@@ -1,0 +1,430 @@
+//! The kit's BTC at the shared address, confirmed coins only: what a board of
+//! the Bitcoin ark spends (#211). The kit's own Bitcoin wallet
+//! (`lwk_wollet::btc::wallet`) counts and spends a coin still in the mempool as
+//! any other, and a board funded from one is never valid if that coin's
+//! transaction is replaced or dropped. The web wallet boards confirmed coins
+//! only (`btcDrainUnsigned` filters `confirmed`), and so does the app.
+//!
+//! The keys, the scan window and the signing are the kit's, which keeps its own
+//! private: BIP84 `m/84'/1'/0'/{0,1}/i`, P2WPKH, BIP143, every input
+//! replaceable, change to the next change address. Only the coins differ: each
+//! is read with its confirmation (esplora's `GET /address/:a/utxo`,
+//! `status.confirmed`), and only those in a block are counted
+//! ([`confirmed_sats`]) or spent ([`select`]).
+
+use std::str::FromStr;
+
+use lwk_wollet::bitcoin::bip32::{ChildNumber, DerivationPath, Xpriv};
+use lwk_wollet::bitcoin::consensus::encode::serialize_hex;
+use lwk_wollet::bitcoin::hashes::Hash;
+use lwk_wollet::bitcoin::secp256k1::{All, Message, Secp256k1, SecretKey};
+use lwk_wollet::bitcoin::sighash::SighashCache;
+use lwk_wollet::bitcoin::{
+    absolute::LockTime, transaction::Version, Address, Amount, CompressedPublicKey, EcdsaSighashType, OutPoint,
+    ScriptBuf, Sequence, Transaction, TxIn, TxOut, Txid, Witness,
+};
+use lwk_wollet::btc::addr::ChainAddressParams;
+use serde_json::Value;
+
+/// P2WPKH dust (sats): change at or below it goes to the fee, as the kit does.
+const DUST: u64 = 294;
+
+/// Coin lists read at once, as the kit's own reads.
+const CONCURRENCY: usize = 8;
+
+/// One coin of the phrase's Bitcoin keys: where it is, what it holds, whether
+/// its transaction is in a block, and the key that spends it (the change chain
+/// or the receive chain, and its index).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Coin {
+    pub outpoint: OutPoint,
+    pub value: u64,
+    pub confirmed: bool,
+    pub internal: bool,
+    pub index: u32,
+}
+
+/// The coins esplora lists for the address of key (`internal`, `index`)
+/// (`GET /address/:a/utxo`), each with whether its transaction is in a block. A
+/// coin with no `status.confirmed` of `true` is taken as unconfirmed; an entry
+/// that does not read is left out, and so is never spent.
+pub fn parse_utxos(list: &Value, internal: bool, index: u32) -> Vec<Coin> {
+    list.as_array()
+        .map(|a| a.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|u| {
+            let txid = Txid::from_str(u.get("txid")?.as_str()?).ok()?;
+            let vout = u32::try_from(u.get("vout")?.as_u64()?).ok()?;
+            let value = u.get("value")?.as_u64()?;
+            let confirmed = u.pointer("/status/confirmed").and_then(Value::as_bool) == Some(true);
+            Some(Coin { outpoint: OutPoint { txid, vout }, value, confirmed, internal, index })
+        })
+        .collect()
+}
+
+/// What the confirmed coins hold, in sats: all a board may spend.
+pub fn confirmed_sats(coins: &[Coin]) -> u64 {
+    coins.iter().filter(|c| c.confirmed).map(|c| c.value).sum()
+}
+
+/// What the coins still in the mempool hold, in sats.
+pub fn unconfirmed_sats(coins: &[Coin]) -> u64 {
+    coins.iter().filter(|c| !c.confirmed).map(|c| c.value).sum()
+}
+
+/// vbytes of a transaction spending `nin` P2WPKH inputs to outputs whose
+/// scripts are `outs` bytes long: 9 bytes of value and length besides each
+/// script, so 31 for P2WPKH (the kit's figure) and 43 for P2TR (a board's
+/// funding address), which the kit counted as 31.
+fn vbytes(nin: usize, outs: &[usize]) -> u64 {
+    let out: usize = outs.iter().map(|l| 9 + l).sum();
+    (10.75 + 68.0 * nin as f64 + out as f64).ceil() as u64
+}
+
+fn fee_at(rate: f64, nin: usize, outs: &[usize]) -> u64 {
+    (vbytes(nin, outs) as f64 * rate).ceil() as u64
+}
+
+/// The coins a payment spends, its fee, and its change (0 for none).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Selection {
+    pub coins: Vec<Coin>,
+    pub fee: u64,
+    pub change: u64,
+}
+
+/// The kit's selection, over the confirmed coins alone: the largest first
+/// until they cover `amount` and the fee at `fee_rate` sat/vB with a change
+/// output; change at or below dust goes to the fee. `dest_len` and
+/// `change_len` are the lengths of the destination's and the change's scripts.
+/// A coin still in the mempool is never taken, however large.
+pub fn select(coins: &[Coin], amount: u64, fee_rate: f64, dest_len: usize, change_len: usize) -> Result<Selection, String> {
+    if amount == 0 {
+        return Err("enter an amount greater than zero".into());
+    }
+    let rate = if fee_rate > 0.0 { fee_rate } else { lwk_wollet::btc::DEFAULT_FEERATE };
+    let mut pool: Vec<&Coin> = coins.iter().filter(|c| c.confirmed).collect();
+    if pool.is_empty() {
+        return Err("no confirmed BTC to move".into());
+    }
+    // Largest first; equal coins in a fixed order, so the same coins build the same transaction.
+    pool.sort_by(|a, b| {
+        b.value.cmp(&a.value).then_with(|| (a.outpoint.txid, a.outpoint.vout).cmp(&(b.outpoint.txid, b.outpoint.vout)))
+    });
+    let with_change = [dest_len, change_len];
+    let mut sel: Vec<Coin> = Vec::new();
+    let mut sum: u64 = 0;
+    for c in pool {
+        sel.push(c.clone());
+        sum += c.value;
+        if sum >= amount.saturating_add(fee_at(rate, sel.len(), &with_change)) {
+            break;
+        }
+    }
+    let fee = fee_at(rate, sel.len(), &with_change);
+    if sum < amount.saturating_add(fee) {
+        return Err("insufficient confirmed BTC for amount + fee".into());
+    }
+    let change = sum - amount - fee;
+    if change > DUST {
+        return Ok(Selection { coins: sel, fee, change });
+    }
+    // Dust change is not worth an output: it goes to the fee.
+    if sum < amount.saturating_add(fee_at(rate, sel.len(), &[dest_len])) {
+        return Err("insufficient confirmed BTC for amount + fee".into());
+    }
+    Ok(Selection { coins: sel, fee: sum - amount, change: 0 })
+}
+
+/// The phrase's BIP84 account on the Bitcoin side, `m/84'/{coin_type}'/0'`:
+/// the kit's keys (its master is SwSigner's, byte for byte).
+fn account(mnemonic: &str, params: &ChainAddressParams) -> Result<Xpriv, String> {
+    let signer = lwk_signer::SwSigner::new(mnemonic, params.coin_type == 0).map_err(|e| format!("{e:?}"))?;
+    let path = DerivationPath::from_str(&format!("m/84h/{}h/0h", params.coin_type)).map_err(|e| e.to_string())?;
+    signer.derive_xprv(&path).map_err(|e| format!("{e:?}"))
+}
+
+struct Key {
+    sk: SecretKey,
+    pk: CompressedPublicKey,
+    address: Address,
+}
+
+fn key(secp: &Secp256k1<All>, account: &Xpriv, params: &ChainAddressParams, internal: bool, index: u32) -> Result<Key, String> {
+    let path = [ChildNumber::Normal { index: internal as u32 }, ChildNumber::Normal { index }];
+    let sk = account.derive_priv(secp, &path).map_err(|e| e.to_string())?.private_key;
+    let pk = CompressedPublicKey(sk.public_key(secp));
+    Ok(Key { sk, pk, address: Address::p2wpkh(&pk, params.hrp) })
+}
+
+/// Builds and signs the payment of `amount` to `dest` from the coins of `sel`,
+/// its change to the change key `change_index`: the kit's transaction (version
+/// 2, no lock time, every input replaceable), from confirmed coins only.
+#[allow(clippy::too_many_arguments)]
+fn build_signed(
+    secp: &Secp256k1<All>,
+    account: &Xpriv,
+    params: &ChainAddressParams,
+    dest: &Address,
+    amount: u64,
+    sel: &Selection,
+    change_index: u32,
+) -> Result<Transaction, String> {
+    let keys = sel.coins.iter().map(|c| key(secp, account, params, c.internal, c.index)).collect::<Result<Vec<_>, _>>()?;
+    let input = sel
+        .coins
+        .iter()
+        .map(|c| TxIn {
+            previous_output: c.outpoint,
+            script_sig: ScriptBuf::new(),
+            sequence: Sequence(0xffff_fffd),
+            witness: Witness::new(),
+        })
+        .collect();
+    let mut output = vec![TxOut { value: Amount::from_sat(amount), script_pubkey: dest.script_pubkey() }];
+    if sel.change > 0 {
+        let change = key(secp, account, params, true, change_index)?;
+        output.push(TxOut { value: Amount::from_sat(sel.change), script_pubkey: change.address.script_pubkey() });
+    }
+    let mut tx = Transaction { version: Version::TWO, lock_time: LockTime::ZERO, input, output };
+    let mut witnesses = Vec::with_capacity(keys.len());
+    {
+        let mut cache = SighashCache::new(&tx);
+        for (i, (c, k)) in sel.coins.iter().zip(keys.iter()).enumerate() {
+            let hash = cache
+                .p2wpkh_signature_hash(i, &k.address.script_pubkey(), Amount::from_sat(c.value), EcdsaSighashType::All)
+                .map_err(|e| e.to_string())?;
+            let sig = secp.sign_ecdsa(&Message::from_digest(hash.to_byte_array()), &k.sk);
+            let sig = lwk_wollet::bitcoin::ecdsa::Signature { signature: sig, sighash_type: EcdsaSighashType::All };
+            witnesses.push(Witness::p2wpkh(&sig, &k.pk.0));
+        }
+    }
+    for (txin, w) in tx.input.iter_mut().zip(witnesses) {
+        txin.witness = w;
+    }
+    Ok(tx)
+}
+
+/// The phrase's Bitcoin coins as they stand, and the next change index: the
+/// kit's gap scan says how far the keys reach, and every address in that
+/// window is read for its coins. A list that cannot be read fails the whole
+/// read, so a figure is never made of part of the coins.
+pub struct Coins {
+    pub coins: Vec<Coin>,
+    pub change_next: u32,
+}
+
+fn fetch_list(client: &reqwest::blocking::Client, base: &str, addr: &str) -> Result<Value, String> {
+    let r = client.get(format!("{base}/address/{addr}/utxo")).send().map_err(|e| format!("the coins at {addr}: {e}"))?;
+    if !r.status().is_success() {
+        return Err(format!("the coins at {addr}: HTTP {}", r.status()));
+    }
+    r.json::<Value>().map_err(|e| format!("the coins at {addr}: {e}"))
+}
+
+pub fn gather(params: &ChainAddressParams, mnemonic: &str, t4_api: &str) -> Result<Coins, String> {
+    gather_with(&Secp256k1::new(), &account(mnemonic, params)?, params, mnemonic, t4_api)
+}
+
+fn gather_with(secp: &Secp256k1<All>, account: &Xpriv, params: &ChainAddressParams, mnemonic: &str, t4_api: &str) -> Result<Coins, String> {
+    let base = t4_api.trim_end_matches('/');
+    let scan = lwk_wollet::btc::wallet::scan(params, mnemonic, base).map_err(|e| format!("{e:?}"))?;
+    let lim = scan.scan_limit.max(scan.change_next + 1);
+    let mut slots = Vec::with_capacity(lim as usize * 2);
+    for internal in [false, true] {
+        for i in 0..lim {
+            slots.push((internal, i, key(secp, account, params, internal, i)?.address.to_string()));
+        }
+    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut coins = Vec::new();
+    for chunk in slots.chunks(CONCURRENCY) {
+        let lists: Vec<Result<Value, String>> = std::thread::scope(|s| {
+            let client = &client;
+            let handles: Vec<_> = chunk.iter().map(|(_, _, a)| s.spawn(move || fetch_list(client, base, a))).collect();
+            handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("a coin list read failed".into()))).collect()
+        });
+        for ((internal, i, _), list) in chunk.iter().zip(lists) {
+            coins.extend(parse_utxos(&list?, *internal, *i));
+        }
+    }
+    Ok(Coins { coins, change_next: scan.change_next })
+}
+
+/// A payment of `amount_sats` to `dest_addr` at `fee_rate` sat/vB, built and
+/// signed (not broadcast) from confirmed coins only: the kit's `prepare`, its
+/// coins those [`gather`] reads as confirmed. `(transaction, fee)`.
+pub fn prepare(
+    params: &ChainAddressParams,
+    mnemonic: &str,
+    t4_api: &str,
+    dest_addr: &str,
+    amount_sats: u64,
+    fee_rate: f64,
+) -> Result<(Transaction, u64), String> {
+    let dest = destination(params, dest_addr)?;
+    let secp = Secp256k1::new();
+    let account = account(mnemonic, params)?;
+    let got = gather_with(&secp, &account, params, mnemonic, t4_api)?;
+    let change_len = key(&secp, &account, params, true, got.change_next)?.address.script_pubkey().len();
+    let sel = select(&got.coins, amount_sats, fee_rate, dest.script_pubkey().len(), change_len)?;
+    let tx = build_signed(&secp, &account, params, &dest, amount_sats, &sel, got.change_next)?;
+    Ok((tx, sel.fee))
+}
+
+fn destination(params: &ChainAddressParams, addr: &str) -> Result<Address, String> {
+    Address::from_str(addr.trim())
+        .map_err(|_| "invalid Bitcoin address".to_string())?
+        .require_network(params.network)
+        .map_err(|_| "address is not a Bitcoin testnet (tb1) address".to_string())
+}
+
+/// The transaction's hex and txid, as the kit answers them.
+pub fn hex_and_txid(tx: &Transaction) -> (String, String) {
+    (serialize_hex(tx), tx.compute_txid().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+    fn coin(n: u8, value: u64, confirmed: bool) -> Coin {
+        Coin {
+            outpoint: OutPoint { txid: Txid::from_str(&format!("{:02x}", n).repeat(32)).unwrap(), vout: n as u32 },
+            value,
+            confirmed,
+            internal: n % 2 == 1,
+            index: n as u32,
+        }
+    }
+
+    /// A board's funding address is P2TR: 34 bytes of script.
+    const P2TR: usize = 34;
+    const P2WPKH: usize = 22;
+
+    #[test]
+    fn keys_are_the_kits() {
+        let params = ChainAddressParams::testnet();
+        let secp = Secp256k1::new();
+        let account = account(MNEMONIC, &params).unwrap();
+        for (internal, i) in [(false, 0), (false, 7), (true, 0), (true, 3)] {
+            assert_eq!(
+                key(&secp, &account, &params, internal, i).unwrap().address.to_string(),
+                lwk_wollet::btc::address(&params, MNEMONIC, internal, i).unwrap(),
+                "{internal} {i}"
+            );
+        }
+    }
+
+    #[test]
+    fn reads_each_coins_confirmation() {
+        let list = json!([
+            {"txid": "11".repeat(32), "vout": 0, "value": 30_000, "status": {"confirmed": true, "block_height": 90}},
+            {"txid": "22".repeat(32), "vout": 1, "value": 100_000, "status": {"confirmed": false}},
+            {"txid": "33".repeat(32), "vout": 2, "value": 5_000},
+            {"txid": "not a txid", "vout": 0, "value": 1},
+            {"txid": "44".repeat(32), "value": 1},
+        ]);
+        let coins = parse_utxos(&list, true, 4);
+        assert_eq!(coins.len(), 3);
+        assert_eq!(coins.iter().map(|c| c.confirmed).collect::<Vec<_>>(), [true, false, false]);
+        assert!(coins.iter().all(|c| c.internal && c.index == 4));
+        assert_eq!(confirmed_sats(&coins), 30_000);
+        assert_eq!(unconfirmed_sats(&coins), 105_000);
+        assert!(parse_utxos(&json!({"error": "x"}), false, 0).is_empty());
+    }
+
+    #[test]
+    fn only_unconfirmed_moves_nothing() {
+        let coins = [coin(1, 100_000, false), coin(2, 50_000, false)];
+        assert_eq!(confirmed_sats(&coins), 0);
+        assert_eq!(select(&coins, 20_000, 2.0, P2TR, P2WPKH).unwrap_err(), "no confirmed BTC to move");
+    }
+
+    #[test]
+    fn a_larger_unconfirmed_coin_is_never_taken() {
+        // Largest first would take the unconfirmed 100 000 sat coin; only the confirmed are in.
+        let coins = [coin(1, 100_000, false), coin(2, 30_000, true), coin(3, 20_000, true)];
+        let s = select(&coins, 25_000, 2.0, P2TR, P2WPKH).unwrap();
+        assert_eq!(s.coins, [coins[1].clone()]);
+        assert!(s.coins.iter().all(|c| c.confirmed));
+        assert_eq!(s.fee, fee_at(2.0, 1, &[P2TR, P2WPKH]));
+        assert_eq!(s.change, 30_000 - 25_000 - s.fee);
+        // Past one coin: the next confirmed one, never the unconfirmed.
+        let s = select(&coins, 40_000, 2.0, P2TR, P2WPKH).unwrap();
+        assert_eq!(s.coins, [coins[1].clone(), coins[2].clone()]);
+    }
+
+    #[test]
+    fn what_only_unconfirmed_coins_would_cover_is_refused() {
+        let coins = [coin(1, 100_000, false), coin(2, 30_000, true)];
+        assert_eq!(select(&coins, 30_000, 2.0, P2TR, P2WPKH).unwrap_err(), "insufficient confirmed BTC for amount + fee");
+        assert_eq!(select(&coins, 0, 2.0, P2TR, P2WPKH).unwrap_err(), "enter an amount greater than zero");
+    }
+
+    #[test]
+    fn every_confirmed_coin_drained_leaves_the_unconfirmed_one_and_dust_goes_to_the_fee() {
+        let coins = [coin(1, 100_000, false), coin(2, 30_000, true), coin(3, 20_000, true)];
+        let fee = fee_at(2.0, 2, &[P2TR, P2WPKH]);
+        let s = select(&coins, 50_000 - fee, 2.0, P2TR, P2WPKH).unwrap();
+        assert_eq!(s.coins, [coins[1].clone(), coins[2].clone()]);
+        assert_eq!((s.change, s.fee), (0, fee));
+        // Change at or below dust goes to the fee.
+        let s = select(&coins, 50_000 - fee - 200, 2.0, P2TR, P2WPKH).unwrap();
+        assert_eq!((s.change, s.fee), (0, fee + 200));
+        // One sat more than the confirmed coins cover is refused, the unconfirmed coin left alone.
+        assert!(select(&coins, 50_000 - fee + 1, 2.0, P2TR, P2WPKH).is_err());
+    }
+
+    #[test]
+    fn a_board_funding_is_sized_for_its_taproot_output() {
+        assert_eq!(vbytes(1, &[P2WPKH, P2WPKH]), 141);
+        assert_eq!(vbytes(1, &[P2TR, P2WPKH]), 153);
+        assert_eq!(vbytes(2, &[P2TR]), 190);
+    }
+
+    #[test]
+    fn builds_and_signs_from_the_confirmed_coins_alone() {
+        let params = ChainAddressParams::testnet();
+        let secp = Secp256k1::new();
+        let account = account(MNEMONIC, &params).unwrap();
+        // A taproot destination, as a board's funding is.
+        let dest = destination(&params, "tb1pqqqqp399et2xygdj5xreqhjjvcmzhxw4aywxecjdzew6hylgvsesf3hn0c").unwrap();
+        let coins = [coin(1, 100_000, false), coin(2, 30_000, true), coin(4, 20_000, true)];
+        let sel = select(&coins, 45_000, 2.0, dest.script_pubkey().len(), P2WPKH).unwrap();
+        let tx = build_signed(&secp, &account, &params, &dest, 45_000, &sel, 5).unwrap();
+        let spent: Vec<_> = tx.input.iter().map(|i| i.previous_output).collect();
+        assert_eq!(spent, [coins[1].outpoint, coins[2].outpoint]);
+        assert!(tx.input.iter().all(|i| i.sequence == Sequence(0xffff_fffd) && i.witness.len() == 2));
+        assert_eq!(tx.output[0].value, Amount::from_sat(45_000));
+        assert_eq!(tx.output[0].script_pubkey, dest.script_pubkey());
+        assert_eq!(tx.output.len(), 2);
+        assert_eq!(tx.output[1].script_pubkey, key(&secp, &account, &params, true, 5).unwrap().address.script_pubkey());
+        assert_eq!(50_000 - 45_000 - tx.output[1].value.to_sat(), sel.fee);
+        // Each input is signed by the key of its own coin.
+        for (i, c) in tx.input.iter().zip(sel.coins.iter()) {
+            let k = key(&secp, &account, &params, c.internal, c.index).unwrap();
+            assert_eq!(i.witness.nth(1).unwrap(), &k.pk.0.serialize()[..]);
+        }
+        // Its fee rate is what was asked, the taproot output counted.
+        assert!(sel.fee as f64 / tx.vsize() as f64 >= 2.0 - 0.05, "{} sat for {} vB", sel.fee, tx.vsize());
+        // The same coins build the same transaction.
+        let again = build_signed(&secp, &account, &params, &dest, 45_000, &sel, 5).unwrap();
+        assert_eq!(hex_and_txid(&tx), hex_and_txid(&again));
+    }
+
+    #[test]
+    fn refuses_an_address_of_another_chain() {
+        let params = ChainAddressParams::testnet();
+        assert!(destination(&params, "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4").is_err());
+        assert!(destination(&params, "hello").is_err());
+        assert!(destination(&params, " tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx ").is_ok());
+    }
+}

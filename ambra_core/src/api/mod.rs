@@ -330,6 +330,43 @@ pub fn btc_prepare(
     Ok(BtcTx { hex: p.hex, txid: p.txid, fee_sats: p.fee_sats.to_string(), vsize: p.vsize, inputs: p.inputs })
 }
 
+/// The kit's Bitcoin (testnet4) coins by confirmation, in sats as strings:
+/// what the coins whose transaction is in a block hold (`confirmed_sats`, all a
+/// board of the Bitcoin ark may spend: [`btc_prepare_confirmed`]), what those
+/// still in the mempool hold (`unconfirmed_sats`), and how many coins are
+/// confirmed. [`btc_sync`]'s balance counts both.
+pub struct BtcConfirmed {
+    pub confirmed_sats: String,
+    pub unconfirmed_sats: String,
+    pub confirmed_coins: u32,
+}
+
+/// Reads the wallet's Bitcoin coins, each with its confirmation: [`BtcConfirmed`].
+pub fn btc_confirmed(mnemonic: String, t4_api: String) -> Result<BtcConfirmed> {
+    let got = crate::btc_confirmed::gather(&btc_params(), &mnemonic, &t4_api).map_err(err)?;
+    Ok(BtcConfirmed {
+        confirmed_sats: crate::btc_confirmed::confirmed_sats(&got.coins).to_string(),
+        unconfirmed_sats: crate::btc_confirmed::unconfirmed_sats(&got.coins).to_string(),
+        confirmed_coins: got.coins.iter().filter(|c| c.confirmed).count() as u32,
+    })
+}
+
+/// As [`btc_prepare`], but spending confirmed coins only: a board's funding,
+/// which a coin still in the mempool would leave invalid were its transaction
+/// replaced or dropped. Built and signed, not broadcast.
+pub fn btc_prepare_confirmed(
+    mnemonic: String,
+    t4_api: String,
+    address: String,
+    amount_sats: u64,
+    fee_rate: f64,
+) -> Result<BtcTx> {
+    let (tx, fee) = crate::btc_confirmed::prepare(&btc_params(), &mnemonic, &t4_api, &address, amount_sats, fee_rate)
+        .map_err(err)?;
+    let (hex, txid) = crate::btc_confirmed::hex_and_txid(&tx);
+    Ok(BtcTx { hex, txid, fee_sats: fee.to_string(), vsize: tx.vsize() as u64, inputs: tx.input.len() as u32 })
+}
+
 /// Broadcast a prepared Bitcoin testnet4 transaction hex; returns the txid.
 pub fn btc_broadcast(t4_api: String, tx_hex: String) -> Result<String> {
     lwk_wollet::btc::wallet::broadcast(&t4_api, &tx_hex).map_err(rerr)

@@ -122,6 +122,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BtcBalance dco_decode_btc_balance(dynamic raw);
 
   @protected
+  BtcConfirmed dco_decode_btc_confirmed(dynamic raw);
+
+  @protected
   BtcFunding dco_decode_btc_funding(dynamic raw);
 
   @protected
@@ -464,6 +467,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BtcBalance sse_decode_btc_balance(SseDeserializer deserializer);
+
+  @protected
+  BtcConfirmed sse_decode_btc_confirmed(SseDeserializer deserializer);
 
   @protected
   BtcFunding sse_decode_btc_funding(SseDeserializer deserializer);
@@ -872,6 +878,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_btc_balance(BtcBalance self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_btc_confirmed(BtcConfirmed self, SseSerializer serializer);
 
   @protected
   void sse_encode_btc_funding(BtcFunding self, SseSerializer serializer);

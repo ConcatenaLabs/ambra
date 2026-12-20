@@ -17,6 +17,10 @@ import 'lightning_to_ark.dart';
 import 'price_service.dart';
 import 'wallet_repository.dart';
 
+/// What the ark can pay one address now, in sats ([ArkBtcService.moveRoomOf]): the most, its own fee
+/// paid out of what is spendable; that fee; what is spendable; and the least the address takes.
+typedef MoveRoom = ({BigInt max, BigInt fee, BigInt spendable, BigInt min});
+
 /// BTC on the Bitcoin ark, in user mode: the wallet's BTC lives there by itself,
 /// native bitcoin the holder can always take on the chain. Confirmed BTC at the
 /// shared address is moved in by the wallet (one transaction from the address to a
@@ -373,12 +377,14 @@ class ArkBtcService extends ChangeNotifier {
   }
 
   /// Moves the confirmed BTC at the shared address into the ark: the kit pays all of
-  /// it, less the fee, to a new board's funding address, and the ark wallet boards that
-  /// transaction. Never while something a person asked for runs or within a minute of
-  /// it (the payment spends the address's coins), never before the server's limits are read nor
-  /// below its least board ([minBoard]), never above its largest coin ([maxBoard]), and after a
-  /// refusal not again for ten minutes.
-  Future<void> autoBoard({BigInt? onchainSats, bool asked = false}) async {
+  /// it, less the fee, to a new board's funding address from confirmed coins alone, and the ark
+  /// wallet boards that transaction. Never while something a person asked for runs or within a
+  /// minute of it (the payment spends the address's coins), never before the server's limits are
+  /// read nor below its least board ([minBoard]), never above its largest coin ([maxBoard]), and
+  /// after a refusal not again for ten minutes. BTC still in the mempool waits at the address for
+  /// its block: were its transaction replaced or dropped, a board funded from it would never be
+  /// valid (the web wallet's `btcDrainUnsigned` takes confirmed coins only, as this does).
+  Future<void> autoBoard({bool asked = false}) async {
     if (!open || _boarding || exitHolds || DevMode.instance.on || (!asked && LeafService.instance.personBusy)) return;
     // One board at a time: a board in progress still holds the coins it spends until it is
     // seen on the chain, and the address's balance does not show them spent before then. A
@@ -400,13 +406,16 @@ class ArkBtcService extends ChangeNotifier {
       final wanted = _wanted;
       if (cap != null && wanted > cap) cap = wanted;
       if (cap != null && cap <= BigInt.zero) return;
-      final have = onchainSats ?? BigInt.parse((await core.btcSync(mnemonic: m, t4Api: Backend.testnet4)).balanceSats);
+      // Only what is confirmed at the address counts: what is still in the mempool is no part of a board.
+      final coins = await core.btcConfirmed(mnemonic: m, t4Api: Backend.testnet4);
+      final have = BigInt.parse(coins.confirmedSats);
       if (have < min) return;
       // Enough is on the ark already, and nothing more was asked for: the rest stays at the address.
       if (wanted <= BigInt.zero && max != null && held >= max * BigInt.from(keepBoards)) return;
       final where = jsonDecode(await ark.arkBoardAddress()) as Map;
-      // A first build tells the fee of paying everything; the board is everything less it.
-      final probe = await core.btcPrepare(
+      // A first build tells the fee of paying everything; the board is everything less it. Both
+      // builds spend confirmed coins only.
+      final probe = await core.btcPrepareConfirmed(
           mnemonic: m,
           t4Api: Backend.testnet4,
           address: '${where['address']}',
@@ -418,7 +427,7 @@ class ArkBtcService extends ChangeNotifier {
       // moves in later boards, one at a time.
       final amount = boardPlan(have: have, fee: fee, min: min, max: max, cap: cap);
       if (amount == null || (!asked && LeafService.instance.personBusy)) return;
-      final tx = await core.btcPrepare(
+      final tx = await core.btcPrepareConfirmed(
           mnemonic: m,
           t4Api: Backend.testnet4,
           address: '${where['address']}',
@@ -431,7 +440,9 @@ class ArkBtcService extends ChangeNotifier {
           txHex: tx.hex, keyIndex: (where['key_index'] as num).toInt(), expiryHeight: (where['expiry_height'] as num).toInt())) as Map;
       if (done['broadcast_error'] != null) debugPrint('[ambra-ark] board broadcast: ${done['broadcast_error']}');
       boardError = null;
-      debugPrint('[ambra-ark] boarded $amount sat of $have at the address${asked ? ' (asked for $wanted)' : ''}: ${tx.txid}');
+      final waiting = BigInt.tryParse(coins.unconfirmedSats) ?? BigInt.zero;
+      debugPrint('[ambra-ark] boarded $amount sat of $have confirmed at the address'
+          '${waiting > BigInt.zero ? ' ($waiting sat unconfirmed waits)' : ''}${asked ? ' (asked for $wanted)' : ''}: ${tx.txid}');
       _wanted = wanted > amount ? wanted - amount : BigInt.zero;
       boardsMade++;
       // A sync first, so the figure counts the board at once; and the address read again, so
@@ -460,14 +471,34 @@ class ArkBtcService extends ChangeNotifier {
   Duration get moveRetryDelay => _moveBackoff.delay;
   bool _moving = false;
 
+  /// The core's `offboard_max` for an address, read: the most the ark can pay there now with the
+  /// move's own fee paid out of what is spendable (`max`), that fee, what is spendable, and the least
+  /// the address takes (`min`).
+  static MoveRoom moveRoomOf(Map answer) {
+    BigInt n(String k) => BigInt.tryParse('${answer[k] ?? ''}') ?? BigInt.zero;
+    return (max: n('max'), fee: n('fee'), spendable: n('spendable'), min: n('min'));
+  }
+
+  /// What the move down carries: what is over the resting level ([over]), but no more than the ark
+  /// can pay once the move's own fee is paid out of what it can spend ([room]'s `max`: what is
+  /// spendable less that fee); nothing when that is under the least the address takes, as when the
+  /// fee takes all that is spendable.
+  static BigInt moveDownSats(BigInt over, MoveRoom room) {
+    final sats = over < room.max ? over : room.max;
+    return sats > BigInt.zero && sats >= room.min ? sats : BigInt.zero;
+  }
+
   /// Once the ark holds the band's ceiling, everything above its resting level moves out to the
-  /// wallet's own address in one move ([moveOutAtoms]); never in developer mode (whose places are
-  /// the person's), never while a person is busy or one such move is under way, at most every
-  /// [holdEvery]. The web wallet's `arkHoldTick`.
+  /// wallet's own address in one move ([moveOutAtoms]), sized so its fee is paid out of what the ark
+  /// can spend ([moveDownSats]); never in developer mode (whose places are the person's), never while
+  /// a person is busy or one such move is under way, at most every [holdEvery]. Nothing moves while
+  /// the fee would take all that is spendable (most of the ark still arriving), and that is no
+  /// refusal: the move goes once more is spendable. The web wallet's `arkHoldTick`.
   Future<void> holdTick({
     bool force = false,
     @visibleForTesting DateTime? now,
     @visibleForTesting BigInt? excess,
+    @visibleForTesting MoveRoom? room,
     @visibleForTesting Future<void> Function(BigInt)? moveOut,
   }) async {
     if (!open || _moving || exitHolds || DevMode.instance.on || LeafService.instance.personBusy) return;
@@ -487,22 +518,38 @@ class ArkBtcService extends ChangeNotifier {
     _holdAt = clock;
     _moving = true;
     try {
-      // What the ark can pay now; the move's fee comes on top, out of what stays.
-      final sats = over < spendable ? over : spendable;
-      if (sats <= BigInt.zero) return;
+      // Nothing spendable yet (all of it still arriving): nothing to price or move.
+      if (spendable <= BigInt.zero) return;
+      // The wallet's own address, which the move pays and the ark prices it for; a test that both
+      // prices and makes the move itself needs none.
+      String? to;
+      if (moveOut == null || room == null) {
+        final m = await WalletRepository.instance.readMnemonic();
+        if (m == null) return;
+        if (!identical(backoff, _moveBackoff) || !open) return;
+        to = (await core.receiveAddressAt(mnemonic: m, index: BtcState.instance.unifiedNext, confidential: false)).address;
+        if (!identical(backoff, _moveBackoff) || !open) return;
+      }
+      // The ark sends nothing whose fee it cannot pay on top, so the move is no more than what is
+      // spendable less that fee: priced by the ark for this address (the core's `offboard_max`, the
+      // web wallet's `btcArk.max(to)`).
+      final r = room ?? moveRoomOf(jsonDecode(await ark.arkOffboardMax(destination: to!)) as Map);
+      if (!identical(backoff, _moveBackoff) || !open) return;
+      final sats = moveDownSats(over, r);
+      if (sats <= BigInt.zero) {
+        debugPrint('[ambra-ark] [ark limit] $over sat over the resting level waits: ${r.spendable} sat spendable, '
+            'the move\'s fee ${r.fee}');
+        return;
+      }
       if (moveOut != null) {
         await moveOut(sats);
         backoff.reset();
         return;
       }
-      final m = await WalletRepository.instance.readMnemonic();
-      if (m == null) return;
-      if (!identical(backoff, _moveBackoff) || !open) return;
-      final to = (await core.receiveAddressAt(mnemonic: m, index: BtcState.instance.unifiedNext, confidential: false)).address;
-      if (!identical(backoff, _moveBackoff) || !open) return;
-      final r = await ark.arkSend(destination: to, sats: sats);
+      final sent = await ark.arkSend(destination: to!, sats: sats);
       backoff.reset();
-      debugPrint('[ambra-ark] [ark limit] moved $sats sat of BTC to the wallet\'s address ${(jsonDecode(r) as Map)['txid']}');
+      debugPrint('[ambra-ark] [ark limit] moved $sats sat of BTC (fee ${r.fee}) to the wallet\'s address '
+          '${(jsonDecode(sent) as Map)['txid']}');
       await refresh();
     } catch (e) {
       backoff.failed(now ?? DateTime.now());
