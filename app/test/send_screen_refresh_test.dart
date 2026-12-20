@@ -1,0 +1,185 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:ambra/src/data/ark_btc_service.dart';
+import 'package:ambra/src/data/config.dart';
+import 'package:ambra/src/data/leaf_service.dart';
+import 'package:ambra/src/rust/api.dart' as core;
+import 'package:ambra/src/screens/send_screen.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  var reads = 0;
+  var atoms = '1000000000';
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final boards = LeafService.instance.boardsMade;
+    addTearDown(() => LeafService.instance.boardsMade = boards);
+    reads = 0;
+    atoms = '1000000000';
+    sendSyncForTest = () async {
+      reads++;
+      return core.WalletSync(tipHeight: 1, tipHash: '', nextIndex: 0,
+          balances: [core.AssetBalance(assetId: SeqAssets.policy, atoms: atoms)],
+          largestCoins: []);
+    };
+  });
+  tearDown(() { sendSyncForTest = null; sendBtcSyncForTest = null; });
+
+  testWidgets('board notifications refresh Send; unrelated notifications do not', (t) async {
+    await t.pumpWidget(const MaterialApp(home: Scaffold(body: SendTab())));
+    await t.pumpAndSettle();
+    expect(reads, 1);
+    await t.tap(find.byKey(const ValueKey('send-asset-picker')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('tSEQ').last);
+    await t.pumpAndSettle();
+    expect(find.text('balance 10'), findsOneWidget);
+    final leaves = LeafService.instance;
+    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+    leaves.notifyListeners();
+    await t.pumpAndSettle();
+    expect(reads, 1);
+    atoms = '0';
+    leaves.boardsMade++;
+    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+    leaves.notifyListeners();
+    await t.pumpAndSettle();
+    expect(reads, 2);
+    expect(find.text('balance 0'), findsOneWidget);
+    expect(find.text('balance 10'), findsNothing);
+    final ark = ArkBtcService.instance;
+    final boards = ark.boardsMade;
+    addTearDown(() => ark.boardsMade = boards);
+    ark.boardsMade++;
+    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+    ark.notifyListeners();
+    await t.pumpAndSettle();
+    expect(reads, 3);
+    await t.pumpWidget(const SizedBox());
+    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+    leaves.notifyListeners();
+    expect(reads, 3);
+  });
+
+  testWidgets('BTC board refreshes figure and review reads fresh balance', (t) async {
+    var sats = '100000000';
+    var btcReads = 0;
+    sendBtcSyncForTest = () async {
+      btcReads++;
+      return core.BtcBalance(balanceSats: sats, externalNext: 0, changeNext: 0);
+    };
+    await t.pumpWidget(const MaterialApp(home: Scaffold(body: SendTab())));
+    await t.pumpAndSettle();
+    expect(find.text('balance 1'), findsOneWidget);
+    sats = '50000000';
+    final ark = ArkBtcService.instance;
+    final boards = ark.boardsMade;
+    addTearDown(() => ark.boardsMade = boards);
+    ark.boardsMade++;
+    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+    ark.notifyListeners();
+    await t.pumpAndSettle();
+    expect(find.text('balance 0.5'), findsOneWidget);
+    expect(btcReads, 2);
+    await t.enterText(find.byType(TextField).at(0), 'tb1qexampleexampleexampleexampleexampleexample');
+    await t.enterText(find.byType(TextField).at(1), '0.25');
+    sats = '0';
+    await t.ensureVisible(find.byKey(const Key('send-review')));
+    await t.tap(find.byKey(const Key('send-review')));
+    await t.pumpAndSettle();
+    expect(btcReads, 3);
+    expect(find.text('Amount exceeds your BTC balance'), findsOneWidget);
+  });
+
+  testWidgets('instant receive code review survives explorer failure', (t) async {
+    final leaves = LeafService.instance;
+    final oldOpen = leaves.open;
+    final oldJoined = leaves.joined;
+    final oldInfo = leaves.info;
+    final oldBalance = leaves.balance;
+    addTearDown(() {
+      leaves.open = oldOpen;
+      leaves.joined = oldJoined;
+      leaves.info = oldInfo;
+      leaves.balance = oldBalance;
+    });
+    final vectors = jsonDecode(File('test/pay_code_vectors.json').readAsStringSync()) as Map;
+    leaves.open = true;
+    leaves.joined = true;
+    leaves.info = Map<String, dynamic>.from(vectors['info'] as Map);
+    leaves.balance = {'held': {SeqAssets.policy: '1000000000'}};
+    await t.pumpWidget(const MaterialApp(home: Scaffold(body: SendTab())));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('send-asset-picker')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('tSEQ').last);
+    await t.pumpAndSettle();
+    sendSyncForTest = () async => throw StateError('explorer unavailable');
+    final boards = leaves.boardsMade;
+    addTearDown(() => leaves.boardsMade = boards);
+    leaves.boardsMade++;
+    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+    leaves.notifyListeners();
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField).at(0), vectors['cases'][0]['library'] as String);
+    await t.enterText(find.byType(TextField).at(1), '1');
+    await t.ensureVisible(find.byKey(const Key('send-review')));
+    await t.tap(find.byKey(const Key('send-review')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('send-code-confirm')), findsOneWidget);
+    await t.tap(find.text('Cancel'));
+    await t.pumpAndSettle();
+  });
+
+  testWidgets('double tap reloads once and asset switch cancels review', (t) async {
+    await t.pumpWidget(const MaterialApp(home: Scaffold(body: SendTab())));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('send-asset-picker')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('tSEQ').last);
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField).at(0), 'tb1qexampleexampleexampleexampleexampleexample');
+    await t.enterText(find.byType(TextField).at(1), '1');
+    final pending = Completer<core.WalletSync>();
+    sendSyncForTest = () { reads++; return pending.future; };
+    final review = find.byKey(const Key('send-review'));
+    await t.ensureVisible(review);
+    await t.tap(review);
+    await t.tap(review);
+    await t.pump();
+    expect(reads, 2);
+    await t.ensureVisible(find.byKey(const ValueKey('send-asset-picker')));
+    await t.tap(find.byKey(const ValueKey('send-asset-picker')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('BTC').last);
+    await t.pumpAndSettle();
+    pending.complete(core.WalletSync(tipHeight: 1, tipHash: '', nextIndex: 0,
+        balances: [core.AssetBalance(assetId: SeqAssets.policy, atoms: '1000000000')], largestCoins: []));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('send-review-title')), findsNothing);
+    expect(find.textContaining('Amount exceeds'), findsNothing);
+  });
+
+  testWidgets('review reads fresh chain state even without a board notification', (t) async {
+    await t.pumpWidget(const MaterialApp(home: Scaffold(body: SendTab())));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('send-asset-picker')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('tSEQ').last);
+    await t.pumpAndSettle();
+    final fields = find.byType(TextField);
+    await t.enterText(fields.at(0), 'tb1qexampleexampleexampleexampleexampleexample');
+    await t.enterText(fields.at(1), '1');
+    atoms = '0';
+    await t.ensureVisible(find.byKey(const Key('send-review')));
+    await t.tap(find.byKey(const Key('send-review')));
+    await t.pumpAndSettle();
+    expect(reads, 2);
+    expect(find.textContaining('Amount exceeds'), findsOneWidget);
+  });
+}
