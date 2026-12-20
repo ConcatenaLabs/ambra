@@ -2093,11 +2093,14 @@ class LeafService extends ChangeNotifier {
   }
 
   /// A different wallet opened on this phone: its own clock and index.
-  static Future<void> forgetCare() async {
-    await _arrivalWrites;
-    try {
-      await _channel.invokeMethod('clearArrivalReceipts');
-    } catch (_) {}
+  static Future<void> forgetCare({MethodChannel? channel}) async {
+    final pending = _arrivalWrites;
+    if (pending != null) await pending;
+    if (Platform.isAndroid || channel != null) {
+      try {
+        await (channel ?? _channel).invokeMethod('clearArrivalReceipts');
+      } catch (_) {}
+    }
     try {
       final p = await SharedPreferences.getInstance();
       await p.remove('ambra.leaves.arrivalReceipts');
@@ -2727,11 +2730,18 @@ Duration nextAsk(Map<String, dynamic>? schedule, bool moving) {
 }
 
 /// The notification for one coin received.
-Future<void> _arrivalWrites = Future.value();
+Future<void>? _arrivalWrites;
 
 Future<void> notifyArrived(Map<String, dynamic> a, {required MethodChannel channel, bool dedupe = false}) {
-  final next = _arrivalWrites.then((_) => _notifyArrivedOnce(a, channel: channel, dedupe: dedupe));
-  _arrivalWrites = next.catchError((Object _) {});
+  final prev = _arrivalWrites;
+  final next = prev == null
+      ? _notifyArrivedOnce(a, channel: channel, dedupe: dedupe)
+      : prev.then((_) => _notifyArrivedOnce(a, channel: channel, dedupe: dedupe));
+  late final Future<void> tracked;
+  tracked = next.catchError((Object _) {}).whenComplete(() {
+    if (identical(_arrivalWrites, tracked)) _arrivalWrites = null;
+  });
+  _arrivalWrites = tracked;
   return next;
 }
 

@@ -152,7 +152,7 @@ void main() {
       }
       if (scenario == 'retry') expect(p.getString(key), isNull);
       if (scenario == 'forget') {
-        await LeafService.forgetCare();
+        await LeafService.forgetCare(channel: const MethodChannel('ambra/leaves'));
         expect(leafCalls, contains('clearArrivalReceipts'));
         expect(p.getString(key), isNull);
       }
