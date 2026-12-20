@@ -33,7 +33,8 @@ const kConnectKind = 24133;
 /// How far a request's time may be from this phone's clock, and how long an approval waits.
 const kSiteWindow = Duration(minutes: 5);
 
-const kSiteMethods = ['getCapabilities', 'getWalletMode', 'connect', 'getAccounts', 'getBalances', 'placeOrder', 'getOrders', 'cancelOrder'];
+const kSiteMethods = ['getCapabilities', 'getWalletMode', 'connect', 'getAccounts', 'getBalances', 'placeOrder', 'getOrders', 'cancelOrder', 'signMessage'];
+const kSiteFeatures = ['sign-message'];
 
 /// The words of the pairing screens and sheets (the web wallet's docs/DEFAULT_MODE.md: none of
 /// its forbidden words).

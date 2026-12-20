@@ -22,6 +22,7 @@ import 'leaf_service.dart';
 import 'seqob_client.dart';
 import 'site_link.dart';
 import 'site_orders.dart';
+import 'site_message.dart';
 import 'wallet_cache.dart';
 import 'wallet_repository.dart';
 
@@ -223,7 +224,17 @@ class AmbraSites {
   Future<Object?> _serve(SitePairing site, String method, Map<String, dynamic> params) async {
     switch (method) {
       case 'getCapabilities':
-        return {'provider': 'ambra', 'network': 'sequentia-testnet', 'methods': kSiteMethods, 'events': <String>[]};
+        return {'provider': 'ambra', 'network': 'sequentia-testnet', 'methods': kSiteMethods, 'events': <String>[], 'features': kSiteFeatures};
+      case 'signMessage':
+        return SiteMessage(
+          mnemonic: WalletRepository.instance.readMnemonic,
+          address: (m) async => (await core.receiveAddressAt(mnemonic: m, index: 0, confidential: false)).address,
+          sign: (m, message) async {
+            final result = await core.signMessageClassic(mnemonic: m, index: 0, message: message);
+            return (address: result.address, signature: result.signature);
+          },
+          approve: approve,
+        ).request(site.name, params['message']);
       case 'getWalletMode':
         return {'mode': DevMode.instance.mode};
       case 'connect':

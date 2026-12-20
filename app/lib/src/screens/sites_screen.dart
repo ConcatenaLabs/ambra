@@ -139,7 +139,8 @@ Future<bool> showSiteApproval(BuildContext context, SiteApproval a) async {
     builder: (ctx) {
       sheet = ctx;
       return SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
+          child: Padding(
           padding: const EdgeInsets.fromLTRB(24, 24, 24, 16),
           child: Column(
             key: const Key('site-approval'),
@@ -178,6 +179,7 @@ Future<bool> showSiteApproval(BuildContext context, SiteApproval a) async {
             ],
           ),
         ),
+      ),
       );
     },
   );
