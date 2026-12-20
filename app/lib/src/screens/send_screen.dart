@@ -216,20 +216,25 @@ class _SendTabState extends State<SendTab> {
   @override
   void initState() {
     super.initState();
+    WalletRepository.instance.addListener(_walletChanged);
     _btc = BtcState.instance.last; // show BTC at once if the Balance tab already scanned
     _loadCached(); // render the form from last-known balances at once
     _load(); // eager: load at launch (also reloads on activation)
     SendRequest.instance.addListener(_onRequest);
     _boardsSeen = LeafService.instance.boardsMade;
+    _btcBoardsSeen = ArkBtcService.instance.boardsMade;
+    ArkBtcService.instance.addListener(_onLeaves);
     LeafService.instance.addListener(_onLeaves);
   }
 
   int _boardsSeen = 0;
+  int _btcBoardsSeen = 0;
 
   void _onLeaves() {
     if (!mounted) return;
     final boards = LeafService.instance.boardsMade;
-    if (boards != _boardsSeen) {
+    if (boards != _boardsSeen || _btcBoardsSeen != ArkBtcService.instance.boardsMade) {
+      _btcBoardsSeen = ArkBtcService.instance.boardsMade;
       _boardsSeen = boards;
       unawaited(_load());
     }
@@ -290,6 +295,8 @@ class _SendTabState extends State<SendTab> {
   void dispose() {
     SendRequest.instance.removeListener(_onRequest);
     LeafService.instance.removeListener(_onLeaves);
+    ArkBtcService.instance.removeListener(_onLeaves);
+    WalletRepository.instance.removeListener(_walletChanged);
     _addr.dispose();
     _amount.dispose();
     _feeRateCtl.dispose();
@@ -357,14 +364,17 @@ class _SendTabState extends State<SendTab> {
   }
 
   int _chainRead = 0;
+  int _walletGeneration = 0;
+  void _walletChanged() { _walletGeneration++; }
 
   Future<void> _load() async {
     final read = ++_chainRead;
+    final walletGeneration = _walletGeneration;
     try {
       final test = sendSyncForTest;
       if (test != null) {
         final s = await test();
-        if (!mounted || read != _chainRead) return;
+        if (!mounted || read != _chainRead || walletGeneration != _walletGeneration) return;
         setState(() {
           _balances = s.balances;
           _largestCoins = largestCoinsOf(s);
@@ -395,7 +405,7 @@ class _SendTabState extends State<SendTab> {
       final btc = await btcF;
       final amp = await ampF;
       final lnCh = await _ownChannels(m, s.balances);
-      if (!mounted || read != _chainRead) return;
+      if (!mounted || read != _chainRead || walletGeneration != _walletGeneration) return;
       WalletCache.saveBalances(s.balances); // keep the shared cache fresh
       if (btc != null) BtcState.instance.observe(btc: btc, seqNext: s.nextIndex);
       if (!mounted) return;
@@ -588,7 +598,19 @@ class _SendTabState extends State<SendTab> {
     });
   }
 
+  bool _reviewing = false;
+
   Future<void> _review({bool moved = false}) async {
+    if (_reviewing) return;
+    setState(() => _reviewing = true);
+    try {
+      await _reviewOnce(moved: moved);
+    } finally {
+      if (mounted) setState(() => _reviewing = false);
+    }
+  }
+
+  Future<void> _reviewOnce({bool moved = false}) async {
     _route = null;
     _byAddress = false;
     _why = null;
@@ -688,7 +710,9 @@ class _SendTabState extends State<SendTab> {
     LeafService.instance.personActed(); // the wallet's own upkeep keeps off the coins this send spends
     if (_isBtc) return _reviewBtc();
     if (_isRestricted) return _reviewOpenamp();
-    final label = SeqAssets.labelFor(_assetId);
+    final assetId = _assetId;
+    final walletGeneration = _walletGeneration;
+    final label = SeqAssets.labelFor(assetId);
     final addr = _to;
     final atoms = parseAtoms(_amount.text, label.precision);
     if (addr.isEmpty) return _snack('Enter a recipient address');
@@ -696,14 +720,15 @@ class _SendTabState extends State<SendTab> {
     if (atoms >= (BigInt.one << 64)) return _snack('Amount is too large.'); // u64 FFI guard
     // Max: reviewed as the drain it set, whatever the mode: every coin behind the figure, no change.
     if (_isMax) return _reviewMax(addr, label.ticker);
+    final readFrom = DateTime.now();
     if (!DevMode.instance.on) {
       try {
-        await _onChainAtoms(_assetId);
+        await _onChainAtoms(assetId);
       } catch (e) {
-        if (mounted) _snack(friendlyError(e));
+        if (mounted) _snack(friendlyError(e, pullToRefresh: false));
         return;
       }
-      if (!mounted) return;
+      if (!mounted || _assetId != assetId || walletGeneration != _walletGeneration) return;
     }
     final notVested = _notVested(atoms);
     if (notVested != null) return _snack(notVested);
@@ -711,7 +736,7 @@ class _SendTabState extends State<SendTab> {
     // What a board just spent is not the chain's to pay from, though this reading may still list
     // it: the chain is only tried with what is left beside the board, so a payment right after a
     // board never signs a spent coin.
-    final bal = DevMode.instance.on ? read : LeafService.instance.onchainLessBoards(_assetId, read);
+    final bal = DevMode.instance.on ? read : LeafService.instance.onchainLessBoards(assetId, read, readFrom: readFrom);
     // Default mode: a payment to a confidential address is made so that its amount is hidden
     // (confidential_pay.dart, the web wallet's Send): on the chain, beside a second blinded output
     // to the wallet's own confidential address. When the chain holds too little, a round amount is
@@ -719,21 +744,21 @@ class _SendTabState extends State<SendTab> {
     var own = BigInt.zero;
     String? confidentialSaid;
     if (!DevMode.instance.on && isConfidentialAddress(addr)) {
-      final rate = _rateFor(_assetId);
+      final rate = _rateFor(assetId);
       if (rate == null) return _snack(DefaultWords.addressNotNow);
       final margin = feeMarginAtoms(rate);
       final leaves = LeafService.instance;
       // What the chain holds now, read again: a figure read before the wallet moved its coins into
       // the Ark by itself still counts them.
       final onchain = bal;
-      if (!mounted) return;
-      debugPrint('[ambra-send] confidential: $atoms of ${_assetId.substring(0, 8)}, $onchain on the chain, ${leaves.open ? leaves.spendableAtoms(_assetId) : 0} held for instant payments');
-      final minLeaf = leaves.open ? minLeaves(leaves.info)[_assetId] : null;
+      if (!mounted || _assetId != assetId || walletGeneration != _walletGeneration) return;
+      debugPrint('[ambra-send] confidential: $atoms of ${assetId.substring(0, 8)}, $onchain on the chain, ${leaves.open ? leaves.spendableAtoms(assetId) : 0} held for instant payments');
+      final minLeaf = leaves.open ? minLeaves(leaves.info)[assetId] : null;
       var plan = confidentialPlan(
         amount: atoms,
         margin: margin,
         onchain: onchain,
-        instant: leaves.open ? leaves.spendableAtoms(_assetId) : null,
+        instant: leaves.open ? leaves.spendableAtoms(assetId) : null,
         minLeaf: minLeaf,
         precision: label.precision,
       );
@@ -743,7 +768,7 @@ class _SendTabState extends State<SendTab> {
         try {
           final m = await WalletRepository.instance.readMnemonic();
           if (m != null) {
-            await leaves.run('offboard_quote', {'asset': _assetId, 'amount': '${plan.move}', 'address': await core.receiveAddress(mnemonic: m)});
+            await leaves.run('offboard_quote', {'asset': assetId, 'amount': '${plan.move}', 'address': await core.receiveAddress(mnemonic: m)});
           }
         } catch (e) {
           final live = liveFromRefusal('$e');
@@ -753,11 +778,11 @@ class _SendTabState extends State<SendTab> {
             if (plan.short != null) return _snack(DefaultWords.notMoved);
           }
         }
-        if (!mounted) return;
+        if (!mounted || _assetId != assetId || walletGeneration != _walletGeneration) return;
       }
       if (plan.short != null) {
         // What is still arriving would cover it: said so, rather than that the wallet holds too little.
-        if (onchain + _leafAtoms(_assetId) >= atoms + margin) return _snack(DefaultWords.stillArriving(label.ticker));
+        if (onchain + _leafAtoms(assetId) >= atoms + margin) return _snack(DefaultWords.stillArriving(label.ticker));
         return _snack(DefaultWords.notEnough(formatAtoms('${plan.short}', label.precision), label.ticker));
       }
       debugPrint('[ambra-send] confidential plan: $plan');
@@ -768,16 +793,16 @@ class _SendTabState extends State<SendTab> {
     // User mode: what the chain cannot cover the instant part pays, out to the address.
     // Also when no coin on the chain can pay the fee: the instant part pays its own (ambra #257).
     if ((atoms > bal || _feeAsset == null) && !DevMode.instance.on && LeafService.instance.open && confidentialSaid == null) {
-      if (atoms <= LeafService.instance.spendableAtoms(_assetId)) return _reviewOffboard(addr, atoms);
+      if (atoms <= LeafService.instance.spendableAtoms(assetId)) return _reviewOffboard(addr, atoms);
       // Coins still arriving would cover it (the change of a payment just made, a coin just
       // received): said, with when, never as not enough (web wallet #607). What a payment still on
       // its way gives up comes back only as its change.
-      final comingBack = (LeafService.instance.arrivingAtoms()[_assetId] ?? BigInt.zero) - await WalletCache.pendingOutAtoms(_assetId);
-      if (!mounted) return;
-      if (stillArrivingCovers(atoms, LeafService.instance.spendableAtoms(_assetId), comingBack)) {
+      final comingBack = (LeafService.instance.arrivingAtoms()[assetId] ?? BigInt.zero) - await WalletCache.pendingOutAtoms(assetId);
+      if (!mounted || _assetId != assetId || walletGeneration != _walletGeneration) return;
+      if (stillArrivingCovers(atoms, LeafService.instance.spendableAtoms(assetId), comingBack)) {
         return _snack(DefaultWords.stillArrivingWithin(label.ticker, LeafService.instance.addressMinutes()));
       }
-      if (atoms <= bal + _leafAtoms(_assetId)) return _snack(DefaultWords.addressNotNow);
+      if (atoms <= bal + _leafAtoms(assetId)) return _snack(DefaultWords.addressNotNow);
     }
     if (atoms > bal) return _snack('Amount exceeds your ${label.ticker} balance');
 
@@ -787,7 +812,7 @@ class _SendTabState extends State<SendTab> {
     final feeRate = feeHex == null ? null : _rateFor(feeHex);
     if (feeHex == null || feeRate == null) return _snack(noFeeAssetMessage);
     // The fee comes out of the same asset when it is the one sent: leave a little behind.
-    if (feeHex == _assetId && atoms == bal) {
+    if (feeHex == assetId && atoms == bal) {
       return _snack('Leave a little ${label.ticker} for the network fee; send a bit less.');
     }
     final feeBal = BigInt.tryParse(_balanceOf(feeHex)) ?? BigInt.zero;
@@ -812,11 +837,12 @@ class _SendTabState extends State<SendTab> {
     final extra = <core.Recipient>[];
     if (own > BigInt.zero) {
       final m = await WalletRepository.instance.readMnemonic();
+      if (!mounted || _assetId != assetId || walletGeneration != _walletGeneration) return;
       if (m == null) return _snack(DefaultWords.couldNotSend);
       final idx = BtcState.instance.unifiedNext < 1 ? 1 : BtcState.instance.unifiedNext;
       final me = await core.receiveAddressAt(mnemonic: m, index: idx, confidential: true);
-      extra.add(core.Recipient(address: me.address, assetId: _assetId, satoshi: own));
-      if (!mounted) return;
+      extra.add(core.Recipient(address: me.address, assetId: assetId, satoshi: own));
+      if (!mounted || _assetId != assetId || walletGeneration != _walletGeneration) return;
     }
     final note = [_addressNote(DefaultWords.arrivesNextBlock), confidentialSaid].whereType<String>().join(' ');
     final txid = await showModalBottomSheet<String>(
@@ -827,7 +853,7 @@ class _SendTabState extends State<SendTab> {
       builder: (_) => _ReviewSheet(
         extra: extra,
         address: addr,
-        assetId: _assetId,
+        assetId: assetId,
         atoms: atoms,
         ticker: label.ticker,
         amountStr: formatAtoms(atoms.toString(), label.precision),
@@ -906,6 +932,20 @@ class _SendTabState extends State<SendTab> {
   /// in BTC (sat/vB), so there's no fee-asset market here — a different path from
   /// the Sequentia send above.
   Future<void> _reviewBtc() async {
+    final assetId = _assetId;
+    final walletGeneration = _walletGeneration;
+    try {
+      final mnemonic = await WalletRepository.instance.readMnemonic();
+      if (!mounted || _assetId != assetId || mnemonic == null) return;
+      final btc = await core.btcSync(mnemonic: mnemonic, t4Api: Backend.testnet4);
+      if (!mounted || _assetId != assetId || walletGeneration != _walletGeneration) return;
+      if (mnemonic != await WalletRepository.instance.readMnemonic()) return;
+      if (!mounted || _assetId != assetId || walletGeneration != _walletGeneration) return;
+      setState(() => _btc = btc);
+    } catch (e) {
+      if (mounted && _assetId == assetId) _snack(friendlyError(e, pullToRefresh: false));
+      return;
+    }
     final addr = _to;
     final atoms = parseAtoms(_amount.text, 8); // BTC has 8 decimals
     if (addr.isEmpty) return _snack('Enter a recipient address');
@@ -953,12 +993,12 @@ class _SendTabState extends State<SendTab> {
 
   /// What the wallet holds of [asset] on the chain now, read again.
   Future<BigInt> _onChainAtoms(String asset) async {
+    final walletGeneration = _walletGeneration;
     final test = sendSyncForTest;
     final m = test == null ? await WalletRepository.instance.readMnemonic() : '';
     if (m == null) throw StateError('Wallet is unavailable');
-    final read = ++_chainRead;
     final s = test != null ? await test() : await core.syncWallet(mnemonic: m, esploraUrl: Backend.esplora);
-    if (read != _chainRead) throw StateError('Wallet changed while reading balances. Please try again.');
+    if (walletGeneration != _walletGeneration || (test == null && m != await WalletRepository.instance.readMnemonic())) throw StateError('Wallet changed while reading balances. Please try again.');
     if (mounted) {
       setState(() {
         _balances = [...s.balances, ...OpenAmpService.instance.balances];
@@ -1021,7 +1061,7 @@ class _SendTabState extends State<SendTab> {
       _moveSay = null;
     });
     if (_assetId != asset) return;
-    return _review(moved: true);
+    return _reviewOnce(moved: true);
   }
 
   /// User mode: a payment to an address out of the leaves (the library's `offboard`),
@@ -1246,19 +1286,15 @@ class _SendTabState extends State<SendTab> {
   /// A payment to a receive code ([LeafService.paysInTree]): off the chain, from this
   /// wallet's leaves, as the library's `send`. User mode says a refusal in its plain words.
   Future<void> _reviewInTree() async {
-    final label = SeqAssets.labelFor(_assetId);
+    final assetId = _assetId;
+    final walletGeneration = _walletGeneration;
+    final destination = _to;
+    final mnemonic = await WalletRepository.instance.readMnemonic();
+    if (!mounted || _assetId != assetId || walletGeneration != _walletGeneration) return;
+    final label = SeqAssets.labelFor(assetId);
     final atoms = parseAtoms(_amount.text, label.precision);
     if (atoms == null || atoms <= BigInt.zero) return _snack('Enter a valid amount');
     if (atoms >= (BigInt.one << 64)) return _snack('Amount is too large.');
-    if (!DevMode.instance.on) {
-      try {
-        await _onChainAtoms(_assetId);
-      } catch (e) {
-        if (mounted) _snack(friendlyError(e));
-        return;
-      }
-      if (!mounted) return;
-    }
     final notVested = _notVested(atoms);
     if (notVested != null) return _snack(notVested);
     final instant = _leafAtoms(_assetId) - LeafService.instance.frozenAtoms(_assetId);
@@ -1285,17 +1321,19 @@ class _SendTabState extends State<SendTab> {
       ),
     );
     LeafService.instance.holdReads(Duration.zero);
-    if (ok != true || !mounted) return;
+    if (ok != true || !mounted || _assetId != assetId || walletGeneration != _walletGeneration) return;
+    if (mnemonic != await WalletRepository.instance.readMnemonic()) return;
+    if (!mounted || _assetId != assetId || walletGeneration != _walletGeneration) return;
     setState(() => _sendingInTree = true);
     final started = DateTime.now();
     try {
-      final args = {'request': _to, 'amount': atoms.toString(), 'asset': _assetId};
+      final args = {'request': destination, 'amount': atoms.toString(), 'asset': assetId};
       if (DevMode.instance.on) {
         await LeafService.instance.pay('send', args, false);
       } else {
         // Written down while it waits for a round: an app closed meanwhile makes it once on reopening.
         await LeafService.instance.payPending('send', args,
-            kind: 'code', asset: _assetId, atoms: atoms, to: _to, ticker: label.ticker, precision: label.precision);
+            kind: 'code', asset: assetId, atoms: atoms, to: destination, ticker: label.ticker, precision: label.precision);
       }
       final secs = DateTime.now().difference(started).inMilliseconds / 1000;
       unawaited(_logSent(label.ticker, atoms, label.precision, 'tree'));
@@ -1361,7 +1399,7 @@ class _SendTabState extends State<SendTab> {
     final label = SeqAssets.labelFor(_assetId);
     final held = _heldIds();
     final canPickFee = _feeOptions().length > 1; // more than one held asset to choose from
-    final canSend = !_loading && _error == null;
+    final canSend = !_loading && !_reviewing && _error == null;
     final prec = _isBtc ? 8 : label.precision;
     final balStr = formatDisplayAtoms(_balanceOf(_assetId), prec);
     final totalAtoms = _totalOf(_assetId).toString();

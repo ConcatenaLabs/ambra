@@ -1,8 +1,34 @@
+import 'dart:async';
 import 'package:ambra/src/data/move_backoff.dart';
 import 'package:ambra/src/data/ark_btc_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  setUp(() {
+    final service = ArkBtcService.instance;
+    final boards = service.boardsMade;
+    addTearDown(() {
+      service.open = false;
+      service.stop();
+      service.boardsMade = boards;
+    });
+  });
+
+  test('busy skip leaves retry untouched and stop isolates an in-flight refusal', () async {
+    final service = ArkBtcService.instance;
+    service.open = true;
+    service.balance = {'spendable': '100'};
+    final pending = Completer<void>();
+    final moving = service.holdTick(excess: BigInt.one, moveOut: (_) => pending.future);
+    await service.holdTick(excess: BigInt.zero, moveOut: (_) async => fail('busy move ran'));
+    expect(service.moveRetryDelay, Duration.zero);
+    service.open = false;
+    service.stop();
+    pending.completeError(StateError('refused after stop'));
+    await moving;
+    expect(service.moveRetryDelay, Duration.zero);
+  });
+
   test('holdTick enforces every retry delay even when forced', () async {
     final service = ArkBtcService.instance;
     service.open = true;

@@ -86,12 +86,12 @@ void main() {
     expect(review, contains('LeafService.instance.open && confidentialSaid == null'));
     expect(review, contains('return _moveOutThenReview(label.ticker, label.precision, onchain + plan.move);'));
     expect(review, contains('own = ownShare(amount: atoms, margin: margin, onchain: onchain);'));
-    expect(review, contains("extra.add(core.Recipient(address: me.address, assetId: _assetId, satoshi: own));"));
+    expect(review, contains("extra.add(core.Recipient(address: me.address, assetId: assetId, satoshi: own));"));
     expect(review, contains('final me = await core.receiveAddressAt(mnemonic: m, index: idx, confidential: true);'));
     expect(src, contains('...widget.extra],'));
     final move = src.substring(src.indexOf('Future<void> _moveOutThenReview('));
     expect(move, contains('purpose: DefaultWords.confidentialPurpose,'));
-    expect(move, contains('return _review(moved: true);'));
+    expect(move, contains('return _reviewOnce(moved: true);'));
     final need = File('lib/src/data/on_chain_need.dart').readAsStringSync();
     final keep = need.indexOf('leaves.keepOnChain(kMoveWait + kKeepOnChain);');
     expect(keep, greaterThan(0));
