@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import '../rust/api.dart' as core;
 import '../rust/api/ark_btc.dart' as ark;
 import 'ark_limits.dart';
+import 'move_backoff.dart';
 import 'btc_state.dart';
 import 'default_words.dart';
 import 'config.dart';
@@ -286,6 +287,8 @@ class ArkBtcService extends ChangeNotifier {
   }
 
   void stop() {
+    _moveBackoff = MoveBackoff();
+    _holdAt = null;
     _timer?.cancel();
     _timer = null;
     _watching = null;
@@ -451,32 +454,58 @@ class ArkBtcService extends ChangeNotifier {
   /// How often the ark is looked at for a move down to the resting level ([holdTick]).
   static const holdEvery = Duration(minutes: 2);
   DateTime? _holdAt;
+  MoveBackoff _moveBackoff = MoveBackoff();
+
+  @visibleForTesting
+  Duration get moveRetryDelay => _moveBackoff.delay;
   bool _moving = false;
 
   /// Once the ark holds the band's ceiling, everything above its resting level moves out to the
   /// wallet's own address in one move ([moveOutAtoms]); never in developer mode (whose places are
   /// the person's), never while a person is busy or one such move is under way, at most every
   /// [holdEvery]. The web wallet's `arkHoldTick`.
-  Future<void> holdTick({bool force = false}) async {
+  Future<void> holdTick({
+    bool force = false,
+    @visibleForTesting DateTime? now,
+    @visibleForTesting BigInt? excess,
+    @visibleForTesting Future<void> Function(BigInt)? moveOut,
+  }) async {
     if (!open || _moving || exitHolds || DevMode.instance.on || LeafService.instance.personBusy) return;
-    final at = _holdAt;
-    if (!force && at != null && DateTime.now().difference(at) < holdEvery) return;
+
     final l = band;
-    final over = moveOutAtoms(held: held, board: l.board, hold: l.hold, price: _btcUsd, precision: 8);
-    if (over <= BigInt.zero) return;
-    _holdAt = DateTime.now();
-    final m = await WalletRepository.instance.readMnemonic();
-    if (m == null) return;
+    final over = excess ?? moveOutAtoms(held: held, board: l.board, hold: l.hold, price: _btcUsd, precision: 8);
+    if (over <= BigInt.zero) {
+      _moveBackoff.reset();
+      _holdAt = null;
+      return;
+    }
+    final at = _holdAt;
+    final clock = now ?? DateTime.now();
+    final backoff = _moveBackoff;
+    if (!backoff.ready(clock)) return;
+    if (!force && at != null && !clock.isBefore(at) && clock.difference(at) < holdEvery) return;
+    _holdAt = clock;
     _moving = true;
     try {
       // What the ark can pay now; the move's fee comes on top, out of what stays.
       final sats = over < spendable ? over : spendable;
       if (sats <= BigInt.zero) return;
+      if (moveOut != null) {
+        await moveOut(sats);
+        backoff.reset();
+        return;
+      }
+      final m = await WalletRepository.instance.readMnemonic();
+      if (m == null) return;
+      if (!identical(backoff, _moveBackoff) || !open) return;
       final to = (await core.receiveAddressAt(mnemonic: m, index: BtcState.instance.unifiedNext, confidential: false)).address;
+      if (!identical(backoff, _moveBackoff) || !open) return;
       final r = await ark.arkSend(destination: to, sats: sats);
+      backoff.reset();
       debugPrint('[ambra-ark] [ark limit] moved $sats sat of BTC to the wallet\'s address ${(jsonDecode(r) as Map)['txid']}');
       await refresh();
     } catch (e) {
+      backoff.failed(now ?? DateTime.now());
       debugPrint('[ambra-ark] [ark limit] moving out: $e');
     } finally {
       _moving = false;
