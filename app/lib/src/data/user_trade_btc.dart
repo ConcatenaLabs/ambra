@@ -295,7 +295,19 @@ class BtcTrades {
           drop();
           return null;
         }
-        final spends = _big(q['spends']);
+        Map<String, dynamic>? sc;
+        if (_big(q['change']) > BigInt.zero && q['gives'] is List) {
+          try {
+            final given = ((await run('coins')) as List).cast<Map>().where((c) => (q['gives'] as List).contains(c['leaf_id']));
+            final dates = given.map((c) => int.tryParse('${c['expiry']}') ?? 0).where((n) => n > 0).toList()..sort();
+            sc = Map<String, dynamic>.from(await run('settle_quote', {'asset': payAsset, 'value': '${q['change']}', if (dates.isNotEmpty) 'expiry': dates.first}) as Map);
+          } catch (e) {
+            log('[user trade] settle_quote: $e');
+            drop();
+            return null;
+          }
+        }
+        final spends = _big(q['spends']) + _big(sc?['fee']);
         if (spends > limit) {
           _cancel(b, '${inv['payment_hash']}');
           await _releaseNow(maker, '${o['swap']}');
@@ -313,6 +325,7 @@ class BtcTrades {
           offer: o,
           invoice: inv,
           quote: q,
+          settle: sc,
           rail: rail,
         );
       }
@@ -421,6 +434,9 @@ class BtcTrades {
       rec['sats'] = '${t.receive}';
       rec['spends'] = t.quote!['spends'];
       rec['amount'] = t.quote!['amount'];
+      rec['settleTargets'] = [
+        if (t.settle != null) {'asset': t.settle!['asset'], 'value': t.settle!['value'], 'fee': t.settle!['fee']},
+      ];
       await put(rec);
       Map r;
       try {
@@ -438,6 +454,16 @@ class BtcTrades {
         throw const BtcLapsed();
       }
       rec['change'] = r['change'];
+      final outputs = (r['transfer'] as Map?)?['outputs'];
+      final targets = rec['settleTargets'] as List?;
+      if (targets?.length == 1 &&
+          _big(r['change']) > BigInt.zero &&
+          outputs is List &&
+          outputs.length > 1 &&
+          outputs[1] is String &&
+          (outputs[1] as String).isNotEmpty) {
+        rec['settleTargets'] = [{...targets![0] as Map, 'leaf_id': outputs[1]}];
+      }
       rec['state'] = 'sent';
       rec['sentAt'] = now();
       await put(rec);
@@ -530,7 +556,7 @@ class BtcTrades {
           log('[user trade] post preimage: $e');
         }
       }
-      if (p['state'] == 'paid') {
+      if (p['state'] == 'paid' && await settleStep(rec)) {
         rec['state'] = 'settled';
         rec['settledAt'] = now();
       }

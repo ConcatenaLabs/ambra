@@ -23,6 +23,9 @@ class StandIn {
   List<Map<String, dynamic>>? quotes;
   List<String>? last;
   bool away = false;
+  bool soon = false;
+  bool refuseSoon = false;
+  bool structuredSoon = false;
   Object? topUp;
   final settleQuotes = <Map<String, dynamic>>[];
   BigInt deduction = BigInt.zero;
@@ -88,10 +91,16 @@ class StandIn {
   Future<Map<String, dynamic>> fetchJson(String url, {Map<String, dynamic>? post}) async {
     if (url.endsWith('/v1/quotes')) {
       return {
+        'after_next_round': soon ? [{'give_asset': y, 'want_asset': x}] : [],
         'quotes': quotes ?? [
           {'give_asset': y, 'want_asset': x, 'rate_num': '4', 'rate_den': '3', 'max_give': '1000000', 'min_give': '10000'}
         ]
       };
+    }
+    if (refuseSoon && url.endsWith('/v1/firm')) {
+      refuseSoon = false;
+      if (structuredSoon) throw MakerError('Conflict', {'after_next_round': true});
+      throw Exception('after its next round');
     }
     posts.add(url.split('/v1/').last);
     // The maker holds its coin for an offer until the offer is released, a moment after it is
@@ -338,6 +347,89 @@ void main() {
     expect(admittedSources(pairs, 'g1', x, y), ['leaf-maker']);
     expect(admittedSources(pairs, 'g2', x, y), isEmpty);
     expect(admittedReceives(pairs, 'g1', x), [y]);
+  });
+
+  test('after next round list and quote explain more soon', () async {
+    final s = StandIn()..quotes = [{'give_asset': y, 'want_asset': x, 'rate_num': '4', 'rate_den': '3', 'max_give': '1000000', 'min_give': '10000', 'after_next_round': true}];
+    final eng = s.engine(now: () => 1000);
+    final q = await eng.estimate(pay: x, receive: y, payAtoms: BigInt.from(4000000));
+    expect(q.short, isNotNull);
+    expect(q.soon, isTrue);
+    expect(UserWords.bookUpToSoon('1 YT'), contains('more in a few minutes'));
+    final empty = StandIn()..soon = true..quotes = [];
+    final e = await empty.engine(now: () => 1000).estimate(pay: x, receive: y, payAtoms: BigInt.one);
+    expect(e.why, 'soon');
+    expect(UserWords.notOfferedSoon('YT', 'XT'), contains('in a few minutes'));
+  });
+
+  test('waiting coins with a pair available after the next round do not loop readying', () async {
+    final s = StandIn()..soon = true..quotes = [];
+    s.coins.first['state'] = 'pending';
+    final q = await s.engine(now: () => 0, held: (_) async => BigInt.from(3000000))
+        .quote(pay: x, receive: y, amount: BigInt.from(400000));
+    expect(q.why, 'not-offered');
+  });
+
+  test('receive-side shortage says more soon', () async {
+    final s = StandIn()..soon = true;
+    final q = await s.engine(now: () => 0).estimate(pay: x, receive: y, receiveAtoms: BigInt.from(2000000));
+    expect(q.short, isNotNull);
+    expect(q.soon, isTrue);
+  });
+
+  test('structured next-round refusal halves the re-ask', () async {
+    final s = StandIn()..refuseSoon = true..structuredSoon = true;
+    final q = await s.engine(now: () => 1000).quote(pay: x, receive: y, amount: BigInt.from(400000));
+    expect(q.ok, isTrue);
+    expect(s.firmGives.first, '150000');
+  });
+
+  test('firm refused until next round is asked for less', () async {
+    final s = StandIn()..refuseSoon = true;
+    final q = await s.engine(now: () => 1000).quote(pay: x, receive: y, amount: BigInt.from(400000));
+    expect(q.ok, isTrue);
+    expect(s.firmGives.first, '150000');
+    expect(q.ticket!.amountOut, lessThanOrEqualTo(BigInt.from(150000)));
+  });
+
+  for (final state in ['spent', 'given', 'offered', 'sending', 'exiting', 'exited', 'forfeited', null]) {
+    test('released settlement with $state leaves completes', () async {
+      final s = StandIn();
+      final eng = s.engine(now: () => 1000);
+      final q = await eng.quote(pay: x, receive: y, amount: BigInt.from(400000));
+      await eng.confirm(q.choice!, q.ticket!);
+      await eng.advance((await eng.records()).first);
+      for (final p in s.parts) {
+        p['state'] = 'released';
+        p['new_leaves'] = [if (state != null) {'state': state}];
+      }
+      expect((await eng.advance((await eng.records()).first))['state'], 'settled');
+    });
+  }
+
+  test('legacy value-only targets already spent finish settling', () async {
+    final s = StandIn();
+    final eng = s.engine(now: () => 1000);
+    final q = await eng.quote(pay: x, receive: y, amount: BigInt.from(400000));
+    await eng.confirm(q.choice!, q.ticket!);
+    final r = await eng.advance((await eng.records()).first);
+    r['settle'] = null;
+    for (final t in r['settleTargets'] as List) { (t as Map).remove('leaf_id'); }
+    for (final c in s.coins.skip(1)) { c['state'] = 'spent'; }
+    s.stored = jsonEncode([r]);
+    expect((await eng.advance(r))['state'], 'settled');
+  });
+
+  test('unlisted settlement is asked again', () async {
+    final s = StandIn();
+    final eng = s.engine(now: () => 1000);
+    final q = await eng.quote(pay: x, receive: y, amount: BigInt.from(400000));
+    await eng.confirm(q.choice!, q.ticket!);
+    await eng.advance((await eng.records()).first);
+    s.parts.clear();
+    await eng.advance((await eng.records()).first);
+    await eng.advance((await eng.records()).first);
+    expect(s.parts, isNotEmpty);
   });
 
   test('engine: an in-tree trade from ticket to Settled', () async {

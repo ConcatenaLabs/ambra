@@ -91,7 +91,7 @@ class StandIn {
       case 'lightning_pay':
         pays[h] = {'state': 'paying'};
         coins[0]['state'] = 'spent';
-        return {'change': '799320'};
+        return {'change': '799320', 'transfer': {'outputs': ['payment', 'sale-change']}};
       case 'lightning_payments':
         return pays;
       case 'lightning_post_preimage':
@@ -278,6 +278,35 @@ void main() {
     expect(q.moving, isTrue);
     expect(q.ticket!.upTo, BigInt.from(30000));
     expect(moved, [BigInt.from(20000)]);
+  });
+
+  test('sale change is named by the second transfer output even after being spent', () async {
+    final s = SaleChangeStandIn();
+    final eng = engine(s, x, 'BTC');
+    final q = await eng.quote(pay: x, receive: 'BTC', amount: BigInt.from(200680));
+    final r = await eng.confirm(q.choice!, q.ticket!);
+    expect((r['settleTargets'] as List).single['leaf_id'], 'sale-change');
+    s.invoices[h]!['status'] = 'paid';
+    s.pays[h]!['state'] = 'paid';
+    expect((await eng.advance((await eng.records()).first))['state'], 'settled');
+  });
+
+  test('sale change joins a round and settles when released', () async {
+    final s = SaleChangeStandIn();
+    final eng = engine(s, x, 'BTC');
+    final q = await eng.quote(pay: x, receive: 'BTC', amount: BigInt.from(200680));
+    final r = await eng.confirm(q.choice!, q.ticket!);
+    expect((r['settleTargets'] as List).single['leaf_id'], 'sale-change');
+    s.invoices[h]!['status'] = 'paid';
+    s.pays[h]!['state'] = 'paid';
+    s.coins.firstWhere((c) => c['leaf_id'] == 'sale-change')['state'] = 'live';
+    final waiting = await eng.advance((await eng.records()).first);
+    expect(waiting['settle'], isNotNull);
+    for (final p in s.parts) {
+      p['state'] = 'released';
+      p['new_leaves'] = [{'state': 'forfeited'}];
+    }
+    expect((await eng.advance((await eng.records()).first))['state'], 'settled');
   });
 
   test('selling for BTC: the wallet\'s hash, its leaf pays first, and the preimage goes to the operator once the BTC came', () async {
@@ -669,4 +698,18 @@ void main() {
       expect(kFollowCommands.contains(reads), isTrue, reason: reads);
     }
   });
+}
+
+class SaleChangeStandIn extends StandIn {
+  @override
+  Future<dynamic> run(String cmd, Map<String, dynamic> a) async {
+    final result = await super.run(cmd, a);
+    if (cmd == 'lightning_pay_quote') {
+      return {...result as Map, 'change': '799320', 'gives': ['c1']};
+    }
+    if (cmd == 'lightning_pay') {
+      coins.add({'leaf_id': 'sale-change', 'asset': x, 'value': '799320', 'state': 'spent'});
+    }
+    return result;
+  }
 }

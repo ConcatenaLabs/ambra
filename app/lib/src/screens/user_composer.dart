@@ -610,6 +610,7 @@ class _UserComposerState extends State<UserComposer> {
         _note = switch (e.why) {
           'not-listed' => UserWords.notListed(g, p),
           'too-small' => UserWords.tooSmall,
+          'soon' => UserWords.notOfferedSoon(g, p),
           _ => e.again ? UserWords.offeredAgain(g, p) : UserWords.notOffered(g, p),
         };
         if (!otherFocus.hasFocus) other.text = '';
@@ -619,7 +620,7 @@ class _UserComposerState extends State<UserComposer> {
       }
       final fill = typedPay ? formatAtoms('${e.receive}', widget.precision(get)) : formatAtoms('${e.pay}', widget.precision(pay));
       if (!otherFocus.hasFocus) other.text = fill;
-      _note = e.short != null ? UserWords.bookUpTo(_amt(get, e.short!.receive)) : null;
+      _note = e.short != null ? (e.soon ? UserWords.bookUpToSoon : UserWords.bookUpTo)(_amt(get, e.short!.receive)) : null;
     });
   }
 
