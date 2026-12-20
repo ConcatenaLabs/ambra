@@ -156,6 +156,8 @@ class SecretStoreAppStore implements AppStore {
 
 /// The plugin fallback uses the same options for every key.
 class PluginAppStore implements AppStore {
+  PluginAppStore({FlutterSecureStorage? plugin}) : _plugin = plugin ?? storage;
+  final FlutterSecureStorage _plugin;
   static const storage = FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
     iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock_this_device),
@@ -163,7 +165,7 @@ class PluginAppStore implements AppStore {
 
   Future<String?> _rawRead(String name) async {
     try {
-      return await storage.read(key: name);
+      return await _plugin.read(key: name, aOptions: storage.aOptions, iOptions: storage.iOptions);
     } catch (e) {
       throw StoreUnreadable(name, '$e');
     }
@@ -183,7 +185,7 @@ class PluginAppStore implements AppStore {
   }
 
   @override
-  Future<void> write(String name, String value) => storage.write(key: name, value: value);
+  Future<void> write(String name, String value) => _plugin.write(key: name, value: value, aOptions: storage.aOptions, iOptions: storage.iOptions);
 
   @override
   Future<void> delete(String name) => storage.delete(key: name);

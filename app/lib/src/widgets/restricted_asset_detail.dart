@@ -314,13 +314,8 @@ class _RestrictedSendScreenState extends State<RestrictedSendScreen> {
     }
     for (final o in e.outputs) {
       if (o.isFee) continue;
-      final amt = (o.value != null && o.asset != null)
-          ? '${formatAtoms(o.value!.toString(), SeqAssets.labelFor(o.asset!).precision)} ${SeqAssets.labelFor(o.asset!).ticker}'
-          : 'confidential';
+      final amt = '${formatAtoms(o.value!.toString(), SeqAssets.labelFor(o.asset!).precision)} ${SeqAssets.labelFor(o.asset!).ticker}';
       rows.add(_kv('Output', '$amt · ${o.mine ? 'to you (change/receipt)' : 'to recipient'}'));
-    }
-    if (e.anyConfidential) {
-      rows.add(_kv('Warning', 'A confidential output was decoded; restricted spends must be transparent.'));
     }
     return rows;
   }

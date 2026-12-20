@@ -2732,7 +2732,13 @@ Future<void> notifyArrived(Map<String, dynamic> a, {required MethodChannel chann
 /// The scheduled job's pass, from a Flutter engine with no UI: open the leaf
 /// wallet from the app's own storage, sync, notify each coin received, and say
 /// when to run next. Returns `{ok, wake_in, summary}` for the host.
-Future<Map<String, dynamic>> leafBackgroundPass(MethodChannel host) async {
+Future<Map<String, dynamic>> leafBackgroundPass(
+  MethodChannel host, {
+  @visibleForTesting bool? isAndroid,
+  @visibleForTesting Future<String?> Function()? readPhrase,
+  @visibleForTesting Future<List<String>> Function()? readNames,
+  @visibleForTesting Future<bool> Function()? hasWalletMarker,
+}) async {
   // On Android the job's engine holds a read-only handle on the store. Not ready (the import runs), no
   // store yet, a store that does not open, a phrase that waits for the person's pick: each is "try again
   // later", never "no wallet", which would end the schedule (ambra#301).
@@ -2741,11 +2747,11 @@ Future<Map<String, dynamic>> leafBackgroundPass(MethodChannel host) async {
   final String? m;
   var mayComeBack = false;
   try {
-    if (Platform.isAndroid) {
-      final reader = await SecretStoreReader.declare();
-      m = await reader.read(StoreNames.phrase);
+    if (isAndroid ?? Platform.isAndroid) {
+      final reader = readPhrase == null ? await SecretStoreReader.declare() : null;
+      m = await (readPhrase != null ? readPhrase() : reader!.read(StoreNames.phrase));
       if (m == null) {
-        final names = await reader.names();
+        final names = await (readNames != null ? readNames() : reader!.names());
         mayComeBack = names.any((n) => ImportNames.mayHoldPhrase(n) || n == ImportNames.unread);
         if (names.any((n) => n.startsWith(ImportNames.choicePrefix))) {
           return {'ok': false, 'wake_in': 3600, 'summary': 'a recovery phrase waits to be picked'};
@@ -2761,7 +2767,15 @@ Future<Map<String, dynamic>> leafBackgroundPass(MethodChannel host) async {
   } catch (_) {
     return {'ok': false, 'wake_in': 3600, 'summary': 'storage unavailable'};
   }
-  if (m == null && (mayComeBack || await WalletMarker.isSet())) return {'ok': false, 'wake_in': 3600, 'summary': 'no current phrase; one is kept on this phone'};
+  var walletExists = mayComeBack;
+  if (m == null && !walletExists) {
+    try {
+      walletExists = await (hasWalletMarker ?? WalletMarker.isSet)();
+    } catch (_) {
+      walletExists = true;
+    }
+  }
+  if (m == null && walletExists) return {'ok': false, 'wake_in': 3600, 'summary': 'no current phrase; one is kept on this phone'};
   if (m == null) return {'ok': true, 'wake_in': null, 'summary': 'no wallet'};
   final dir = await LeafService.dataDir();
   // Care rides along when it is due, on the clock the app keeps too.
