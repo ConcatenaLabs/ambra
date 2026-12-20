@@ -26,6 +26,8 @@ void main() {
       await service.stop();
       LeafService.debugScopedClose = null;
       LeafService.debugOpen = null;
+      LeafService.debugJoin = null;
+      LeafService.debugExists = null;
       LeafService.debugLibrary = null;
       FlutterSecureStorage.setMockInitialValues({});
     });
@@ -34,6 +36,74 @@ void main() {
       await expectLater(service.run('coins'), throwsA(isA<LeafRefusal>()));
       LeafService.debugLibrary = (_, _) async => '{"result": []}';
     }
+
+
+    const op = LeafOperator(server: 'http://localhost', nodeUrl: 'http://localhost');
+    test('stop clears public state before asynchronous close completes', () async {
+      final release = Completer<void>();
+      service.info = {'operator': 'old'};
+      LeafService.debugScopedClose = (_, _) => release.future;
+      final stopped = service.stop();
+      expect(service.open, isFalse);
+      expect(service.info, isNull);
+      release.complete();
+      await stopped;
+    });
+    test('stale join never starts restore timers', () async {
+      FlutterSecureStorage.setMockInitialValues({'ambra.mnemonic': 'wallet A'});
+      var sawRestore = false;
+      void listen() { sawRestore |= service.restoring != null; }
+      service.addListener(listen);
+      try {
+        final joining = expectLater(service.join(op, ''), throwsA(isA<LeafRefusal>()));
+        await service.stop();
+        await joining;
+        expect(sawRestore, isFalse);
+        expect(service.restoring, isNull);
+      } finally {
+        service.removeListener(listen);
+      }
+    });
+    test('join timeout and locked store reopen before retrying restore', () async {
+      FlutterSecureStorage.setMockInitialValues({'ambra.mnemonic': 'wallet A'});
+      LeafService.debugJoin = ({required dir, required mnemonic, required configJson}) async =>
+          throw LeafRefusal('unreachable', 'LEAF_COMMAND_TIMEOUT');
+      LeafService.debugExists = ({required dir, required mnemonic}) async =>
+          throw LeafRefusal('refused', 'store is open elsewhere');
+      final calls = <String>[];
+      LeafService.debugOpen = (_, _, _) async { calls.add('open'); };
+      LeafService.debugLibrary = (command, _) async {
+        calls.add(command);
+        if (command == 'restore') await service.stop();
+        return '{"result": {}}';
+      };
+      await expectLater(service.join(op, ''), throwsA(isA<LeafRefusal>()));
+      expect(calls.take(2), ['open', 'restore']);
+      expect(service.restoring, isNull);
+    });
+    test('stale reopen cannot close a newer open of the same phrase', () async {
+      await timeout();
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      final closes = <String?>[];
+      LeafService.debugScopedClose = (_, mnemonic) { closes.add(mnemonic); };
+      LeafService.debugOpen = (_, _, _) async {
+        entered.complete();
+        await release.future;
+      };
+      final old = expectLater(service.run('coins'), throwsA(isA<LeafRefusal>()));
+      await entered.future;
+      await service.stop();
+      service.open = true;
+      service.debugSession('wallet A', 'password A');
+      await timeout();
+      LeafService.debugOpen = (_, _, _) async {};
+      expect(await service.run('coins'), isEmpty);
+      release.complete();
+      await old;
+      expect(closes, [null]);
+      expect(service.open, isTrue);
+    });
 
     test('reopen uses captured credentials after repository changes', () async {
       FlutterSecureStorage.setMockInitialValues({

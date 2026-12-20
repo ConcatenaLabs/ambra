@@ -217,7 +217,8 @@ class LeafService extends ChangeNotifier {
   Future<void> start() {
     final s = _starting;
     if (s != null) return s;
-    final f = _start().whenComplete(() => _starting = null);
+    late final Future<void> f;
+    f = _start().whenComplete(() { if (identical(_starting, f)) _starting = null; });
     _starting = f;
     return f;
   }
@@ -265,15 +266,21 @@ class LeafService extends ChangeNotifier {
       if (openingGen != _gen) return;
       _sessionMnemonic = m;
       _sessionNodePassword = password;
+      _openGen = openingGen;
       await leaves.leavesOpen(dir: dir, mnemonic: m, nodePassword: _sessionNodePassword!);
-      if (openingGen != _gen) { await _closeAsync(dir: dir, mnemonic: m); return; }
+      if (openingGen != _gen) {
+        if (_openGen == openingGen) await _closeAsync(dir: dir, mnemonic: m);
+        return;
+      }
       // A wallet user mode joined by itself whose restore was cut short (the app closed, or the
       // operator did not answer) restores now, before it opens: never opened as if it held nothing.
       if (!DevMode.instance.on) {
-        final gen = _gen;
         await restoreOnce();
         // Closed while it restored: the next start opens it.
-        if (gen != _gen) return;
+        if (openingGen != _gen) {
+          if (_openGen == openingGen) await _closeAsync(dir: dir, mnemonic: m);
+          return;
+        }
       }
       open = true;
       lastError = null;
@@ -363,6 +370,7 @@ class LeafService extends ChangeNotifier {
   final List<Timer> _restoreTimers = [];
   // Bumped by each [stop]: a restore that outlives a stop does not open the wallet.
   int _gen = 0;
+  int? _openGen;
 
   DateTime _restoreStarts() {
     final t0 = DateTime.now();
@@ -556,15 +564,17 @@ class LeafService extends ChangeNotifier {
     _historyTimer?.cancel();
     _historyTimer = null;
     _gen++;
+    _starting = null;
     _needsReopen = false;
     _commandTail = null;
     _sessionMnemonic = null;
     _sessionNodePassword = null;
     final r = restoring;
     if (r != null) _restoreEnds(r.since);
-    if (open) await _closeAsync();
+    final wasOpen = open;
     open = false;
     info = null;
+    if (wasOpen) await _closeAsync();
     await _stampStopped();
     await _foreground(false);
     notifyListeners();
@@ -1079,6 +1089,7 @@ class LeafService extends ChangeNotifier {
     final m = await WalletRepository.instance.readMnemonic();
     if (m == null) throw LeafRefusal('refused', 'no wallet is open');
     final dir = await dataDir();
+    if (joinGen != _gen) throw LeafRefusal('refused', 'The wallet was closed.');
     busy = true;
     notifyListeners();
     final t0 = _restoreStarts();
@@ -1089,9 +1100,10 @@ class LeafService extends ChangeNotifier {
       final cfg = {...op.toJson(), if (nodePassword.isNotEmpty) 'node_password': nodePassword};
       Map<String, dynamic> out;
       try {
-        out = jsonDecode(await leaves.leavesJoin(dir: dir, mnemonic: m, configJson: jsonEncode(cfg))) as Map<String, dynamic>;
+        _openGen = joinGen;
+        out = jsonDecode(await (debugJoin ?? leaves.leavesJoin)(dir: dir, mnemonic: m, configJson: jsonEncode(cfg))) as Map<String, dynamic>;
         if (joinGen != _gen) {
-          await _closeAsync(dir: dir, mnemonic: m);
+          if (_openGen == joinGen) await _closeAsync(dir: dir, mnemonic: m);
           throw LeafRefusal('refused', 'The wallet was closed.');
         }
         await _setRestored();
@@ -1101,13 +1113,25 @@ class LeafService extends ChangeNotifier {
         // it is kept, and stays finding what it holds until the operator answers.
         final r = LeafRefusal.of(e);
         _restoreEnds(t0);
-        if (r.kind != 'unreachable' || !await leaves.leavesExists(dir: dir, mnemonic: m)) rethrow;
+        if (joinGen != _gen) rethrow;
+        final timedOut = r.message.contains('LEAF_COMMAND_TIMEOUT');
+        if (r.kind != 'unreachable' && !timedOut) rethrow;
+        bool made;
+        try {
+          made = await (debugExists ?? leaves.leavesExists)(dir: dir, mnemonic: m);
+        } catch (existsError) {
+          if (!_openElsewhere(LeafRefusal.of(existsError))) rethrow;
+          made = true;
+        }
+        if (joinGen != _gen) throw LeafRefusal('refused', 'The wallet was closed.');
+        if (!made) rethrow;
+        if (timedOut) _needsReopen = true;
         debugPrint('[leaves] join: made, its restore not answered: ${r.message}');
         await restoreOnce();
         out = {'info': jsonDecode(await _nativeCommand('info', '{}'))['result']};
       }
       if (joinGen != _gen) {
-        await _closeAsync(dir: dir, mnemonic: m);
+        if (_openGen == joinGen) await _closeAsync(dir: dir, mnemonic: m);
         throw LeafRefusal('refused', 'The wallet was closed.');
       }
       await AppStore.instance.write(_kOperator, jsonEncode(op.toJson()));
@@ -1127,8 +1151,10 @@ class LeafService extends ChangeNotifier {
       _watchChannels();
       return out;
     } catch (e) {
+      if (joinGen != _gen && _openGen == joinGen) await _closeAsync(dir: dir, mnemonic: m);
       throw LeafRefusal.of(e);
     } finally {
+      _restoreEnds(t0);
       busy = false;
       notifyListeners();
     }
@@ -1202,7 +1228,11 @@ class LeafService extends ChangeNotifier {
   @visibleForTesting
   static Future<void> Function(String dir, String mnemonic, String password)? debugOpen;
   @visibleForTesting
-  static void Function(String? dir, String? mnemonic)? debugScopedClose;
+  static FutureOr<void> Function(String? dir, String? mnemonic)? debugScopedClose;
+  @visibleForTesting
+  static Future<String> Function({required String dir, required String mnemonic, required String configJson})? debugJoin;
+  @visibleForTesting
+  static Future<bool> Function({required String dir, required String mnemonic})? debugExists;
   @visibleForTesting
   void debugSession(String mnemonic, String password) {
     _sessionMnemonic = mnemonic;
@@ -1210,7 +1240,7 @@ class LeafService extends ChangeNotifier {
   }
 
   static Future<void> _closeAsync({String? dir, String? mnemonic}) async {
-    if (debugScopedClose != null) { debugScopedClose!(dir, mnemonic); return; }
+    if (debugScopedClose != null) { await debugScopedClose!(dir, mnemonic); return; }
     if (debugClose != null) { debugClose!(); return; }
     await leaves.leavesRun(command: '__ambra_close', argsJson: dir != null && mnemonic != null ? jsonEncode({'dir': dir, 'mnemonic': mnemonic}) : '{}');
   }
@@ -1231,6 +1261,7 @@ class LeafService extends ChangeNotifier {
           final password = _sessionNodePassword ?? '';
           final dir = await dataDir();
           if (gen != _gen) throw LeafRefusal('refused', 'The wallet was closed.');
+          _openGen = gen;
           if (debugReopen != null) {
             await debugReopen!();
           } else {
@@ -1242,7 +1273,7 @@ class LeafService extends ChangeNotifier {
             }
           }
           if (gen != _gen) {
-            await _closeAsync(dir: dir, mnemonic: mnemonic);
+            if (_openGen == gen) await _closeAsync(dir: dir, mnemonic: mnemonic);
             throw LeafRefusal('refused', 'The wallet was closed.');
           }
           _needsReopen = false;

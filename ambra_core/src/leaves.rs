@@ -525,8 +525,11 @@ pub fn job(dir: &Path, mnemonic: &str, node_password: Option<String>, care: Opti
 mod tests {
     use super::*;
 
+    static TEST_HELD_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn close_only_matches_the_requested_wallet() {
+        let _guard = TEST_HELD_LOCK.lock().unwrap();
         let dir = tmp("scoped-close");
         let path = store_path(&dir, ZERO).unwrap();
         let lock = lock(&path).unwrap();
@@ -669,6 +672,7 @@ mod tests {
 
     #[test]
     fn opening_a_wallet_never_joined_is_refused_in_words() {
+        let _guard = TEST_HELD_LOCK.lock().unwrap();
         let d = tmp("open");
         let e = LeafWallet::open(&d, ZERO, None).err().unwrap();
         assert_eq!(refusal_message(&e), "refused: this phone holds no leaf wallet for this mnemonic: join an operator first");
