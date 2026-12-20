@@ -8,12 +8,18 @@
 
 import 'ark_btc_service.dart';
 import 'leaf_service.dart';
+import 'openamp_service.dart';
 import 'payment_name_service.dart';
 import 'record_mirror.dart';
 import 'stakes.dart';
 import 'wallet_cache.dart';
 
+/// Invalidates work begun before a phrase is replaced or forgotten.
+int walletGeneration = 0;
+
 Future<void> forgetOpenWallet() async {
+  walletGeneration++;
+  OpenAmpService.instance.forget();
   StakeHoldings.instance.clear();
   try {
     await LeafService.instance.forget();

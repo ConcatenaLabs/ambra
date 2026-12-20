@@ -26,6 +26,7 @@ abstract class RestrictedHost {
   Future<String> status(String txid);
   Future<bool> cancelled(String txid, Map rec) async => false;
   Future<bool> moving() async => false;
+  Future<bool> movingFor(Map rec) async => false;
   Future<String> address();
   Future<bool> unspent(Map outpoint);
 }
@@ -50,6 +51,7 @@ Future<QuoteResult?> restrictedQuote(
   required String receive,
   required BigInt amount,
   BigInt? arriving,
+  bool priceMove = false,
 }) async {
   if (host == null ||
       (!host.isRestricted(pay) && !host.isRestricted(receive))) {
@@ -149,9 +151,12 @@ Future<QuoteResult?> restrictedQuote(
     if (fa != pay) {'hex': fa, 'atoms': '$fee'},
   ];
   Map<String, dynamic>? move;
-  if ((arriving ?? BigInt.zero) == BigInt.zero && needs.isNotEmpty) {
+  if (((arriving ?? BigInt.zero) == BigInt.zero || priceMove) &&
+      needs.isNotEmpty) {
     try {
-      move = await host.moveQuote(needs);
+      move = await host.moveQuote([
+        for (final n in needs) {...n, if (priceMove) 'quoteOnly': true},
+      ]);
     } catch (e) {
       final fields = refusalFields(e);
       return QuoteResult.no(
@@ -222,6 +227,7 @@ Future<Map<String, dynamic>> restrictedConfirm(
   final t = rec['ticket'] as Map;
   final pay = '${t['payAsset']}';
   rec['entry'] = c.entry.id;
+  rec['moveAssets'] = [pay, c.feeAsset];
   rec['movingSince'] = now();
   await put(rec);
   try {
@@ -261,13 +267,21 @@ Future<Map<String, dynamic>> restrictedConfirm(
   return put(rec);
 }
 
+const restrictedMoveMostMs = 50 * 60 * 1000;
+
 Future<Map<String, dynamic>> restrictedAdvance(
   RestrictedHost host,
   Map<String, dynamic> rec,
   Future<Map<String, dynamic>> Function(Map<String, dynamic>) put,
   int Function() now,
 ) async {
-  if (rec['movingSince'] != null && await host.moving()) return rec;
+  if (rec['txid'] == null &&
+      rec['movingSince'] is num &&
+      now() - (rec['movingSince'] as num) < restrictedMoveMostMs) {
+    try {
+      if (await host.movingFor(rec)) return rec;
+    } catch (_) {}
+  }
   if (rec['txid'] == null) {
     rec['state'] = 'failed';
     rec['error'] = 'The trade was not sent.';

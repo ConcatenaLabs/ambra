@@ -2116,18 +2116,29 @@ class UserTradeEngine {
     } catch (e) {
       d.log('[user trade] the refresh\'s fee: $e');
     }
-    final fees = (_marginsSeen[pay] ?? BigInt.zero) + refresh;
-    final e = await estimate(pay: pay, receive: receive, payAtoms: fees > BigInt.zero && fees < amount ? amount - fees : amount);
-    // Nobody offers the pair now: said so, as for any trade.
-    if (!e.ok && const ['not-listed', 'too-small', 'not-offered', 'soon'].contains(e.why)) return QuoteResult.no(e.why == 'soon' ? 'not-offered' : e.why, again: e.again);
-    // No price to show before the round: said in the words of coins being made ready, and asked
-    // again by the composer; nothing moved.
-    if (!e.ok) return QuoteResult.no('readying', soon: soon);
-    final about = e.receive!;
+    BigInt? about;
+    final feeList = <Map<String, dynamic>>[
+      if (refresh > BigInt.zero) {'asset': pay, 'atoms': refresh},
+    ];
+    final host = d.restricted;
+    if (host != null && (host.isRestricted(pay) || host.isRestricted(receive))) {
+      final on = await host.onItsWay(pay);
+      final priced = await restrictedQuote(host, pay: pay, receive: receive,
+        amount: amount - refresh, arriving: on > amount ? on : amount, priceMove: true);
+      if (priced?.ok == true) {
+        about = priced!.ticket!.amountOut;
+        feeList.addAll(priced.ticket!.fees);
+      }
+    } else {
+      final fees = (_marginsSeen[pay] ?? BigInt.zero) + refresh;
+      final e = await estimate(pay: pay, receive: receive, payAtoms: fees > BigInt.zero && fees < amount ? amount - fees : amount);
+      if (!e.ok && const ['not-listed', 'too-small', 'not-offered', 'soon'].contains(e.why)) return QuoteResult.no(e.why == 'soon' ? 'not-offered' : e.why, again: e.again);
+      if (e.ok) about = e.receive;
+    }
+    if (about == null) return QuoteResult.no('readying', soon: soon);
     final least = about - _ceilDiv(about * kSettleSlackBp, BigInt.from(10000));
     if (least <= BigInt.zero) return QuoteResult.no('too-small');
     final fb = nextFinalBy(null, q.wait, d.now());
-    final feeList = [if (refresh > BigInt.zero) <String, dynamic>{'asset': pay, 'atoms': refresh}];
     final ticket = Ticket(
       payAsset: pay,
       receiveAsset: receive,
@@ -2454,6 +2465,7 @@ class UserTradeEngine {
       final rec = await _put({
         'id': id,
         'at': d.now(),
+        if ((extra?['partOf'] ?? prior?['partOf']) != null) 'partOf': extra?['partOf'] ?? prior?['partOf'],
         'source': 'settling',
         'state': 'settling',
         'ticket': tj,
@@ -2480,7 +2492,7 @@ class UserTradeEngine {
       rec = await _put({
         'id': id,
         'at': prior?['at'] ?? d.now(),
-        if (extra?['partOf'] != null) 'partOf': extra!['partOf'],
+        if ((extra?['partOf'] ?? prior?['partOf']) != null) 'partOf': extra?['partOf'] ?? prior?['partOf'],
         'source': c.source,
         'state': 'confirming',
         'ticket': tj,
@@ -3030,8 +3042,19 @@ class UserTradeEngine {
     final step = aOut > BigInt.zero ? _ceilDiv(aIn, aOut) : BigInt.zero;
     final asked = accepted['asked'] == null ? null : _big(accepted['asked']);
     final upTo = asked != null && asked < aIn + step ? asked : aIn + step;
+    bool feesWithin(QuoteResult q) {
+      if (q.choice?.source != 'restricted') return true;
+      final allowed = <String, BigInt>{}, actual = <String, BigInt>{};
+      for (final f in (accepted['fees'] as List? ?? []).whereType<Map>()) {
+        final a = '${f['asset']}'; allowed[a] = (allowed[a] ?? BigInt.zero) + _big(f['atoms']);
+      }
+      for (final f in q.ticket!.fees) {
+        final a = '${f['asset']}'; actual[a] = (actual[a] ?? BigInt.zero) + _big(f['atoms']);
+      }
+      return actual.entries.every((e) => e.value <= (allowed[e.key] ?? BigInt.zero));
+    }
     bool within(QuoteResult q) =>
-        q.ok && q.ticket!.amountOut >= aOut && q.ticket!.amountIn <= upTo && q.ticket!.amountOut * aIn >= aOut * q.ticket!.amountIn;
+        q.ok && feesWithin(q) && q.ticket!.amountOut >= aOut && q.ticket!.amountIn <= upTo && q.ticket!.amountOut * aIn >= aOut * q.ticket!.amountIn;
     var q = await restrictedQuote(d.restricted, pay: pay, receive: receive, amount: upTo) ?? await _quote(pay: pay, receive: receive, amount: upTo);
     // The maker's offer made in place of a gone one, if this price did not take it: let go of.
     final left = rec['maker'] != null ? _madeAgain.remove('${rec['maker']}') : null;
@@ -3114,7 +3137,7 @@ class UserTradeEngine {
 
   Future<Map<String, dynamic>> _composedCoin(Map<String, dynamic> rec) async {
     final targets = (rec['settleTargets'] as List? ?? []).whereType<Map>();
-    if (targets.length != 1 || targets.first['leaf_id'] == null) return {'waiting': true};
+    if (targets.isEmpty || targets.first['leaf_id'] == null) return {'waiting': true};
     final coins = (await _run('coins') as List).whereType<Map>().toList();
     var id = '${targets.first['leaf_id']}';
     final seen = <String>{};
@@ -3123,13 +3146,14 @@ class UserTradeEngine {
       if (c == null) return {'gone': true};
       if (c['state'] == 'live') return {'coin': Map<String, dynamic>.from(c)};
       final pid = _roundOf(c);
-      if (pid == null) return {'gone': true};
+      if (pid == null) return {_movedOn(c) ? 'gone' : 'waiting': true};
       final p = await _participation(pid);
       if (p == null || p['state'] != 'released') return {'waiting': true};
       final inputs = p['gives'] as List?;
       final outputs = (p['new_leaves'] as List?)?.whereType<Map>().where((n) => n['asset'] == null || n['asset'] == c['asset']).toList();
       if (inputs == null || outputs == null) return {'waiting': true};
-      if (inputs.length != 1 || outputs.length != 1) return {'merged': true};
+      if (inputs.length > 1) return {'merged': true};
+      if (outputs.length != 1 || outputs.single['leaf_id'] == null) return {'waiting': true};
       id = '${outputs.single['leaf_id']}';
     }
     return {'waiting': true};

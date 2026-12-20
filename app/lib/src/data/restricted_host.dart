@@ -12,22 +12,83 @@ import 'restricted_engine.dart';
 import 'restricted_trade.dart';
 import 'restricted_transaction.dart';
 import 'wallet_repository.dart';
+import 'wallet_switch.dart' as wallet;
+import 'fee_asset_rule.dart';
 
 /// Ambra's existing signing APIs, with policy and explorer reads kept separate from pricing.
 class AppRestrictedHost extends RestrictedHost {
-  AppRestrictedHost(this.readBook);
+  AppRestrictedHost(
+    this.readBook, {
+    this.readMnemonic,
+    this.generation,
+    this.account,
+    this.readRates,
+    this.readCoins,
+    this.request,
+    this.addressInfo,
+    this.publicKey,
+    this.receiveScript,
+    this.scriptOf,
+    this.signInputs,
+    this.openCourier,
+    this.gatedScript,
+    this.clock,
+  });
+  final Future<String> Function()? readMnemonic;
+  final int Function()? generation;
+  final String? Function()? account;
+  final Future<Map<String, BigInt>> Function()? readRates;
+  final Future<List<Map<String, dynamic>>> Function(String)? readCoins;
+  final Future<dynamic> Function(String, Map<String, dynamic>?)? request;
+  final Future<EnclaveAddressInfo> Function(String, String)? addressInfo;
+  final String Function(String)? publicKey;
+  final Future<String> Function(String)? receiveScript;
+  final Future<String> Function(String)? scriptOf;
+  final Future<String> Function(String, String, List<Map<String, dynamic>>)?
+  signInputs;
+  final Future<CrossCourier> Function(RestrictedEntry)? openCourier;
+  // Must derive the script from the order terms, never trust a relay-supplied script.
+  final Future<String> Function(Map)? gatedScript;
+  final int Function()? clock;
+  String? _pinnedMnemonic;
+  int? _pinnedGeneration;
+  int get _generation => generation?.call() ?? wallet.walletGeneration;
+  void _current() {
+    if (_pinnedGeneration != null && _generation != _pinnedGeneration) {
+      throw StateError('Wallet changed. Try this trade again.');
+    }
+  }
+
+  Future<Map<String, BigInt>> _rates() => (readRates ?? ApiClient.feeRates)();
+  int get _now =>
+      clock?.call() ?? DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
   final Future<List<Map<String, dynamic>>> Function(String, String) readBook;
   final _reserved = <String>{};
   bool _taking = false;
   String _key(Map c) => '${c['txid']}:${c['vout']}';
-  Future<String> _mnemonic() async =>
-      await WalletRepository.instance.readMnemonic() ??
-      (throw StateError('Wallet is locked'));
+  Future<String> _mnemonic() async {
+    _current();
+    final mnemonic =
+        _pinnedMnemonic ??
+        (readMnemonic != null
+            ? await readMnemonic!()
+            : await WalletRepository.instance.readMnemonic());
+    _current();
+    return mnemonic ?? (throw StateError('Wallet is locked'));
+  }
+
   Future<dynamic> _json(
     String url, {
     Map<String, dynamic>? post,
     bool absent = false,
   }) async {
+    _current();
+    if (request != null) {
+      final result = await request!(url, post);
+      _current();
+      return result;
+    }
     final uri = Uri.parse(url);
     final headers = {
       ...Backend.authHeaders,
@@ -38,6 +99,7 @@ class AppRestrictedHost extends RestrictedHost {
                 ? http.get(uri, headers: headers)
                 : http.post(uri, headers: headers, body: jsonEncode(post)))
             .timeout(const Duration(seconds: 30));
+    _current();
     if (absent && r.statusCode == 404) return null;
     if (r.statusCode != 200) throw StateError('HTTP ${r.statusCode}');
     return jsonDecode(r.body);
@@ -125,21 +187,29 @@ class AppRestrictedHost extends RestrictedHost {
         : approvalCard(e, {'ticker': name(asset)}, aid);
   }
 
-  Future<List<Map<String, dynamic>>> _coins() async => [
-    for (final c in await core.coinjoinUtxos(
-      mnemonic: await _mnemonic(),
-      esploraUrl: Backend.esplora,
-    ))
-      {
-        'txid': c.txid,
-        'vout': c.vout,
-        'asset': c.asset,
-        'value': c.atoms,
-        'script': c.spkHex,
-        'chain': c.chain,
-        'index': c.index,
-      },
-  ];
+  Future<List<Map<String, dynamic>>> _coins() async {
+    final mnemonic = await _mnemonic();
+    final result = readCoins != null
+        ? await readCoins!(mnemonic)
+        : <Map<String, dynamic>>[
+            for (final c in await core.coinjoinUtxos(
+              mnemonic: mnemonic,
+              esploraUrl: Backend.esplora,
+            ))
+              {
+                'txid': c.txid,
+                'vout': c.vout,
+                'asset': c.asset,
+                'value': c.atoms,
+                'script': c.spkHex,
+                'chain': c.chain,
+                'index': c.index,
+              },
+          ];
+    _current();
+    return result;
+  }
+
   @override
   Future<BigInt> held(String asset) async {
     if (isRestricted(asset)) {
@@ -157,10 +227,15 @@ class AppRestrictedHost extends RestrictedHost {
 
   @override
   Future<String?> feeAsset(String pay, String receive) async {
-    final rates = await ApiClient.feeRates();
-    for (final a in [pay, receive, ...rates.keys]) {
+    final rates = await _rates();
+    for (final a in [
+      pay,
+      receive,
+      ...(await _coins()).map((c) => '${c['asset']}'),
+      ...LeafService.instance.leafAtoms().keys,
+    ]) {
       if (!isRestricted(a) &&
-          rates.containsKey(a) &&
+          feeRateFor(rates, a) != null &&
           (a == pay || await held(a) >= await fee(a))) {
         return a;
       }
@@ -170,17 +245,30 @@ class AppRestrictedHost extends RestrictedHost {
 
   @override
   Future<BigInt> fee(String asset) async {
-    final rate = (await ApiClient.feeRates())[asset];
+    final rate = feeRateFor(await _rates(), asset);
     if (rate == null) throw StateError('No fee rate for this asset');
     final scale = BigInt.from(100000000);
-    return (BigInt.from(600) * scale + rate - BigInt.one) ~/ rate;
+    // Web-wallet sizing: 1200 vB at 2 reference atoms per vB.
+    return (BigInt.from(1200 * 2) * scale + rate - BigInt.one) ~/ rate;
   }
 
   @override
   Future<String> address() async =>
       core.receiveAddress(mnemonic: await _mnemonic());
-  Future<String> _script() async =>
-      core.addressScriptPubkey(address: await address());
+  Future<String> _script() async {
+    final mnemonic = await _mnemonic();
+    final script = receiveScript != null
+        ? await receiveScript!(mnemonic)
+        : await core.addressScriptPubkey(
+            address: await core.receiveAddress(mnemonic: mnemonic),
+          );
+    _current();
+    return script;
+  }
+
+  Future<String> _scriptOf(String address) => scriptOf != null
+      ? scriptOf!(address)
+      : core.addressScriptPubkey(address: address);
   @override
   Future<Map<String, dynamic>?> moveQuote(
     List<Map<String, dynamic>> needs,
@@ -198,7 +286,11 @@ class AppRestrictedHost extends RestrictedHost {
                 'offboard_quote',
                 {
                   'asset': n['hex'],
-                  'amount': '$missing',
+                  if (n['quoteOnly'] == true) ...{
+                    'value': '$missing',
+                    'expiry': _now + 30 * 86400,
+                  } else
+                    'amount': '$missing',
                   'address': await address(),
                 },
                 true,
@@ -244,6 +336,20 @@ class AppRestrictedHost extends RestrictedHost {
       (await LeafService.instance.run('offboards') as List)
           .whereType<Map>()
           .any((o) => kMoveUnderWay.contains(o['state']));
+  @override
+  Future<bool> movingFor(Map rec) async {
+    final destination = await address();
+    final assets = rec['moveAssets'] as List? ?? [];
+    return (await LeafService.instance.run('offboards') as List)
+        .whereType<Map>()
+        .any(
+          (o) =>
+              assets.contains(o['asset']) &&
+              o['address'] == destination &&
+              kMoveUnderWay.contains(o['state']),
+        );
+  }
+
   @override
   Future<bool> unspent(Map outpoint) async {
     LeafService.instance.keepOnChain(kMoveWait + kKeepOnChain);
@@ -341,23 +447,31 @@ class AppRestrictedHost extends RestrictedHost {
     return result;
   }
 
-  Future<String> _sign(String hex, List<Map<String, dynamic>> coins) async =>
-      core.coinjoinSignInputs(
-        mnemonic: await _mnemonic(),
-        txHex: hex,
-        inputs: [
-          for (final c in coins)
-            if (c['chain'] != null)
-              core.CoinjoinSignInput(
-                txid: '${c['txid']}',
-                vout: c['vout'] as int,
-                value: '${c['value']}',
-                spkHex: '${c['script']}',
-                chain: c['chain'] as int,
-                index: c['index'] as int,
-              ),
-        ],
-      );
+  Future<String> _sign(String hex, List<Map<String, dynamic>> coins) async {
+    final mnemonic = await _mnemonic();
+    _current();
+    final signed = signInputs != null
+        ? await signInputs!(mnemonic, hex, coins)
+        : await core.coinjoinSignInputs(
+            mnemonic: mnemonic,
+            txHex: hex,
+            inputs: [
+              for (final c in coins)
+                if (c['chain'] != null)
+                  core.CoinjoinSignInput(
+                    txid: '${c['txid']}',
+                    vout: c['vout'] as int,
+                    value: '${c['value']}',
+                    spkHex: '${c['script']}',
+                    chain: c['chain'] as int,
+                    index: c['index'] as int,
+                  ),
+            ],
+          );
+    _current();
+    return signed;
+  }
+
   @override
   Future<String> take(
     RestrictedChoice choice,
@@ -365,9 +479,14 @@ class AppRestrictedHost extends RestrictedHost {
   ) async {
     if (_taking) throw StateError('Another trade is being signed.');
     _taking = true;
+    _pinnedGeneration = _generation;
     try {
+      _pinnedMnemonic = await _mnemonic();
+      _current();
       return await _take(choice, onTxid);
     } finally {
+      _pinnedMnemonic = null;
+      _pinnedGeneration = null;
       _taking = false;
       _reserved.clear();
     }
@@ -407,9 +526,20 @@ class AppRestrictedHost extends RestrictedHost {
             '${restrictedField(terms, 'policy_x', 'policyX')}'.toLowerCase()) {
       throw StateError('refused: policy key mismatch');
     }
-    final aid = OpenAmpService.instance.aid;
+    final aid = account != null ? account!() : OpenAmpService.instance.aid;
     if (aid == null) throw StateError('refused: account is not enrolled');
-    final mine = await ApiClient.openampAddressInfo(aid, asset);
+    final mine = await (addressInfo ?? ApiClient.openampAddressInfo)(
+      aid,
+      asset,
+    );
+    _current();
+    final mnemonic = _pinnedMnemonic!;
+    final key = publicKey != null
+        ? publicKey!(mnemonic)
+        : core.openampXonlyPubkey(mnemonic: mnemonic);
+    if (mine.userPubkey.toLowerCase() != key.toLowerCase()) {
+      throw StateError('refused: account belongs to another wallet');
+    }
     final makerAid = '${restrictedField(terms, 'maker_aid', 'makerAid')}';
     final change = await _script();
     final owns = (await _coins()).map(_key).toSet();
@@ -439,6 +569,22 @@ class AppRestrictedHost extends RestrictedHost {
         });
         if (order['asset'] != asset || owns.contains(_key(order))) {
           throw StateError('refused: invalid order coin');
+        }
+        if (gatedScript == null ||
+            (await gatedScript!(terms)).toLowerCase() !=
+                '${order['script']}'.toLowerCase()) {
+          throw StateError('refused: order script could not be verified');
+        }
+        final expiry = restrictedBig(terms['expiry'] ?? terms['expires_at']);
+        final blocks = await _explorer('/blocks') as List?;
+        final chainTime = blocks == null || blocks.isEmpty
+            ? 0
+            : restrictedBig(
+                (blocks.first as Map)['mediantime'] ??
+                    (blocks.first as Map)['timestamp'],
+              ).toInt();
+        if (expiry <= BigInt.from(chainTime > _now ? chainTime : _now)) {
+          throw StateError('refused: order expired');
         }
         final fill = gatedFill(terms, restrictedBig(order['value']), c.receive);
         if (fill.required != c.give) throw StateError('refused: price changed');
@@ -485,13 +631,16 @@ class AppRestrictedHost extends RestrictedHost {
           'script': mine.scriptPubkey,
         });
       } else {
-        courier = await CrossCourier.open(
-          offerId: c.entry.id,
-          makerPubHex: '${restrictedField(o, 'maker_pubkey', 'makerPubkey')}',
-          takeAmount: restrictedBig(
-            restrictedField(o, 'base_amount', 'baseAmount'),
-          ),
-        );
+        courier = openCourier != null
+            ? await openCourier!(c.entry)
+            : await CrossCourier.open(
+                offerId: c.entry.id,
+                makerPubHex:
+                    '${restrictedField(o, 'maker_pubkey', 'makerPubkey')}',
+                takeAmount: restrictedBig(
+                  restrictedField(o, 'base_amount', 'baseAmount'),
+                ),
+              );
         await courier.send({
           'type': 'dvp_request',
           'taker_aid': aid,
@@ -535,9 +684,8 @@ class AppRestrictedHost extends RestrictedHost {
           output(
             assetB,
             c.give,
-            await core.addressScriptPubkey(
-              address:
-                  '${restrictedField(terms, 'maker_recv_address', 'makerRecvAddress')}',
+            await _scriptOf(
+              '${restrictedField(terms, 'maker_recv_address', 'makerRecvAddress')}',
             ),
           );
           output(asset, sum(theirs) - c.receive, makerScript);
@@ -629,7 +777,7 @@ class AppRestrictedHost extends RestrictedHost {
             i,
       };
       checkRestrictedSigned(hex, signed, allowed);
-      var now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      var now = _now;
       final blocks = await _explorer('/blocks') as List?;
       if (blocks != null && blocks.isNotEmpty) {
         final mtp = restrictedBig(
@@ -671,7 +819,7 @@ class AppRestrictedHost extends RestrictedHost {
               script: '${i['script']}',
             ),
         ];
-        final mnemonic = await _mnemonic();
+        _current();
         final sigs = <String, String>{};
         for (final i in sellerInputs) {
           final digest = core.enclaveSighash(
@@ -706,6 +854,7 @@ class AppRestrictedHost extends RestrictedHost {
       await onTxid(txid, [
         for (final i in offered) {'txid': i['txid'], 'vout': i['vout']},
       ]);
+      _current();
       final result = await _policy('/v1/cosign', post: body) as Map;
       if (result['txid'] != txid) {
         throw StateError('The broadcast response did not identify this trade.');

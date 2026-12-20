@@ -148,20 +148,8 @@ UserTradeEngine _newTradeEngine(String walletTag) {
       final j = jsonDecode(r.body) as Map;
       final list = (j['offers'] as List?) ?? const [];
       final statuses = (j['statuses'] as List?) ?? const [];
-      final out = <Map<String, dynamic>>[];
-      for (var i = 0; i < list.length; i++) {
-        if (list[i] is! Map) continue;
-        final o = normalizeRestrictedOffer(Map<String, dynamic>.from(list[i] as Map));
-        bool ok = false;
-        try {
-          ok = await core.seqobVerifyOffer(offerJson: jsonEncode(offerForVerify(o)));
-        } catch (_) {}
-        if (!ok) continue;
-        // The library reads an order from the relay's own JSON; statuses[i] is what offers[i] can
-        // be filled for now.
-        out.add({...o, '_relayJson': Map<String, dynamic>.from(list[i] as Map), '_verified': true, '_status': i < statuses.length ? statuses[i] : null});
-      }
-      return out;
+      return verifiedRestrictedOffers(list, statuses,
+        (o) => core.seqobVerifyOffer(offerJson: jsonEncode(offerForVerify(o))));
     } catch (_) {
       return const [];
     }

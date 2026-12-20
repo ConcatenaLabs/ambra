@@ -31,7 +31,11 @@ Future<QuoteResult> firstQuote(FakeRestrictedHost host) async {
 class ComposedRig {
   final host = FakeRestrictedHost();
   int time = 1000, moved = 0, confirmed = 0;
-  bool paid = false;
+  bool paid = false,
+      throwMove = false,
+      throwSync = false,
+      throwList = false,
+      listEmpty = false;
   BigInt moveFee = BigInt.from(10);
   Map<String, dynamic> coin = {
     'coin': {'leaf_id': 'bought', 'value': '1000', 'asset': paymentAsset},
@@ -71,7 +75,10 @@ class ComposedRig {
       now: () => time,
       stepCoin: (_) async => coin,
       run: (cmd, a) async {
-        if (cmd == 'sync') return {};
+        if (cmd == 'sync') {
+          if (throwSync) throw StateError('offline');
+          return {};
+        }
         if (cmd == 'offboard_quote') {
           return {
             'amount': '${BigInt.from(1000) - moveFee}',
@@ -81,12 +88,18 @@ class ComposedRig {
         if (cmd == 'offboard') {
           moved++;
           expect(a['coins'], ['bought']);
+          if (throwMove) throw StateError('lost answer');
           return {'offboard': 'move'};
         }
         if (cmd == 'offboards') {
+          if (throwList) throw StateError('offline');
+          if (listEmpty) return [];
           return [
             {
               'offboard': 'move',
+              'asset': paymentAsset,
+              'address': 'own-address',
+              'coins': ['bought'],
               'state': paid ? 'paid' : 'waiting',
               if (paid) 'txid': 'landed',
               if (paid) 'vout': 2,
@@ -120,6 +133,57 @@ class BtcRestrictedHost extends FakeRestrictedHost {
 }
 
 void main() {
+  test('waiting parent carries first step deadlines', () async {
+    final r = ComposedRig();
+    r.records.last.addAll({
+      'state': 'waiting',
+      'waitBy': 1234,
+      'waitFirstBy': 1200,
+    });
+    await r.advance();
+    expect(r.rec['waitBy'], 1234);
+    expect(r.rec['waitFirstBy'], 1200);
+  });
+
+  test(
+    'lost move answer reconciles by recorded coin without resubmission',
+    () async {
+      final r = ComposedRig()..throwMove = true;
+      await r.advance();
+      expect((r.rec['move'] as Map)['offboard'], isNull);
+      r.time += movePollMs;
+      r.throwSync = true;
+      r.paid = true;
+      await r.advance();
+      expect(r.moved, 1);
+      expect(r.confirmed, 1);
+    },
+  );
+  for (final offline in [true, false]) {
+    test(
+      'ambiguous move expires after a day even when reads fail: $offline',
+      () async {
+        final r = ComposedRig()..throwMove = true;
+        await r.advance();
+        r.throwList = offline;
+        r.listEmpty = !offline;
+        r.time += movePollMs;
+        await r.advance();
+        expect(r.moved, 1);
+        r.time += composedSecondMs;
+        await r.advance();
+        expect(r.rec['endWhy'], 'time');
+      },
+    );
+  }
+  test('missing first record after settlement still checks the coin', () async {
+    final r = ComposedRig();
+    r.rec['firstSettledAt'] = r.time;
+    r.records.removeLast();
+    await r.advance();
+    expect(r.moved, 1);
+  });
+
   test(
     'engine confirms a composed BTC purchase once and resumes both steps',
     () async {

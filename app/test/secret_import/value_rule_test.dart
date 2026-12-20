@@ -6,8 +6,8 @@ import 'package:ambra/src/data/secret_import/phrase_check.dart';
 import 'package:ambra/src/data/secret_import/value_rule.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'properties.dart';
-import 'released_phone.dart';
+import '../support/secret_import/properties.dart';
+import '../support/secret_import/released_phone.dart';
 
 const _subswaps = 'ambra.subswaps';
 

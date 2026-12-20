@@ -197,6 +197,8 @@ Future<Map<String, dynamic>> composedAdvance(
     }
     if (one['state'] != 'settled') {
       rec['state'] = one['state'];
+      rec['waitBy'] = one['waitBy'];
+      rec['waitFirstBy'] = one['waitFirstBy'];
       return e.put(rec);
     }
     rec['firstSettledAt'] = e.now();
@@ -230,11 +232,11 @@ Future<Map<String, dynamic>> composedAdvance(
   if (rec['viaOut'] == null) {
     if (rec['move'] == null) {
       if (past) return end('time');
-      final found = await e.stepCoin(one!);
+      final found = await e.stepCoin(one ?? {'id': rec['first']});
       if (found['gone'] == true) return end('spent');
       if (found['merged'] == true) return end('merged');
       final coin = found['coin'] as Map?;
-      if (coin == null) return wait('Its coin is being prepared.');
+      if (coin == null) return wait('its coin is being prepared.');
       final address = await host.address();
       final args = <String, dynamic>{
         'asset': rec['via'],
@@ -246,9 +248,11 @@ Future<Map<String, dynamic>> composedAdvance(
         q = await e.run('offboard_quote', args) as Map;
       } catch (err) {
         if (refusalFields(err)['kind'] == 'settle_first') {
-          await e.run('settle_first', {
-            'coins': [coin['leaf_id']],
-          });
+          try {
+            await e.run('settle_first', {
+              'coins': [coin['leaf_id']],
+            });
+          } catch (_) {}
         }
         return wait('Preparing what the first step bought.');
       }
@@ -258,23 +262,65 @@ Future<Map<String, dynamic>> composedAdvance(
       }
       // Mark intent durably before moving: after a crash, reconcile by the named coin.
       rec['viaCoin'] = coin['leaf_id'];
-      rec['move'] = {'coin': coin['leaf_id'], 'amount': '${q['amount']}'};
+      rec['move'] = {
+        'coin': coin['leaf_id'],
+        'amount': '${q['amount']}',
+        'address': address,
+        'at': e.now(),
+      };
       await e.put(rec);
-      final moved = await e.run('offboard', {...args, 'shown': q}) as Map;
-      (rec['move'] as Map)['offboard'] = moved['offboard'];
+      try {
+        final moved = await e.run('offboard', {...args, 'shown': q}) as Map;
+        (rec['move'] as Map)['offboard'] = moved['offboard'];
+      } catch (_) {
+        return wait('Checking the move already requested.', movePollMs);
+      }
       rec['waitUntil'] = e.now() + movePollMs;
       return e.put(rec);
     }
-    await e.run('sync', {});
-    final moves = (await e.run('offboards', {}) as List).whereType<Map>();
     final m = rec['move'] as Map;
+    if (past) return end('time');
+    try {
+      await e.run('sync', {});
+    } catch (_) {}
+    List moves;
+    try {
+      moves = (await e.run('offboards', {}) as List?) ?? [];
+    } catch (_) {
+      return wait('Checking the move already requested.', movePollMs);
+    }
+    // Follow a move identifier exposed on the recorded coin as well as
+    // coin membership in the move list; never match by address/amount alone.
+    if (m['offboard'] == null) {
+      try {
+        final coins = (await e.run('coins', {}) as List).whereType<Map>();
+        final coin = coins.where((c) => c['leaf_id'] == m['coin']).firstOrNull;
+        final linked =
+            coin?['offboard'] ??
+            RegExp(
+              r'^offboard ([0-9a-f]{64})$',
+            ).firstMatch('${coin?['spent_by'] ?? ''}')?.group(1);
+        if (linked != null) m['offboard'] = linked;
+      } catch (_) {}
+    }
     final o = moves
-        .where((x) => m['offboard'] != null && x['offboard'] == m['offboard'])
+        .whereType<Map>()
+        .where(
+          (x) => m['offboard'] != null
+              ? x['offboard'] == m['offboard']
+              : (x['asset'] == rec['via'] &&
+                    x['address'] == m['address'] &&
+                    ((x['coins'] as List? ?? []).any(
+                          (c) => (c is Map ? c['leaf_id'] : c) == m['coin'],
+                        ) ||
+                        x['coin'] == m['coin'])),
+        )
         .firstOrNull;
     // An ambiguous move is never submitted a second time.
     if (o == null) {
       return wait('Checking the move already requested.', movePollMs);
     }
+    m['offboard'] = o['offboard'];
     if (['not_made', 'reclaimed'].contains(o['state'])) {
       rec.remove('move');
       return wait('The move was not made.');

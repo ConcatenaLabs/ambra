@@ -346,7 +346,9 @@ bool restrictedAnchorFinal(Map evidence, int? depth) {
   final pos = evidence['posfinal'] == null
       ? evidence['poscertified'] == true
       : evidence['posfinal'] == true &&
-            (evidence['pos_anchor_status'] ?? evidence['anchorstatus']) ==
+            (evidence.containsKey('pos_anchor_status')
+                    ? evidence['pos_anchor_status']
+                    : evidence['anchorstatus']) ==
                 'standing' &&
             evidence['unresolvedconflict'] == false &&
             evidence['chain_operational'] == true &&
@@ -407,6 +409,31 @@ Map<String, dynamic> normalizeRestrictedOffer(Map<String, dynamic> offer) {
       if (terms[field] != null) terms[field] = hex(terms[field]);
     }
     out[name] = terms;
+  }
+  return out;
+}
+
+/// Verify each relay row independently; a malformed row cannot hide its neighbours.
+Future<List<Map<String, dynamic>>> verifiedRestrictedOffers(
+  List offers,
+  List statuses,
+  Future<bool> Function(Map<String, dynamic>) verify,
+) async {
+  final out = <Map<String, dynamic>>[];
+  for (var i = 0; i < offers.length; i++) {
+    try {
+      final raw = Map<String, dynamic>.from(offers[i] as Map);
+      final offer = normalizeRestrictedOffer(raw);
+      if (!await verify(offer)) continue;
+      out.add({
+        ...offer,
+        '_relayJson': raw,
+        '_verified': true,
+        '_status': i < statuses.length ? statuses[i] : null,
+      });
+    } catch (_) {
+      /* An invalid offer is skipped on its own. */
+    }
   }
   return out;
 }
