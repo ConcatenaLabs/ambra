@@ -56,7 +56,7 @@ class DefaultWords {
       'Send it to a receive code, or pay an invoice.';
 
   /// What the wallet holds for instant payments is never confidential, so a payment to a
-  /// confidential address is paid on the chain: what it needs is moved out of the Ark first,
+  /// confidential address is paid on the chain: what it needs is made ready first,
   /// by the wallet itself, saying so ([movingOut] with [confidentialPurpose]). The same
   /// sentences say it for a stake, a pool's membership and a mix (stake_words.dart). The
   /// contract says "page"; a phone has a screen.
@@ -68,22 +68,22 @@ class DefaultWords {
   static String confidentialAmountHidden(String ticker) =>
       'Anyone reading the chain can see that this payment is $ticker, but not how much.';
   static const confidentialSeen = 'This payment\u2019s amount and asset can still be worked out by anyone reading the chain.';
-  /// When coins moved out of the Ark to the wallet's own address are ready: [minutes] is the most
+  /// When coins moved to the wallet's own address are ready: [minutes] is the most
   /// it takes (moveOutMinutes), null when the operator publishes no settlement interval.
   static String readyIn(int? minutes) => minutes == null
-      ? 'They are ready shortly.'
-      : 'They are ready within $minutes minute${minutes == 1 ? '' : 's'}.';
+      ? 'Ready shortly.'
+      : 'Ready within $minutes minute${minutes == 1 ? '' : 's'}.';
   static String movingOut(String what, String purpose, int? minutes) =>
-      'Moving $what out of the Ark so it can be $purpose. ${readyIn(minutes)} Keep this screen open.';
+      'Getting $what ready to be $purpose. ${readyIn(minutes)} Keep this screen open.';
   /// A move still waiting for the network after a few minutes: it goes ahead by itself.
   static String movingWaits(String what, String purpose) =>
-      '$what cannot be moved out of the Ark yet: the network moves it as soon as it can, and it stays yours meanwhile. '
+      '$what is not ready to be $purpose yet: the network makes it ready as soon as it can, and it stays yours meanwhile. '
       'It is $purpose then, while this screen is open; or come back later and press the button again.';
   static String cannotMoveNow(String what) =>
-      '$what cannot be moved out of the Ark right now: the network has too little of it free. Nothing has moved: try again later.';
+      '$what cannot be made ready right now: the network has too little of it free. Nothing has moved: try again later.';
   static String notEnough(String amount, String ticker) => 'Not enough $ticker: $amount $ticker short.';
-  static const notMoved = 'This could not be moved out of the Ark just now. Nothing was spent: try again in a moment.';
-  static const notReady = 'What was moved out of the Ark has not arrived yet. It stays yours: try again in a few minutes.';
+  static const notMoved = 'This could not be made ready just now. Nothing was spent: try again in a moment.';
+  static const notReady = 'What was being made ready has not arrived yet. It stays yours: try again in a few minutes.';
 
   /// When a payment to an address from the instant part arrives: [minutes] is the whole way to
   /// the other wallet in whole minutes (addressArrivalMinutes), null when the operator publishes
@@ -181,7 +181,7 @@ class DefaultWords {
   static String redoing(String amount, String ticker) => '$amount $ticker being redone after a Bitcoin reorganisation';
   /// Not refreshed while the wallet was away: taken on the chain under its own key before it could
   /// be swept, and put back by itself once the wallet is open again. Part of the figure meanwhile.
-  static String keptSafe(String amount, String ticker) => '$amount $ticker moved out of the Ark to keep it safe while you were away';
+  static String keptSafe(String amount, String ticker) => '$amount $ticker moved to your address to keep it safe while you were away';
   /// Held where it cannot be sent in seconds (a wallet made before), on its way to where it can.
   static String moving(String amount, String ticker) => 'Moving $amount $ticker so it can be sent in seconds.';
   static String received(String amount, String ticker) => 'Received $amount $ticker.';
@@ -274,7 +274,7 @@ class DefaultWords {
     'rail', 'round', 'leaf', 'operator', 'tree', 'board', 'covenant', 'expiry', 'atom', 'sat', 'forfeit',
     'checkpoint', 'reassignment', 'exit', 'unroll', 'anchor', 'channel', 'node', 'room', 'relay', 'maker',
     'hash', 'preimage', 'HTLC', 'submarine', 'LSP', 'bridge', 'gateway', 'on-chain', 'Lightning',
-    'claim', 'distribution', 'lapse', 'locktime',
+    'Ark', 'OpenAMP', 'claim', 'distribution', 'lapse', 'locktime',
   ];
 
   /// Every sentence above, filled with sample values: what the test reads.

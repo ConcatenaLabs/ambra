@@ -95,7 +95,7 @@ void main() {
     expect(moveOutMinutes(60, 60, 120), 6);
     expect(moveOutMinutes(null, 60), isNull);
     expect(DefaultWords.arrivesIn(null), 'It arrives shortly.');
-    expect(StakeWords.movingOut('1 tSEQ', 'staked', 10), 'Moving 1 tSEQ out of the Ark so it can be staked. They are ready within 10 minutes. Keep this screen open.');
+    expect(StakeWords.movingOut('1 tSEQ', 'staked', 10), 'Getting 1 tSEQ ready to be staked. Ready within 10 minutes. Keep this screen open.');
   });
 
   test('the same payment to an address asked again while the first is on its way is never said to be sent twice', () {

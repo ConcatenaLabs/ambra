@@ -59,6 +59,7 @@ import '../data/wallet_repository.dart';
 import '../data/secret_import/phrase_acts.dart';
 import '../data/wallet_switch.dart';
 import '../theme/theme.dart';
+import '../widgets/restricted_receive_card.dart';
 import '../widgets/ln_cards.dart';
 import 'contracts_screen.dart';
 import 'report_screen.dart';
@@ -2285,7 +2286,6 @@ class _ReceiveTabState extends State<ReceiveTab> {
   String? _bitcoinAddress; // the tb1 form, shown alongside a confidential address
   String? _error;
   String? _ampAid; // OpenAMP account id (how senders address restricted assets)
-  String? _ampAddress; // an enclave deposit address for a restricted asset
   // User mode: the receive code shown first (a payment to it arrives in seconds). It shows at
   // once from what the wallet last drew (kept until it is paid or lapses), whatever the wallet
   // is syncing, and gains a way to be paid in place when one opens; a new one is drawn in the
@@ -2390,18 +2390,38 @@ class _ReceiveTabState extends State<ReceiveTab> {
       for (final b in await WalletCache.loadBalances() ?? const <core.AssetBalance>[])
         b.assetId: BigInt.tryParse(b.atoms) ?? BigInt.zero,
     };
+    // Read the same OWN channels as Balance, including assets held only there.
+    // If the status cannot be read, skip this sample rather than mistake an
+    // unknown channel balance for zero and report its later return as income.
+    var channels = <Map>[];
+    if (LightningService.instance.configured) {
+      final mnemonic = await WalletRepository.instance.readMnemonic();
+      if (mnemonic == null) throw StateError('Wallet is not open');
+      final nodes = lnkeys.ownNodeKeysFor(mnemonic, [...SeqAssets.resolvedIds, ...chain.keys]);
+      final status = await LightningService.instance.getStatus(nodes: nodes);
+      channels = ((status.raw['channels'] as List?) ?? const []).whereType<Map>()
+          .where((c) => '${c['node_key'] ?? ''}'.isNotEmpty).toList();
+    }
     final leaves = l.joined ? l.leafAtoms() : const <String, BigInt>{};
     final arriving = l.joined ? l.arrivingAtoms() : const <String, BigInt>{};
-    final out = <String, ReceiveFigure>{};
-    for (final id in {...chain.keys, ...leaves.keys, ...arriving.keys}) {
-      final inFig = arriving[id] ?? BigInt.zero;
-      final settled = l.onchainLessBoards(id, chain[id] ?? BigInt.zero) + (leaves[id] ?? BigInt.zero) - inFig;
-      out[id] = (settled: settled > BigInt.zero ? settled : BigInt.zero, arriving: inFig);
-    }
+    final moves = LightningToArk.instance;
+    final ids = {...chain.keys, ...leaves.keys, ...arriving.keys, ...moves.movingAssets.keys,
+      for (final c in channels)
+        if ('${c['leg'] ?? ''}' != 'btc' && '${c['asset'] ?? ''}'.isNotEmpty) '${c['asset']}',
+    };
+    final channelParts = {
+      for (final id in ids)
+        id: moves.channelPart(id, legLiquidity(channels,
+          RailTarget.asset(hex: id, ticker: SeqAssets.labelFor(id).ticker)).balance) + moves.closing(id, channels),
+      'BTC': legLiquidity(channels, RailTarget.btc()).balance + moves.closing('BTC', channels),
+    };
     final btcChain = BigInt.tryParse(await WalletCache.loadBtc() ?? '') ?? BigInt.zero;
-    final btcSettled = btcChain + ark.held - ark.arriving;
-    out['BTC'] = (settled: btcSettled > BigInt.zero ? btcSettled : BigInt.zero, arriving: ark.arriving);
-    return out;
+    return receiveFigures(
+      onchain: {for (final id in ids) id: l.onchainLessBoards(id, chain[id] ?? BigInt.zero), 'BTC': btcChain},
+      held: {...leaves, 'BTC': ark.held},
+      arriving: {...arriving, 'BTC': ark.arriving},
+      channels: channelParts,
+    );
   }
 
   /// Receive came to the front: what the wallet holds now is the base, and every change of the
@@ -2832,15 +2852,9 @@ class _ReceiveTabState extends State<ReceiveTab> {
       // the AID; the enclave deposit address funds the account on-chain.
       await OpenAmpService.instance.ensureRegistered(m);
       final aid = OpenAmpService.instance.aid;
-      String? ampAddr;
-      final assets = OpenAmpService.instance.assets;
-      if (aid != null && assets.isNotEmpty) {
-        ampAddr = await OpenAmpService.instance.depositAddress(assets.first.id);
-      }
       if (mounted) {
         setState(() {
           _ampAid = aid;
-          _ampAddress = ampAddr;
         });
       }
     } catch (e) {
@@ -3044,28 +3058,12 @@ class _ReceiveTabState extends State<ReceiveTab> {
       // Receive shows in default mode.
       if (restricted && _restricted) ...[
         const SizedBox(height: 18),
-        AmbraCard(
+        RestrictedReceiveCard(
           key: const Key('receive-restricted-card'),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            const SectionLabel(DefaultWords.restrictedReceive),
-            const SizedBox(height: 12),
-            const Text(DefaultWords.restrictedLine, style: AmbraText.sub),
-            const SizedBox(height: 12),
-            const Text(DefaultWords.accountId, style: AmbraText.sub),
-            const SizedBox(height: 6),
-            SelectableText(_ampAid!, style: AmbraText.mono.copyWith(fontSize: 14)),
-            const SizedBox(height: 10),
-            SecondaryButton(label: DefaultWords.copy, icon: Icons.copy, onPressed: () => _copy(_ampAid!, DefaultWords.addressCopied)),
-            if (_ampAddress != null && OpenAmpService.instance.assets.isNotEmpty) ...[
-              const SizedBox(height: 16),
-              Text(DefaultWords.depositFor(OpenAmpService.instance.assets.first.ticker), style: AmbraText.sub),
-              const SizedBox(height: 6),
-              SelectableText(_ampAddress!, style: AmbraText.mono.copyWith(fontSize: 14)),
-              const SizedBox(height: 10),
-              SecondaryButton(
-                  label: DefaultWords.copy, icon: Icons.copy, onPressed: () => _copy(_ampAddress!, DefaultWords.addressCopied)),
-            ],
-          ]),
+          aid: _ampAid!,
+          assets: OpenAmpService.instance.assets,
+          depositAddress: OpenAmpService.instance.depositAddress,
+          copy: (value) => _copy(value, DefaultWords.addressCopied),
         ),
       ],
     ];
@@ -3186,34 +3184,11 @@ class _ReceiveTabState extends State<ReceiveTab> {
         ],
         if (_ampAid != null) ...[
           const SizedBox(height: 18),
-          AmbraCard(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              const SectionLabel('Restricted assets (OpenAMP)'),
-              const SizedBox(height: 12),
-              const Text('Your account id — share it to receive restricted assets.',
-                  style: AmbraText.sub),
-              const SizedBox(height: 8),
-              SelectableText(_ampAid!, style: AmbraText.mono.copyWith(fontSize: 14)),
-              const SizedBox(height: 10),
-              SecondaryButton(
-                label: 'Copy account id',
-                icon: Icons.copy,
-                onPressed: () => _copy(_ampAid!, 'Account id copied'),
-              ),
-              if (_ampAddress != null) ...[
-                const SizedBox(height: 16),
-                const Text('Enclave deposit address (funds the account on-chain):',
-                    style: AmbraText.sub),
-                const SizedBox(height: 8),
-                SelectableText(_ampAddress!, style: AmbraText.mono.copyWith(fontSize: 14)),
-                const SizedBox(height: 10),
-                SecondaryButton(
-                  label: 'Copy deposit address',
-                  icon: Icons.copy,
-                  onPressed: () => _copy(_ampAddress!, 'Deposit address copied'),
-                ),
-              ],
-            ]),
+          RestrictedReceiveCard(
+            aid: _ampAid!,
+            assets: OpenAmpService.instance.assets,
+            depositAddress: OpenAmpService.instance.depositAddress,
+            copy: (value) => _copy(value, DefaultWords.addressCopied),
           ),
         ],
         ],

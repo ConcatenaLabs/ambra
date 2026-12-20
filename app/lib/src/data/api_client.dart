@@ -471,20 +471,34 @@ class ApiClient {
 
   /// Per-asset USD prices for reference-currency display (DISPLAY only).
   /// /prices = {TICKER: {price, market_cap, …}} (or a flat number).
-  static Future<Map<String, double>> prices() async {
+  static Future<PriceFeed> prices() async {
     final r = await http.get(Uri.parse(Backend.prices), headers: Backend.authHeaders).timeout(const Duration(seconds: 20));
     if (r.statusCode != 200) throw Exception('HTTP ${r.statusCode}');
     final j = jsonDecode(r.body) as Map<String, dynamic>;
-    final out = <String, double>{};
-    j.forEach((k, v) {
-      double? p;
-      if (v is Map && v['price'] is num) {
-        p = (v['price'] as num).toDouble();
-      } else if (v is num) {
-        p = v.toDouble();
+    return PriceFeed.parse(j);
+  }
+}
+
+/// Prices and reference-picker metadata travel together, including on failed refreshes.
+class PriceFeed {
+  PriceFeed(this.prices, this.aliases);
+  final Map<String, double> prices;
+  final Set<String> aliases;
+
+  factory PriceFeed.parse(Map<String, dynamic> json) {
+    final prices = <String, double>{};
+    final aliases = <String>{};
+    json.forEach((key, value) {
+      final ticker = key.toUpperCase();
+      final price = value is Map ? value['price'] : value;
+      if (price is num && price.isFinite && price > 0) {
+        prices[ticker] = price.toDouble();
       }
-      if (p != null && p > 0) out[k.toUpperCase()] = p;
+      if (value is Map && value['alias_of'] is String &&
+          (value['alias_of'] as String).trim().isNotEmpty) {
+        aliases.add(ticker);
+      }
     });
-    return out;
+    return PriceFeed(prices, aliases);
   }
 }

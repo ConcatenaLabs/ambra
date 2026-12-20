@@ -10,8 +10,11 @@ import 'format.dart';
 /// the user picks a reference (USD, BTC, or any priced ticker) and every amount
 /// is shown ≈ in it. Display-only — never a fee rate.
 class PriceService extends ChangeNotifier {
-  PriceService._();
-  static final PriceService instance = PriceService._();
+  PriceService({Future<PriceFeed> Function()? fetchPrices}) : _fetchPrices = fetchPrices ?? ApiClient.prices;
+  static final PriceService instance = PriceService();
+
+  final Future<PriceFeed> Function() _fetchPrices;
+  Set<String> _aliases = {};
 
   static const _kRef = 'ambra.refccy';
   Map<String, double> _prices = {}; // TICKER(upper) -> USD price
@@ -37,7 +40,9 @@ class PriceService extends ChangeNotifier {
 
   Future<void> refreshPrices() async {
     try {
-      _prices = await ApiClient.prices();
+      final feed = await _fetchPrices();
+      _prices = feed.prices;
+      _aliases = feed.aliases;
     } catch (_) {/* keep last-good */}
     notifyListeners();
   }
@@ -52,13 +57,17 @@ class PriceService extends ChangeNotifier {
 
   List<String> refOptions() {
     // 'BTC' is offered explicitly below; drop the feed's own tBTC key so Bitcoin
-    // isn't listed twice.
-    final tickers = _prices.keys.where((t) => t != 'TBTC' && t != 'WBTC').toList()..sort();
+    // isn't listed twice. Feed aliases remain priced, including saved references,
+    // but aren't offered as additional reference currencies.
+    final tickers = _prices.keys
+        .where((t) => t != 'USD' && t != 'BTC' && t != 'TBTC' && t != 'WBTC' && !_aliases.contains(t))
+        .toList()..sort();
     return ['USD', 'BTC', ...tickers];
   }
 
   double? _priceUsd(String ticker) {
     final t = ticker.toUpperCase();
+    if (_prices.containsKey(t)) return _prices[t];
     if (t == 'TSEQ' || t == 'SEQ') return _prices['SEQ'];
     // Parent-chain Bitcoin is priced under tBTC (testnet Bitcoin) on /prices
     // (the key is uppercased to TBTC on load). Accept every Bitcoin alias.
@@ -72,7 +81,7 @@ class PriceService extends ChangeNotifier {
 
   double? _refPriceUsd() {
     if (_ref == 'USD') return 1.0;
-    if (_ref == 'BTC') return _prices['TBTC'];
+    if (_ref == 'BTC') return _priceUsd('BTC');
     return _priceUsd(_ref);
   }
 
