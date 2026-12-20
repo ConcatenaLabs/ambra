@@ -45,6 +45,7 @@ import 'cross_courier.dart';
 import 'lightning_service.dart';
 import 'lsp_client.dart';
 import 'store_log.dart';
+import 'swap_lock_finality.dart';
 import 'trade_slots.dart';
 import 'tx_flow.dart';
 import 'wallet_repository.dart';
@@ -74,6 +75,9 @@ const int kSubClaimMargin = 120;
 /// Minimum Bitcoin-anchor burial the asset HTLC funding block must reach before the taker's irreversible
 /// act (subswap.js minAnchorDepth 3). max0ConfAtoms 0 => the taker ALWAYS waits (never fronts a reorg).
 const int kSubMinAnchorDepth = 3;
+
+/// What a reverse buy's refusal of a lock that is not final (ambra#291) means: it comes before the pay.
+const String kSubLockRefusedOutcome = 'Your Bitcoin was not paid.';
 
 final BigInt _kScale = BigInt.from(100000000); // exchange-rate scale (atoms per reference unit)
 final RegExp _kHex64 = RegExp(r'^[0-9a-fA-F]{64}$');
@@ -1265,6 +1269,17 @@ class SubswapService {
         await courier.fail('SEQ_LEG_INVALID', vf.reason);
         throw Exception('reverse submarine: ${vf.reason}');
       }
+      // 2d. FINALITY (ambra#291): the lock tx must be final — nLockTime 0 and no input signalling BIP125
+      //     replacement. Otherwise a Bitcoin reorganisation of its anchor block lets the maker replace it
+      //     after we paid the invoice (and so handed over the BTC), dropping our claim. Checked on the SAME
+      //     read as the output binding; a txid commits to its nSequences + nLockTime, so the verdict holds
+      //     for the pay and every resume of this leg. Fails closed on an unreadable lock.
+      final fin = checkLockFinality(tx, txid: legTxid);
+      if (!fin.ok) {
+        await courier.fail(fin.unsafe ? 'SEQ_LEG_NOT_FINAL' : 'SEQ_LEG_UNREADABLE', fin.reason);
+        if (fin.unsafe) throw SwapLockRefused(fin.reason, outcome: kSubLockRefusedOutcome);
+        throw SwapLockUnreadable(fin.reason);
+      }
       rec
         ..hashHex = hashH
         ..makerRefundPub = makerRefundPub
@@ -1522,7 +1537,9 @@ class SubswapService {
       final String fundTxid;
       try {
         fundTxid = await authorizeBuildBroadcast(
-          (mnemonic) async => core.buildSendTx(
+          // FINAL (ambra#291): the maker claims this lock with P, so it never signals replacement and
+          // carries no locktime — this wallet cannot replace it after a Bitcoin reorganisation.
+          (mnemonic) async => core.buildSwapLockTx(
             mnemonic: mnemonic,
             esploraUrl: Backend.esplora,
             recipients: [core.Recipient(address: htlc.p2ShAddress, assetId: rec.asset, satoshi: rec.assetAtoms)],

@@ -1306,7 +1306,9 @@ class XrChainLive implements XrChain {
       required BigInt amountAtoms,
       required Future<void> Function() onAboutToBroadcast}) {
     return authorizeBuildBroadcast(
-      (mnemonic) async => core.buildSendTx(
+      // FINAL (ambra#291): the maker claims this lock with the secret, so it never signals replacement
+      // and carries no locktime — this wallet cannot replace it after a Bitcoin reorganisation.
+      (mnemonic) async => core.buildSwapLockTx(
         mnemonic: mnemonic,
         esploraUrl: Backend.esplora,
         recipients: [core.Recipient(address: address, assetId: assetId, satoshi: amountAtoms)],

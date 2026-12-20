@@ -41,6 +41,7 @@ import 'lightning_service.dart';
 import 'lsp_client.dart';
 import 'seqob_client.dart' show CrossOffer;
 import 'store_log.dart';
+import 'swap_lock_finality.dart';
 import 'trade_slots.dart';
 import 'subswap_service.dart'
     show
@@ -68,6 +69,10 @@ const int kBridgeFastBtcSecsPerBlock = 150; // conservative-FAST Bitcoin block t
 const int kBridgeReorgMarginSecs = 2 * 3600;
 const int kBridgeSettleMarginSecs = 30 * 60;
 const int kBridgeCltvMarginBlocks = 6;
+
+/// What the bridge's refusal of a lock that is not final (ambra#291) means: it comes before the claim.
+const String kBridgeLockRefusedOutcome =
+    'Your secret was not revealed, and your Bitcoin payment is returned when it expires.';
 
 final BigInt _kScale = BigInt.from(100000000);
 final RegExp _kHex64 = RegExp(r'^[0-9a-fA-F]{64}$');
@@ -596,6 +601,14 @@ class LspBridgeService {
         if (!vf.ok) {
           throw Exception('The asset leg failed verification (NOT claiming; the hold expires no-loss): ${vf.reason}');
         }
+        // FINALITY (ambra#291): the lock tx must be final — nLockTime 0 and no input signalling BIP125
+        // replacement — or a Bitcoin reorganisation of its anchor block lets the funder replace it after
+        // our claim revealed P (and the LSP captured our Bitcoin). Checked on the SAME read as the output
+        // binding, before the anchor wait; a txid commits to its nSequences + nLockTime, so the verdict
+        // holds for the claim and every resume of this leg. Fails closed on an unreadable lock.
+        final fin = checkLockFinality(tx, txid: leg.txid);
+        if (fin.unsafe) throw SwapLockRefused(fin.reason, outcome: kBridgeLockRefusedOutcome);
+        if (!fin.ok) throw SwapLockUnreadable('${fin.reason} (not claiming; the hold expires no-loss)');
         break; // funding output seen and bound
       }
       if (DateTime.now().isAfter(verifyDeadline)) {

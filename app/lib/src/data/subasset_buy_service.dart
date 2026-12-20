@@ -446,7 +446,9 @@ class SubassetBuyService {
       // Unlike btcPrepare, the PSET's txid is only known AFTER broadcast, so the 'funding' step is
       // persisted BEFORE the irreversible broadcast and a lost txid is recovered by the P2SH scan in
       // [pollFundAndSwap] (mirror web startBuy's seqLeg.fund + findFundingByAddress).
-      final pset = await core.buildSendTx(
+      // FINAL (ambra#291): the maker claims this lock with P, so it never signals replacement and carries
+      // no locktime — this wallet cannot replace it after a Bitcoin reorganisation.
+      final pset = await core.buildSwapLockTx(
         mnemonic: m,
         esploraUrl: Backend.esplora,
         recipients: [core.Recipient(address: r.p2sh, assetId: r.quoteAsset!, satoshi: r.btcSats)],

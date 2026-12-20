@@ -6,7 +6,7 @@
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `anchor_of`, `anchors_and_spendable`, `apply_fee_and_finish`, `base64_encode`, `btc_params`, `checked_on`, `checked_wollet`, `clear_scan_marks`, `coin_join_on`, `coins_of`, `controller_and_signer`, `covenant_display_ids`, `ct_str`, `ct_u64`, `derive_maker_payout`, `derive_maker_secret`, `enclave_prevout_to_txout`, `enclave_prevouts_to_txouts`, `enclave_sighash_inner`, `err`, `esplora_client`, `family_of`, `family_plan`, `fetch_utxo`, `find_own_stakes`, `forget_scan`, `fresh_unblinded_spk`, `hexbytes`, `hexstr_bytes`, `join_built`, `join_payment`, `join_sent`, `known_of`, `last_scan`, `maker_identity_priv`, `mark_scanned`, `openamp_keypair`, `order_from_terms`, `outpoint_of`, `own_stake`, `parse_openamp_tx`, `payment_on`, `policy_native_rate`, `priv32`, `record_coins`, `record_in_force`, `recoverable_signature`, `refuse_pool_step`, `refuse_speed_up`, `rerr`, `rev_hex`, `reviewed_fee`, `reviewed_record`, `same_plan`, `scan_into`, `scanned_recently`, `select_taker_inputs`, `seq_addr_params`, `sequence_fee`, `shape_of`, `spend_ends`, `steps_now`, `synced_now`, `thresholds_at`, `tohex`, `view_sent`, `with_synced_wollet`, `wollet_cache`
+// These functions are ignored because they are not marked as `pub`: `anchor_of`, `anchors_and_spendable`, `apply_fee_and_finish`, `base64_encode`, `btc_params`, `check_recipients`, `checked_on`, `checked_wollet`, `clear_scan_marks`, `coin_join_on`, `coins_of`, `controller_and_signer`, `covenant_display_ids`, `ct_str`, `ct_u64`, `derive_maker_payout`, `derive_maker_secret`, `enclave_prevout_to_txout`, `enclave_prevouts_to_txouts`, `enclave_sighash_inner`, `err`, `esplora_client`, `family_of`, `family_plan`, `fetch_utxo`, `find_own_stakes`, `forget_scan`, `fresh_unblinded_spk`, `hexbytes`, `hexstr_bytes`, `join_built`, `join_payment`, `join_sent`, `known_of`, `last_scan`, `lock_not_final`, `maker_identity_priv`, `mark_scanned`, `openamp_keypair`, `order_from_terms`, `outpoint_of`, `own_stake`, `parse_openamp_tx`, `payment_on`, `policy_native_rate`, `priv32`, `record_coins`, `record_in_force`, `recoverable_signature`, `refuse_final`, `refuse_pool_step`, `refuse_speed_up`, `rerr`, `rev_hex`, `reviewed_fee`, `reviewed_record`, `same_plan`, `scan_into`, `scanned_recently`, `select_taker_inputs`, `send_on`, `seq_addr_params`, `sequence_fee`, `shape_of`, `spend_ends`, `steps_now`, `swap_lock_on`, `synced_now`, `thresholds_at`, `tohex`, `view_sent`, `with_synced_wollet`, `wollet_cache`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `cpfp_child`
 
@@ -625,7 +625,8 @@ Future<void> validateAddress({required String address}) =>
 /// Build an UNSIGNED send PSET (base64). Syncs first so the wallet has utxos.
 /// `fee_asset` pays the fee in any accepted asset at the EXACT published rate
 /// (never fabricated); `fee_rate_sat_kvb` None = builder default. RBF is on by
-/// default (so a stuck tx can be bump/CPFP-rescued later).
+/// default (so a stuck tx can be bump/CPFP-rescued later). A swap lock is built
+/// by [`build_swap_lock_tx`] instead, which never signals replacement.
 Future<String> buildSendTx({
   required String mnemonic,
   required String esploraUrl,
@@ -633,6 +634,35 @@ Future<String> buildSendTx({
   double? feeRateSatKvb,
   FeeAsset? feeAsset,
 }) => RustLib.instance.api.crateApiBuildSendTx(
+  mnemonic: mnemonic,
+  esploraUrl: esploraUrl,
+  recipients: recipients,
+  feeRateSatKvb: feeRateSatKvb,
+  feeAsset: feeAsset,
+);
+
+/// Build an UNSIGNED PSET (base64) for one of the wallet's own LOCKS: a swap HTLC
+/// the other side claims with the secret, or a resting order's covenant. The same
+/// send as [`build_send_tx`], but FINAL: no input signals replacement (every
+/// nSequence is 0xffffffff) and nLockTime is 0.
+///
+/// Why (ambra#291, seqdex#155): a Sequentia block rests on a Bitcoin anchor. When
+/// Bitcoin reorganises that anchor block the Sequentia block goes with it, and its
+/// transactions return to the mempool. A lock that signals replacement (BIP125) can
+/// then be replaced by this wallet in every honest mempool, dropping the claim of a
+/// counterparty that has already revealed its secret or paid, so this wallet would
+/// keep both coins. Sending the lock final takes that option away from this wallet,
+/// and a buyer that refuses replaceable locks (as this wallet does, see the app's
+/// swap_lock_finality.dart) accepts it. The built PSET is checked before it is
+/// returned, so a builder whose defaults change fails closed rather than sending a
+/// replaceable lock. A stuck lock is still sped up by a child (CPFP).
+Future<String> buildSwapLockTx({
+  required String mnemonic,
+  required String esploraUrl,
+  required List<Recipient> recipients,
+  double? feeRateSatKvb,
+  FeeAsset? feeAsset,
+}) => RustLib.instance.api.crateApiBuildSwapLockTx(
   mnemonic: mnemonic,
   esploraUrl: esploraUrl,
   recipients: recipients,
@@ -1045,11 +1075,12 @@ Future<(bool, bool)> txStatus({
 
 /// This wallet's live delegation, or `None`.
 ///
-/// Looks in the wallet's own history, in the history of the staking key's
-/// `P2WPKH` (a join's record spends the coin paid there), and asks the explorer
-/// for an unspent record under each of `probe_signers`, in order, which finds
-/// the record a move created. `probe_signers` is a HINT (the pool board's
-/// signers, plus any this device has used before), never a source of truth.
+/// Queries `<origin>/delegation/<controller>` first and corroborates any named
+/// signer on-chain against `sequentia_delegation_script(controller, signer)`.
+/// When the explorer does not serve that route (`404` or `405`), falls back to
+/// `known_record`, `probe_signers` (a hint from the pool board and signers this
+/// device has used before, never a source of truth), the wallet's own history,
+/// and the staking key's `P2WPKH` history.
 /// The details are in [`crate::staking::find_delegation_from`].
 Future<DelegationRecord?> findDelegation({
   required String mnemonic,
