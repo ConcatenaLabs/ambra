@@ -50,6 +50,7 @@ use lwk_wollet::{
     FillRemainder, TakerFundingInput,
 };
 
+use crate::order_note;
 use crate::seqob_covenant_derive as covd;
 use crate::seqob_wire as wire;
 
@@ -436,7 +437,10 @@ const SEQ_COIN_TYPE: u32 = 1;
 /// Derive the maker's stable SeqOB identity private key (NOT a fund key) from the
 /// wallet seed: `sha256("seqob-maker-identity-v1" || bip39_seed)`.
 fn maker_identity_priv(mnemonic: &str) -> Result<[u8; 32]> {
-    let signer = SwSigner::new(mnemonic, false).map_err(rerr)?;
+    maker_identity_priv_of(&SwSigner::new(mnemonic, false).map_err(rerr)?)
+}
+
+fn maker_identity_priv_of(signer: &SwSigner) -> Result<[u8; 32]> {
     let seed = signer
         .seed()
         .ok_or_else(|| err("wallet seed unavailable for maker identity".into()))?;
@@ -460,7 +464,11 @@ pub struct CovenantMakerAddress {
 /// Derive the maker payout at `m/86'/coin'/0'/0/index` — the taproot output the
 /// covenant FILL credits, and the x-only key the REFUND leaf commits to.
 pub fn covenant_maker_address(mnemonic: String, index: u32) -> Result<CovenantMakerAddress> {
-    let (program, spk, internal_hex) = derive_maker_payout(&mnemonic, index)?;
+    maker_address_of(&SwSigner::new(&mnemonic, false).map_err(rerr)?, index)
+}
+
+fn maker_address_of(signer: &SwSigner, index: u32) -> Result<CovenantMakerAddress> {
+    let (program, spk, internal_hex) = maker_payout_of(signer, index)?;
     let script = lwk_wollet::elements::Script::from(hexbytes(&spk)?);
     let address =
         lwk_wollet::elements::Address::from_script(&script, None, seq_addr_params())
@@ -482,9 +490,8 @@ fn seq_addr_params() -> &'static lwk_wollet::elements::AddressParams {
 }
 
 /// Derive `(maker_prog_hex, spk_hex, internal_x_only_hex)` for a maker index.
-fn derive_maker_payout(mnemonic: &str, index: u32) -> Result<(String, String, String)> {
+fn maker_payout_of(signer: &SwSigner, index: u32) -> Result<(String, String, String)> {
     use lwk_wollet::bitcoin::secp256k1::Secp256k1;
-    let signer = SwSigner::new(mnemonic, false).map_err(rerr)?;
     let path = DerivationPath::from(vec![
         ChildNumber::Hardened { index: 86 },
         ChildNumber::Hardened { index: SEQ_COIN_TYPE },
@@ -538,41 +545,47 @@ pub fn covenant_prepare_offer(
     if sell_atoms == 0 || buy_atoms == 0 {
         return Err(err("amounts must be greater than zero".into()));
     }
-    let (rate_num, rate_den) = covd::compute_rate(sell_atoms, buy_atoms).map_err(err)?;
-    let min_lot = {
-        let f = sell_atoms / 1000; // covenantMinLot: 0.1%, min 1 (partial-fillable)
-        if f > 0 {
-            f
-        } else {
-            1
-        }
-    };
+    let signer = SwSigner::new(&mnemonic, false).map_err(rerr)?;
     let expiry = covd::order_expiry(tip_height, expiry_blocks);
-    let (maker_prog, _maker_spk, maker_x) = derive_maker_payout(&mnemonic, maker_index)?;
-
-    let payout = covenant_maker_address(mnemonic.clone(), maker_index)?;
     // The leaf bakes the asset ids in INTERNAL byte order: that is what the covenant's
     // output-asset introspection compares against. The wallet speaks display hex.
-    let order = covd::DeriveOrder {
-        asset_a: rev_hex(&sell_asset),
-        asset_b: rev_hex(&buy_asset),
-        rate_num,
-        rate_den,
-        min_lot,
-        maker_prog: maker_prog.clone(),
-        maker_ver: 1,
-        expiry_locktime: expiry,
-        maker_x: maker_x.clone(),
-        internal_key: None, // NUMS: no maker key-path spend
+    prepare_with(&signer, &sell_asset, sell_atoms, &buy_asset, buy_atoms, expiry, maker_index, true)
+}
+
+/// The prepared parameters of the covenant resting order with these terms: the one derivation
+/// behind an order placed now ([`covenant_prepare_offer`], `ids_internal` true) and an order its
+/// note rebuilds ([`covenant_orders_from_notes`], in the byte order its script says). The covenant
+/// is [`order_note::derive_order`]'s, the same the funding's note is checked against.
+#[allow(clippy::too_many_arguments)]
+fn prepare_with(
+    signer: &SwSigner,
+    sell_asset: &str,
+    sell_atoms: u64,
+    buy_asset: &str,
+    buy_atoms: u64,
+    expiry: u32,
+    maker_index: u32,
+    ids_internal: bool,
+) -> Result<CovenantPrepared> {
+    if sell_atoms == 0 || buy_atoms == 0 {
+        return Err(err("amounts must be greater than zero".into()));
+    }
+    let payout = maker_address_of(signer, maker_index)?;
+    let maker = order_note::MakerKey { program: payout.program_hex.clone(), x: payout.internal_key_hex.clone() };
+    let terms = order_note::NoteTerms {
+        receive: buy_asset.to_string(),
+        recv_atoms: buy_atoms,
+        expiry,
+        maker_index,
+        ids_internal,
     };
+    let order = order_note::derive_order(sell_asset, sell_atoms, &terms, &maker, ids_internal).map_err(err)?;
+    let (rate_num, rate_den, min_lot) = (order.rate_num, order.rate_den, order.min_lot);
     let tap = covd::derive_taptree(&order).map_err(err)?;
     let spk_hex = tohex(&tap.script_pubkey);
-    let script = lwk_wollet::elements::Script::from(tap.script_pubkey.clone());
-    let cov_address = lwk_wollet::elements::Address::from_script(&script, None, seq_addr_params())
-        .ok_or_else(|| err("cannot form covenant address".into()))?
-        .to_string();
+    let cov_address = covenant_address_of(&tap.script_pubkey)?;
 
-    let maker_pubkey = wire::maker_pubkey_hex(&maker_identity_priv(&mnemonic)?).map_err(err)?;
+    let maker_pubkey = wire::maker_pubkey_hex(&maker_identity_priv_of(signer)?).map_err(err)?;
     let required_b = covd::ceil_price(sell_atoms, rate_num, rate_den);
     let internal_key_hex = tohex(&tap.internal_key);
     let merkle_path: Vec<String> = tap.merkle_path.iter().map(|p| tohex(p)).collect();
@@ -581,16 +594,18 @@ pub fn covenant_prepare_offer(
         // Display ids; `ids_internal` says the leaf was derived from them byte-reversed.
         "sell_asset": sell_asset,
         "buy_asset": buy_asset,
-        "ids_internal": true,
+        "ids_internal": ids_internal,
         "sell_atoms": sell_atoms.to_string(),
         "buy_atoms": buy_atoms.to_string(),
         "rate_num": rate_num.to_string(),
         "rate_den": rate_den.to_string(),
         "min_lot": min_lot.to_string(),
         "expiry_locktime": expiry,
-        "maker_prog": maker_prog,
+        "maker_prog": payout.program_hex,
         "maker_prog_ver": 1,
-        "maker_x": maker_x,
+        "maker_x": payout.internal_key_hex,
+        // The maker key's index: the funding's note carries it (covenant_build_funding_tx).
+        "maker_index": maker_index,
         "internal_key": internal_key_hex,
         "merkle_path": merkle_path,
         "maker_recv_address": payout.address,
@@ -607,6 +622,232 @@ pub fn covenant_prepare_offer(
         expiry_locktime: expiry,
         maker_index,
         maker_pubkey,
+    })
+}
+
+/// The (unblinded) address of a covenant's scriptPubKey.
+fn covenant_address_of(spk: &[u8]) -> Result<String> {
+    let script = lwk_wollet::elements::Script::from(spk.to_vec());
+    Ok(lwk_wollet::elements::Address::from_script(&script, None, seq_addr_params())
+        .ok_or_else(|| err("cannot form covenant address".into()))?
+        .to_string())
+}
+
+/// Build the funding of a covenant resting order, an UNSIGNED PSET (base64) to sign and broadcast
+/// as any send ([`sign_pset`], [`finalize_and_broadcast`]): `sell_atoms` of the sold asset to the
+/// covenant of `prepared_json` ([`covenant_prepare_offer`]), and the order's note
+/// ([`crate::order_note`]) in a data output of the fee asset (the policy asset when `fee_asset` is
+/// None), so a restore from the phrase alone rebuilds the order. The note is the web wallet's, so
+/// either wallet restores it.
+///
+/// Before anything is built the note's terms are checked to derive the covenant's very script,
+/// and the built transaction is checked to pay the covenant exactly and to carry the note: an
+/// order is never funded with a note that would not rebuild it. Refused when the terms do not fit
+/// a note (a maker key index above 65535). The funding is final and marked as a swap lock
+/// ([`build_swap_lock_tx`], ambra#291): no input signals replacement, nLockTime is 0.
+pub fn covenant_build_funding_tx(
+    mnemonic: String,
+    esplora_url: String,
+    prepared_json: String,
+    fee_rate_sat_kvb: Option<f32>,
+    fee_asset: Option<FeeAsset>,
+) -> Result<String> {
+    let signer = SwSigner::new(&mnemonic, false).map_err(rerr)?;
+    let funding = funding_of(&signer, &prepared_json)?;
+    let key = order_note::note_key(&signer).map_err(err)?;
+    let note = order_note::seal_note(&key, &funding.terms).map_err(err)?;
+    with_synced_wollet(&mnemonic, &esplora_url, |wollet| {
+        build_funding_on(wollet, &funding, &note, fee_rate_sat_kvb, fee_asset.as_ref())
+    })
+}
+
+/// What a covenant's funding pays, and the terms its note carries.
+struct Funding {
+    /// The asset locked.
+    pay: AssetId,
+    sell_atoms: u64,
+    /// The covenant's scriptPubKey.
+    spk: Vec<u8>,
+    terms: order_note::NoteTerms,
+}
+
+/// The funding of the order `prepared_json` describes, its note's terms checked to derive the
+/// covenant's script (in the asset byte order the recipe names).
+fn funding_of(signer: &SwSigner, prepared_json: &str) -> Result<Funding> {
+    let p: serde_json::Value =
+        serde_json::from_str(prepared_json).map_err(|e| err(format!("bad prepared json: {e}")))?;
+    let pay = ct_str(&p, &["sell_asset"]).to_ascii_lowercase();
+    let sell_atoms = ct_u64(&p, &["sell_atoms"]);
+    if sell_atoms == 0 {
+        return Err(err("the order locks nothing".into()));
+    }
+    let spk = hexbytes(&ct_str(&p, &["spk_hex"]))?;
+    let maker_index = p
+        .get("maker_index")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| err("the order's recipe has no maker key index for its note".into()))?;
+    let terms = order_note::NoteTerms {
+        receive: ct_str(&p, &["buy_asset"]).to_ascii_lowercase(),
+        recv_atoms: ct_u64(&p, &["buy_atoms"]),
+        expiry: u32::try_from(ct_u64(&p, &["expiry_locktime"])).map_err(rerr)?,
+        maker_index: u32::try_from(maker_index).map_err(rerr)?,
+        ids_internal: p.get("ids_internal").and_then(|v| v.as_bool()).unwrap_or(false),
+    };
+    if order_note::encode_terms(&terms).is_none() {
+        return Err(err(format!(
+            "the order's terms do not fit its note (maker key index {}, at most 65535): not funded",
+            terms.maker_index
+        )));
+    }
+    let (program, _, x) = maker_payout_of(signer, terms.maker_index)?;
+    let maker = order_note::MakerKey { program, x };
+    if order_note::terms_derive(&pay, sell_atoms, &terms, &maker, &spk) != Some(terms.ids_internal) {
+        return Err(err("the order's note would not derive its covenant: not funded".into()));
+    }
+    Ok(Funding { pay: AssetId::from_str(&pay).map_err(rerr)?, sell_atoms, spk, terms })
+}
+
+/// The funding PSET of `f` on `wollet`, its note in the fee asset, checked once built.
+fn build_funding_on(
+    wollet: &lwk_wollet::Wollet,
+    f: &Funding,
+    note: &[u8; order_note::NOTE_BYTES],
+    fee_rate_sat_kvb: Option<f32>,
+    fee_asset: Option<&FeeAsset>,
+) -> Result<String> {
+    let network = crate::sequentia_testnet();
+    let script = lwk_wollet::elements::Script::from(f.spk.clone());
+    let address = Address::from_script(&script, None, network.address_params())
+        .ok_or_else(|| err("cannot form covenant address".into()))?;
+    let note_asset = match fee_asset {
+        Some(fa) => AssetId::from_str(&fa.asset_id).map_err(rerr)?,
+        None => wollet.policy_asset(),
+    };
+    // FINAL (ambra#291): a taker fills this lock, so it never signals replacement and carries no
+    // locktime, exactly as [`build_swap_lock_tx`] builds a lock.
+    let b = TxBuilder::new(network)
+        .enable_rbf(false)
+        .add_explicit_recipient(&address, f.sell_atoms, f.pay)
+        .map_err(rerr)?
+        .add_data_output(note, note_asset)
+        .map_err(rerr)?;
+    let pset = apply_fee_and_finish(b, wollet, fee_rate_sat_kvb, fee_asset)?;
+    check_funding(&pset, f, note, note_asset)?;
+    let mut p = PartiallySignedTransaction::from_str(&pset).map_err(rerr)?;
+    let tx = p.extract_tx().map_err(rerr)?;
+    if let Some(why) = lock_not_final(&tx) {
+        return Err(err(format!("this order's funding would not be final ({why}), so it was not built")));
+    }
+    // The same mark as a swap lock: [`finalize_and_broadcast`] refuses to send it unless final.
+    mark_swap_lock(&mut p);
+    Ok(p.to_string())
+}
+
+/// A funding pays the covenant exactly once, the amount locked in the asset locked, and carries
+/// the note once, value 0 in `note_asset`.
+fn check_funding(pset: &str, f: &Funding, note: &[u8; order_note::NOTE_BYTES], note_asset: AssetId) -> Result<()> {
+    let p = PartiallySignedTransaction::from_str(pset).map_err(rerr)?;
+    let note_spk = order_note::note_script(note);
+    let to_covenant: Vec<_> = p.outputs().iter().filter(|o| o.script_pubkey.as_bytes() == f.spk.as_slice()).collect();
+    let notes: Vec<_> = p
+        .outputs()
+        .iter()
+        .filter(|o| order_note::note_of_script(o.script_pubkey.as_bytes()).is_some())
+        .collect();
+    let paid = matches!(to_covenant.as_slice(), [o] if o.amount == Some(f.sell_atoms) && o.asset == Some(f.pay));
+    let noted = matches!(notes.as_slice(), [o] if o.script_pubkey.as_bytes() == note_spk.as_slice()
+        && o.amount == Some(0) && o.asset == Some(note_asset));
+    if !paid {
+        return Err(err("the funding does not pay the covenant exactly once: not funded".into()));
+    }
+    if !noted {
+        return Err(err("the funding does not carry the order's note: not funded".into()));
+    }
+    Ok(())
+}
+
+/// A resting order the wallet's own notes rebuild ([`covenant_orders_from_notes`]): what My
+/// orders keeps of an order it placed, at the funding's covenant output.
+#[derive(Debug, Clone)]
+pub struct NoteOrder {
+    /// The funding transaction, and its output that locked the order.
+    pub fund_txid: String,
+    pub fund_vout: u32,
+    /// The asset locked, display hex.
+    pub pay: String,
+    /// The asset asked for, display hex.
+    pub receive: String,
+    /// The atoms the funding locked.
+    pub sell_atoms: String,
+    /// The atoms asked for the whole amount locked.
+    pub recv_atoms: String,
+    pub maker_index: u32,
+    pub covenant_spk_hex: String,
+    /// The covenant recipe, as [`covenant_prepare_offer`] gives it: what Reclaim rebuilds from.
+    pub prepared_json: String,
+    /// The refund's lock: a height below 500,000,000, else a median time.
+    pub expiry_locktime: u32,
+}
+
+/// The resting orders the wallet's notes rebuild from its own transactions (synced first). Each
+/// transaction the wallet paid from that carries a note (a 59-byte data output) is opened with the
+/// phrase's note key, and an order is kept only when its terms, with the asset and amount of a
+/// taproot output beside it, derive that output's very script: a note that does not open, or
+/// opens to terms of another script, rebuilds nothing. `known_spks` are the covenant scripts the
+/// wallet's records hold already; they are not rebuilt again. Where each order's coin rests now
+/// (unspent, re-rested by a partial fill, or gone by a fill or a refund) is the caller's to ask.
+pub fn covenant_orders_from_notes(
+    mnemonic: String,
+    esplora_url: String,
+    known_spks: Vec<String>,
+) -> Result<Vec<NoteOrder>> {
+    let signer = SwSigner::new(&mnemonic, false).map_err(rerr)?;
+    let key = order_note::note_key(&signer).map_err(err)?;
+    let known: std::collections::HashSet<String> = known_spks.iter().map(|s| s.to_ascii_lowercase()).collect();
+    let found = with_synced_wollet(&mnemonic, &esplora_url, |wollet| {
+        Ok(notes_in(&signer, &key, &wollet.transactions().map_err(rerr)?, &known))
+    })?;
+    Ok(found.into_iter().filter_map(|o| note_order(&signer, o).ok()).collect())
+}
+
+/// The orders the notes of `txs` rebuild: only transactions the wallet paid from are read.
+fn notes_in(
+    signer: &SwSigner,
+    key: &[u8; 32],
+    txs: &[lwk_wollet::WalletTx],
+    known: &std::collections::HashSet<String>,
+) -> Vec<order_note::FoundOrder> {
+    let makers = std::cell::RefCell::new(std::collections::HashMap::new());
+    let maker_at = |i: u32| {
+        makers
+            .borrow_mut()
+            .entry(i)
+            .or_insert_with(|| maker_payout_of(signer, i).ok().map(|(program, _, x)| order_note::MakerKey { program, x }))
+            .clone()
+    };
+    let spends = txs.iter().filter(|t| t.inputs.iter().any(Option::is_some)).map(|t| (t.txid, &t.tx));
+    order_note::orders_from_notes(spends, |n| order_note::open_note(key, n), maker_at, known)
+}
+
+/// The record of a rebuilt order, its recipe derived as a placed order's is, checked once more
+/// against the script it was found at.
+fn note_order(signer: &SwSigner, o: order_note::FoundOrder) -> Result<NoteOrder> {
+    let t = &o.terms;
+    let p = prepare_with(signer, &o.pay, o.sell_atoms, &t.receive, t.recv_atoms, t.expiry, t.maker_index, o.ids_internal)?;
+    if p.covenant_spk_hex != o.spk_hex {
+        return Err(err("a rebuilt order's recipe derives another script".into()));
+    }
+    Ok(NoteOrder {
+        fund_txid: o.fund_txid.to_string(),
+        fund_vout: o.fund_vout,
+        pay: o.pay,
+        receive: t.receive.clone(),
+        sell_atoms: o.sell_atoms.to_string(),
+        recv_atoms: t.recv_atoms.to_string(),
+        maker_index: t.maker_index,
+        covenant_spk_hex: o.spk_hex,
+        prepared_json: p.prepared_json,
+        expiry_locktime: t.expiry,
     })
 }
 
@@ -888,7 +1129,7 @@ pub fn covenant_build_fill_tx(
 }
 
 /// Derive the maker payout SECRET key for a maker index — the key the covenant
-/// REFUND leaf commits to via `maker_x`. Same BIP86 path as [`derive_maker_payout`]'s
+/// REFUND leaf commits to via `maker_x`. Same BIP86 path as [`maker_payout_of`]'s
 /// public key (`m/86'/coin'/0'/0/index`); the refund builder re-checks the signature
 /// verifies against the leaf's committed key.
 fn derive_maker_secret(
@@ -4293,6 +4534,387 @@ mod swap_lock_tests {
         assert!(e.to_string().contains("recipient"), "{e}");
         let e = build_swap_lock_tx(WORDS.into(), "http://127.0.0.1:9".into(), lock_to(0), None, None).unwrap_err();
         assert!(e.to_string().contains("greater than zero"), "{e}");
+    }
+}
+
+#[cfg(test)]
+mod order_note_tests {
+    //! The funding of a resting order carries its note, and the note alone rebuilds the order
+    //! (sequentia-web-wallet #717: the same format, so either wallet restores the other's).
+    use super::*;
+    use lwk_wollet::elements::hashes::Hash;
+    use lwk_wollet::elements::{confidential, OutPoint, Script, Transaction, TxIn, TxOut, TxOutWitness};
+    use std::collections::HashSet;
+
+    const WORDS: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    const OTHER: &str = "exist carry drive collect lend cereal occur much tiger just involve mean";
+
+    /// 32 bytes k, k+1, … as display hex: no id reads the same in both byte orders.
+    fn ids(k: u8) -> String {
+        (0..32u8).map(|i| format!("{:02x}", k.wrapping_add(i))).collect()
+    }
+    fn sell() -> String {
+        ids(0x10)
+    }
+    fn buy() -> String {
+        ids(0x80)
+    }
+    fn fee() -> String {
+        ids(0x40)
+    }
+    fn asset(display: &str) -> AssetId {
+        AssetId::from_str(display).unwrap()
+    }
+    fn signer() -> SwSigner {
+        SwSigner::new(WORDS, false).unwrap()
+    }
+    fn key_of(words: &str) -> [u8; 32] {
+        order_note::note_key(&SwSigner::new(words, false).unwrap()).unwrap()
+    }
+
+    fn txout(asset: AssetId, value: u64, spk: Script) -> TxOut {
+        TxOut {
+            asset: confidential::Asset::Explicit(asset),
+            value: confidential::Value::Explicit(value),
+            nonce: confidential::Nonce::Null,
+            script_pubkey: spk,
+            witness: TxOutWitness::default(),
+        }
+    }
+
+    fn tx(salt: u8, outs: Vec<TxOut>) -> Transaction {
+        Transaction {
+            version: 2,
+            lock_time: lwk_wollet::elements::LockTime::ZERO,
+            input: vec![TxIn {
+                previous_output: OutPoint::new(Txid::from_byte_array([salt; 32]), 0),
+                ..Default::default()
+            }],
+            output: outs,
+        }
+    }
+
+    /// The wallet of WORDS as the app builds it, holding one explicit coin of each asset.
+    fn wallet_holding(coins: &[(AssetId, u64)]) -> lwk_wollet::Wollet {
+        let descriptor = crate::descriptor_from_mnemonic(WORDS).unwrap();
+        let mut w = checked_wollet(WORDS, &descriptor).unwrap();
+        let mut scripts = vec![];
+        for i in 0..4 {
+            let n = lwk_wollet::bitcoin::bip32::ChildNumber::from_normal_idx(i).unwrap();
+            scripts.push((Chain::External, n, w.address(Some(i)).unwrap().address().script_pubkey(), None));
+            scripts.push((Chain::Internal, n, w.change(Some(i)).unwrap().address().script_pubkey(), None));
+        }
+        w.apply_update(lwk_wollet::Update {
+            version: 4,
+            wollet_status: w.status(),
+            new_txs: lwk_wollet::DownloadTxResult::default(),
+            txid_height_new: vec![],
+            txid_height_delete: vec![],
+            timestamps: vec![],
+            scripts_with_blinding_pubkey: scripts,
+            tip: lwk_wollet::elements::BlockHeader {
+                version: 0,
+                prev_blockhash: lwk_wollet::elements::BlockHash::all_zeros(),
+                merkle_root: lwk_wollet::elements::TxMerkleNode::all_zeros(),
+                time: 0,
+                height: 100,
+                ext: lwk_wollet::elements::BlockExtData::default(),
+                bitcoin_anchor: Some((0, lwk_wollet::elements::BlockHash::all_zeros())),
+            },
+            unspent: vec![],
+            last_unused: lwk_wollet::clients::LastUnused::default(),
+        })
+        .unwrap();
+        for (i, (a, v)) in coins.iter().enumerate() {
+            let spk = w.address(Some(i as u32)).unwrap().address().script_pubkey();
+            w.apply_transaction(tx(i as u8 + 1, vec![txout(*a, *v, spk)])).unwrap();
+        }
+        w
+    }
+
+    fn prepared(sell_atoms: u64, buy_atoms: u64, maker_index: u32) -> CovenantPrepared {
+        covenant_prepare_offer(WORDS.into(), sell(), sell_atoms, buy(), buy_atoms, 100, 0, maker_index).unwrap()
+    }
+
+    fn outputs(pset: &str) -> Vec<lwk_wollet::elements::pset::Output> {
+        PartiallySignedTransaction::from_str(pset).unwrap().outputs().to_vec()
+    }
+
+    fn the_note(pset: &str) -> Vec<u8> {
+        let notes: Vec<Vec<u8>> = outputs(pset)
+            .iter()
+            .filter_map(|o| order_note::note_of_script(o.script_pubkey.as_bytes()).map(|n| n.to_vec()))
+            .collect();
+        assert_eq!(notes.len(), 1, "one note");
+        notes[0].clone()
+    }
+
+    #[test]
+    fn a_prepared_order_names_its_maker_key() {
+        let p = prepared(1_000_000, 900, 7);
+        let pj: serde_json::Value = serde_json::from_str(&p.prepared_json).unwrap();
+        assert_eq!(pj["maker_index"], 7);
+        assert_eq!(pj["ids_internal"], true);
+        // The recipe is the one Reclaim derives the refund from: it derives the funded script.
+        let mut o = order_from_terms(&pj).unwrap();
+        o.asset_a = rev_hex(&o.asset_a);
+        o.asset_b = rev_hex(&o.asset_b);
+        covd::verify_against_spk(&o, &hexbytes(&p.covenant_spk_hex).unwrap(), false).unwrap();
+    }
+
+    #[test]
+    fn a_funding_carries_the_note_in_the_fee_asset() {
+        let w = wallet_holding(&[(asset(&sell()), 5_000_000), (asset(&fee()), 10_000_000)]);
+        let p = prepared(1_000_000, 900, 7);
+        let s = signer();
+        let f = funding_of(&s, &p.prepared_json).unwrap();
+        let note = order_note::seal_note(&key_of(WORDS), &f.terms).unwrap();
+        let fa = FeeAsset { asset_id: fee(), rate: 100_000_000 };
+        let pset = build_funding_on(&w, &f, &note, None, Some(&fa)).unwrap();
+        let outs = outputs(&pset);
+        let spk = hexbytes(&p.covenant_spk_hex).unwrap();
+        // The covenant output: the amount locked, explicit, in the asset locked.
+        let cov: Vec<_> = outs.iter().filter(|o| o.script_pubkey.as_bytes() == spk.as_slice()).collect();
+        assert_eq!(cov.len(), 1);
+        assert_eq!(cov[0].amount, Some(1_000_000));
+        assert_eq!(cov[0].asset, Some(asset(&sell())));
+        assert!(cov[0].blinding_key.is_none());
+        // The note: OP_RETURN and a push of 59 bytes, value 0, in the fee asset.
+        let data: Vec<_> = outs.iter().filter(|o| o.script_pubkey.as_bytes().first() == Some(&0x6a)).collect();
+        assert_eq!(data.len(), 1, "one data output");
+        assert_eq!(data[0].script_pubkey.len(), 61);
+        assert_eq!(&data[0].script_pubkey.as_bytes()[..2], &[0x6a, 0x3b]);
+        assert_eq!(data[0].amount, Some(0));
+        assert_eq!(data[0].asset, Some(asset(&fee())));
+        assert_eq!(the_note(&pset), note.to_vec());
+        // The fee is paid in the fee asset: the policy asset is not touched.
+        let policy = *crate::sequentia_testnet().policy_asset();
+        assert!(outs.iter().all(|o| o.asset != Some(policy)));
+        // It opens with the phrase's key to the order's terms, and those derive the covenant.
+        let terms = order_note::open_note(&key_of(WORDS), &note).unwrap();
+        assert_eq!(
+            terms,
+            order_note::NoteTerms { receive: buy(), recv_atoms: 900, expiry: p.expiry_locktime, maker_index: 7, ids_internal: true }
+        );
+        let (program, _, x) = maker_payout_of(&s, 7).unwrap();
+        let maker = order_note::MakerKey { program, x };
+        assert_eq!(order_note::terms_derive(&sell(), 1_000_000, &terms, &maker, &spk), Some(true));
+        // Another phrase's key opens it to nothing that derives it.
+        let theirs = order_note::open_note(&key_of(OTHER), &note);
+        assert!(theirs.is_none_or(|t| order_note::terms_derive(&sell(), 1_000_000, &t, &maker, &spk).is_none()));
+    }
+
+    /// ambra#291: a resting order's funding is final and marked, so finalization enforces it, and
+    /// the signed, finalized transaction still carries the 59-byte note.
+    #[test]
+    fn a_funding_is_final_marked_and_still_carries_its_note_through_finalization() {
+        let w = wallet_holding(&[(asset(&sell()), 5_000_000), (asset(&fee()), 10_000_000)]);
+        let p = prepared(1_000_000, 900, 7);
+        let f = funding_of(&signer(), &p.prepared_json).unwrap();
+        let note = order_note::seal_note(&key_of(WORDS), &f.terms).unwrap();
+        let fa = FeeAsset { asset_id: fee(), rate: 100_000_000 };
+        let pset = build_funding_on(&w, &f, &note, None, Some(&fa)).unwrap();
+        assert!(is_swap_lock(&PartiallySignedTransaction::from_str(&pset).unwrap()), "marked as a swap lock");
+        let signed = sign_pset(WORDS.into(), pset.clone()).unwrap();
+        let tx = finalize_signed(WORDS, &signed).unwrap();
+        assert_eq!(tx.lock_time.to_consensus_u32(), 0);
+        assert!(!tx.input.is_empty());
+        assert!(tx.input.iter().all(|i| i.sequence.to_consensus_u32() >= 0xffff_fffe));
+        let notes: Vec<_> = tx
+            .output
+            .iter()
+            .filter(|o| o.script_pubkey.as_bytes().first() == Some(&0x6a))
+            .collect();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].script_pubkey.len(), 61);
+        assert_eq!(order_note::note_of_script(notes[0].script_pubkey.as_bytes()).unwrap().to_vec(), note.to_vec());
+        // Given a locktime after it was built, the marked funding is refused at finalization.
+        let mut q = PartiallySignedTransaction::from_str(&pset).unwrap();
+        q.global.tx_data.fallback_locktime = Some(lwk_wollet::elements::LockTime::from_consensus(200_000));
+        let signed = sign_pset(WORDS.into(), q.to_string()).unwrap();
+        let e = finalize_signed(WORDS, &signed).unwrap_err().to_string();
+        assert!(e.contains("locktime (200000)") && e.contains("not sent"), "{e}");
+    }
+
+    #[test]
+    fn with_no_fee_asset_the_note_is_in_the_policy_asset() {
+        let policy = *crate::sequentia_testnet().policy_asset();
+        let w = wallet_holding(&[(asset(&sell()), 5_000_000), (policy, 10_000_000)]);
+        let p = prepared(1_000_000, 900, 7);
+        let f = funding_of(&signer(), &p.prepared_json).unwrap();
+        let note = order_note::seal_note(&key_of(WORDS), &f.terms).unwrap();
+        let pset = build_funding_on(&w, &f, &note, None, None).unwrap();
+        let data: Vec<_> = outputs(&pset).into_iter().filter(|o| order_note::note_of_script(o.script_pubkey.as_bytes()).is_some()).collect();
+        assert_eq!(data.len(), 1);
+        assert_eq!(data[0].asset, Some(policy));
+        // In the asset locked, when that pays the fee: no other asset is moved.
+        let fa = FeeAsset { asset_id: sell(), rate: 100_000_000 };
+        let pset = build_funding_on(&w, &f, &note, None, Some(&fa)).unwrap();
+        let outs = outputs(&pset);
+        assert!(outs.iter().all(|o| o.asset == Some(asset(&sell()))));
+        assert_eq!(the_note(&pset), note.to_vec());
+    }
+
+    #[test]
+    fn a_funding_is_refused_when_its_note_would_not_rebuild_the_order() {
+        let s = signer();
+        // A maker key index the note cannot carry.
+        let big = prepared(1_000_000, 900, 70_000);
+        let e = funding_of(&s, &big.prepared_json).err().unwrap().to_string();
+        assert!(e.contains("do not fit its note"), "{e}");
+        // A recipe without its maker key index (written before the note).
+        let mut old: serde_json::Value = serde_json::from_str(&prepared(1_000_000, 900, 7).prepared_json).unwrap();
+        old.as_object_mut().unwrap().remove("maker_index");
+        let e = funding_of(&s, &old.to_string()).err().unwrap().to_string();
+        assert!(e.contains("no maker key index"), "{e}");
+        // Terms that derive another script: another amount asked, another key, another lock.
+        for (k, v) in [("buy_atoms", serde_json::json!("901")), ("maker_index", serde_json::json!(8)), ("expiry_locktime", serde_json::json!(101))] {
+            let mut pj: serde_json::Value = serde_json::from_str(&prepared(1_000_000, 900, 7).prepared_json).unwrap();
+            pj[k] = v;
+            let e = funding_of(&s, &pj.to_string()).err().unwrap().to_string();
+            assert!(e.contains("would not derive its covenant"), "{k}: {e}");
+        }
+        // A built funding that does not carry the note is refused at the check.
+        let p = prepared(1_000_000, 900, 7);
+        let f = funding_of(&s, &p.prepared_json).unwrap();
+        let w = wallet_holding(&[(asset(&sell()), 5_000_000), (asset(&fee()), 10_000_000)]);
+        let fa = FeeAsset { asset_id: fee(), rate: 100_000_000 };
+        let note = order_note::seal_note(&key_of(WORDS), &f.terms).unwrap();
+        let pset = build_funding_on(&w, &f, &note, None, Some(&fa)).unwrap();
+        let other_note = order_note::seal_note(&key_of(WORDS), &f.terms).unwrap();
+        let e = check_funding(&pset, &f, &other_note, asset(&fee())).err().unwrap().to_string();
+        assert!(e.contains("does not carry the order's note"), "{e}");
+        let e = check_funding(&pset, &f, &note, asset(&sell())).err().unwrap().to_string();
+        assert!(e.contains("does not carry the order's note"), "{e}");
+        let wrong = Funding { sell_atoms: 999_999, ..funding_of(&s, &p.prepared_json).unwrap() };
+        let e = check_funding(&pset, &wrong, &note, asset(&fee())).err().unwrap().to_string();
+        assert!(e.contains("does not pay the covenant"), "{e}");
+    }
+
+    #[test]
+    fn a_restore_rebuilds_the_order_from_its_funding_alone() {
+        let mut w = wallet_holding(&[(asset(&sell()), 5_000_000), (asset(&fee()), 10_000_000)]);
+        let p = prepared(1_000_000, 900, 7);
+        let s = signer();
+        let f = funding_of(&s, &p.prepared_json).unwrap();
+        let key = key_of(WORDS);
+        let note = order_note::seal_note(&key, &f.terms).unwrap();
+        let fa = FeeAsset { asset_id: fee(), rate: 100_000_000 };
+        let pset = build_funding_on(&w, &f, &note, None, Some(&fa)).unwrap();
+        let funding = PartiallySignedTransaction::from_str(&pset).unwrap().extract_tx().unwrap();
+        let vout = funding.output.iter().position(|o| tohex(o.script_pubkey.as_bytes()) == p.covenant_spk_hex).unwrap();
+        w.apply_transaction(funding.clone()).unwrap();
+
+        // The phone is lost: only the phrase and the chain are left.
+        let found = notes_in(&s, &key, &w.transactions().unwrap(), &HashSet::new());
+        assert_eq!(found.len(), 1);
+        let r = note_order(&s, found[0].clone()).unwrap();
+        assert_eq!(r.fund_txid, funding.txid().to_string());
+        assert_eq!(r.fund_vout, vout as u32);
+        assert_eq!((r.pay.as_str(), r.receive.as_str()), (sell().as_str(), buy().as_str()));
+        assert_eq!((r.sell_atoms.as_str(), r.recv_atoms.as_str()), ("1000000", "900"));
+        assert_eq!(r.maker_index, 7);
+        assert_eq!(r.expiry_locktime, p.expiry_locktime);
+        assert_eq!(r.covenant_spk_hex, p.covenant_spk_hex);
+        // The very recipe the order was placed with: Reclaim rebuilds the refund from it.
+        assert_eq!(r.prepared_json, p.prepared_json);
+        let pj: serde_json::Value = serde_json::from_str(&r.prepared_json).unwrap();
+        let mut o = order_from_terms(&pj).unwrap();
+        o.asset_a = rev_hex(&o.asset_a);
+        o.asset_b = rev_hex(&o.asset_b);
+        let tap = covd::verify_against_spk(&o, &hexbytes(&r.covenant_spk_hex).unwrap(), false).unwrap();
+        assert_eq!(
+            tap.refund_leaf,
+            covd::build_refund_leaf(p.expiry_locktime, &maker_payout_of(&s, 7).unwrap().2).unwrap()
+        );
+        assert_eq!(covenant_display_ids(&o, &sell(), "prepared").unwrap(), (sell(), buy()));
+        // An order the records hold is not rebuilt again.
+        assert!(notes_in(&s, &key, &w.transactions().unwrap(), &HashSet::from([p.covenant_spk_hex.clone()])).is_empty());
+        // Another phrase finds nothing in this wallet's notes.
+        let other = SwSigner::new(OTHER, false).unwrap();
+        assert!(notes_in(&other, &key_of(OTHER), &w.transactions().unwrap(), &HashSet::new()).is_empty());
+    }
+
+    /// The order of `terms` beside a coin of `sell` atoms of the sold asset, as the wallet places it.
+    fn spk_of(sell_atoms: u64, recv: u64, maker_index: u32, expiry: u32, ids_internal: bool) -> Script {
+        let p = prepare_with(&signer(), &sell(), sell_atoms, &buy(), recv, expiry, maker_index, ids_internal).unwrap();
+        Script::from(hexbytes(&p.covenant_spk_hex).unwrap())
+    }
+
+    fn note_script_of(words: &str, terms: &order_note::NoteTerms) -> Script {
+        Script::from(order_note::note_script(&order_note::seal_note(&key_of(words), terms).unwrap()))
+    }
+
+    #[test]
+    fn only_a_note_that_derives_its_covenant_rebuilds_an_order() {
+        // order-note.test.mjs's funding cases, with this wallet's maker keys.
+        let s = signer();
+        let key = key_of(WORDS);
+        let (a, b) = (asset(&sell()), asset(&buy()));
+        let t1 = order_note::NoteTerms { receive: buy(), recv_atoms: 9_000_000, expiry: 1_794_551_400, maker_index: 3, ids_internal: true };
+        let t2 = order_note::NoteTerms { recv_atoms: 7_000, expiry: 1_794_551_460, maker_index: 4, ..t1.clone() };
+        let p1 = spk_of(100_00000000, 9_000_000, 3, t1.expiry, true);
+        let p2 = spk_of(5_00000000, 7_000, 4, t2.expiry, true);
+        let elsewhere = spk_of(100_00000000, 9_000_001, 3, t1.expiry, true);
+        let n1 = note_script_of(WORDS, &t1);
+        let n2 = note_script_of(WORDS, &t2);
+        let wrong = note_script_of(OTHER, &t1);
+        let wpkh = |b: u8| Script::from([vec![0x00, 0x14], vec![b; 20]].concat());
+        let f1 = tx(1, vec![txout(a, 5, wpkh(0x11)), txout(a, 100_00000000, p1.clone()), txout(b, 0, n1.clone())]);
+        // A note of this wallet beside a taproot output its terms do not derive (someone's address).
+        let f2 = tx(2, vec![txout(a, 100_00000000, elsewhere), txout(a, 0, n1.clone())]);
+        // The order beside a note under another wallet's key.
+        let f3 = tx(3, vec![txout(a, 100_00000000, p1.clone()), txout(a, 0, wrong)]);
+        // No note.
+        let f4 = tx(4, vec![txout(a, 5_00000000, p2.clone()), txout(a, 1, wpkh(0x22))]);
+        let f5 = tx(5, vec![txout(a, 5_00000000, p2.clone()), txout(a, 0, n2)]);
+        // The note's terms beside the right script but another amount locked: another order.
+        let f6 = tx(6, vec![txout(a, 100_00000001, p1.clone()), txout(a, 0, n1.clone())]);
+        // A confidential output at the script tells nothing: its asset and amount are not explicit.
+        let mut blind = txout(a, 100_00000000, p1.clone());
+        blind.value = confidential::Value::Null;
+        let f7 = tx(7, vec![blind, txout(a, 0, n1.clone())]);
+        let txs = [&f1, &f2, &f3, &f4, &f5, &f6, &f7];
+        let maker_at = |i: u32| maker_payout_of(&s, i).ok().map(|(program, _, x)| order_note::MakerKey { program, x });
+        let scan = |known: &HashSet<String>| {
+            order_note::orders_from_notes(txs.iter().map(|t| (t.txid(), *t)), |n| order_note::open_note(&key, n), maker_at, known)
+        };
+        let found = scan(&HashSet::new());
+        assert_eq!(found.iter().map(|o| o.fund_txid).collect::<Vec<_>>(), vec![f1.txid(), f5.txid()]);
+        assert_eq!((found[0].fund_vout, found[0].sell_atoms, found[0].terms.clone()), (1, 100_00000000, t1.clone()));
+        assert_eq!((found[1].fund_vout, found[1].sell_atoms, found[1].terms.clone()), (0, 5_00000000, t2.clone()));
+        assert!(found.iter().all(|o| o.ids_internal && o.pay == sell()));
+        // What the records hold is not rebuilt again.
+        let known = HashSet::from([tohex(p1.as_bytes()), tohex(p2.as_bytes())]);
+        assert!(scan(&known).is_empty());
+        let known = HashSet::from([tohex(p2.as_bytes())]);
+        assert_eq!(scan(&known).iter().map(|o| o.fund_txid).collect::<Vec<_>>(), vec![f1.txid()]);
+    }
+
+    #[test]
+    fn an_order_of_the_older_byte_order_comes_back_in_it() {
+        // A covenant derived from display ids (before wallets reversed them), with a height lock:
+        // the note's flag says display, and the rebuilt recipe derives the funded script.
+        let s = signer();
+        let key = key_of(WORDS);
+        let terms = order_note::NoteTerms { receive: buy(), recv_atoms: 123_456, expiry: 4_321, maker_index: 65_535, ids_internal: false };
+        let spk = spk_of(777_777, 123_456, 65_535, 4_321, false);
+        // The flag is only the first guess: a note that names the other order finds it all the same.
+        for flag in [false, true] {
+            let f = tx(9, vec![txout(asset(&sell()), 777_777, spk.clone()), txout(asset(&fee()), 0, note_script_of(WORDS, &order_note::NoteTerms { ids_internal: flag, ..terms.clone() }))]);
+            let maker_at = |i: u32| maker_payout_of(&s, i).ok().map(|(program, _, x)| order_note::MakerKey { program, x });
+            let found = order_note::orders_from_notes([(f.txid(), &f)], |n| order_note::open_note(&key, n), maker_at, &HashSet::new());
+            assert_eq!(found.len(), 1, "flag {flag}");
+            assert!(!found[0].ids_internal, "the script says display order");
+            let r = note_order(&s, found[0].clone()).unwrap();
+            let pj: serde_json::Value = serde_json::from_str(&r.prepared_json).unwrap();
+            assert_eq!(pj["ids_internal"], false);
+            assert_eq!(r.expiry_locktime, 4_321);
+            assert_eq!(r.maker_index, 65_535);
+            // Reclaim's derivation: display ids as they are.
+            let o = order_from_terms(&pj).unwrap();
+            covd::verify_against_spk(&o, spk.as_bytes(), false).unwrap();
+        }
     }
 }
 

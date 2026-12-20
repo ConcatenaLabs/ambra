@@ -43,6 +43,12 @@ anyhow = "1"
 aes-gcm = "0.10"
 getrandom = "0.2"
 
+# A resting order's note (`src/order_note.rs`): AES-256-CTR, byte-matched to the web wallet's
+# order-note.js. Both crates are already in the tree at these versions (through aes-gcm), so
+# neither adds a crate.
+aes = "0.8"
+ctr = "0.9"
+
 # A site pairing (`src/nostr.rs`): NIP-44 v2 (secp256k1 ECDH, HKDF-SHA256, ChaCha20,
 # HMAC-SHA256) and BIP340-signed events. Every one of these is already in the tree at
 # these versions (secp256k1 through bitcoin, the rest through the kit), so none adds a crate.

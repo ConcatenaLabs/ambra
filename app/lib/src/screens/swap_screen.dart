@@ -97,8 +97,16 @@ class _SwapCache {
   static String? receiveAsset;
 
   /// A monotonic maker-payout index seed (avoids taproot credit collisions
-  /// between resting orders within a session).
-  static int makerIndexSeed = DateTime.now().millisecondsSinceEpoch % 100000;
+  /// between resting orders within a session). Below 65536: the order's note
+  /// (its funding's record of its terms, ambra#254) carries the index in 16 bits.
+  static int makerIndexSeed = DateTime.now().millisecondsSinceEpoch % 65536;
+
+  /// The next maker-payout index, always one an order's note can carry.
+  static int nextMakerIndex() {
+    final i = makerIndexSeed & 0xffff;
+    makerIndexSeed = (i + 1) & 0xffff;
+    return i;
+  }
 
   /// Asset ids the user PASTED into a picker search box and PICKED (mirrors the
   /// web's PASTED set). Session-only on purpose: an id that was never traded
@@ -717,7 +725,7 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
       unawaited(SbtcPegService.resumePegIns(
         mnemonic: m,
         tipHeight: _tipHeight,
-        nextMakerIndex: () => _SwapCache.makerIndexSeed++,
+        nextMakerIndex: _SwapCache.nextMakerIndex,
       ));
     } catch (e) {
       if (mounted) {
@@ -3848,7 +3856,7 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
       return _snack('SBTC (the pegged-BTC asset) isn\'t available on this network. Turn off '
           '"keep resting while offline" to rest as native BTC.');
     }
-    final makerIndex = _SwapCache.makerIndexSeed++;
+    final makerIndex = _SwapCache.nextMakerIndex();
     final txid = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
@@ -4458,7 +4466,7 @@ Future<String> _executeRestPost({
   void Function(String)? onStatus,
 }) async {
   onStatus?.call('Deriving the covenant…');
-  final makerIndex = _SwapCache.makerIndexSeed++;
+  final makerIndex = _SwapCache.nextMakerIndex();
   final prepared = await core.covenantPrepareOffer(
     mnemonic: mnemonic,
     sellAsset: payAsset,
@@ -4472,14 +4480,12 @@ Future<String> _executeRestPost({
 
   onStatus?.call('Funding the order on-chain…');
   final fa = feeAssetParam(feeAsset, feeRate);
-  // FINAL (ambra#291, as the web wallet's fundCovenant): a taker fills this lock, so it never signals
-  // replacement and carries no locktime — this wallet cannot replace it after a Bitcoin reorganisation.
-  final pset = await core.buildSwapLockTx(
+  // The funding pays the covenant and carries the order's note (its terms, sealed to this phrase's
+  // key) in the fee asset: a restore from the phrase alone finds the order again (ambra#254).
+  final pset = await core.covenantBuildFundingTx(
     mnemonic: mnemonic,
     esploraUrl: Backend.esplora,
-    recipients: [
-      core.Recipient(address: prepared.covenantAddress, assetId: payAsset, satoshi: sellAtoms),
-    ],
+    preparedJson: prepared.preparedJson,
     feeRateSatKvb: null,
     feeAsset: fa,
   );

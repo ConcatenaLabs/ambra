@@ -287,14 +287,12 @@ class SbtcPegService {
     // The covenant funding is a SEQUENTIA tx: its fee follows the wallet rule — in the sold asset when the
     // node accepts it and the wallet holds more of it than goes into the covenant, else in the accepted asset
     // whose largest coin covers the most fees. Never the advertised BTC (not a Sequentia asset).
-    // FINAL (ambra#291, as the web wallet's fundCovenant): a taker fills this lock, so it never signals
-    // replacement and carries no locktime — this wallet cannot replace it after a Bitcoin reorganisation.
-    final pset = await core.buildSwapLockTx(
+    // It pays the covenant and carries the order's note (its terms, sealed to this phrase's key) in
+    // the fee asset, so a restore from the phrase alone finds the order again (ambra#254).
+    final pset = await core.covenantBuildFundingTx(
       mnemonic: mnemonic,
       esploraUrl: Backend.esplora,
-      recipients: [
-        core.Recipient(address: prepared.covenantAddress, assetId: sellAsset, satoshi: sellAtoms),
-      ],
+      preparedJson: prepared.preparedJson, // ORIGINAL: the covenant the note's terms derive
       feeRateSatKvb: null,
       feeAsset: await walletFeeParam(mnemonic, moved: sellAsset, movedAtoms: sellAtoms),
     );

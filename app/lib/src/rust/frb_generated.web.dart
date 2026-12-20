@@ -232,6 +232,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<MempoolStep> dco_decode_list_mempool_step(dynamic raw);
 
   @protected
+  List<NoteOrder> dco_decode_list_note_order(dynamic raw);
+
+  @protected
   Uint32List dco_decode_list_prim_u_32_strict(dynamic raw);
 
   @protected
@@ -257,6 +260,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MempoolStep dco_decode_mempool_step(dynamic raw);
+
+  @protected
+  NoteOrder dco_decode_note_order(dynamic raw);
 
   @protected
   String? dco_decode_opt_String(dynamic raw);
@@ -596,6 +602,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<MempoolStep> sse_decode_list_mempool_step(SseDeserializer deserializer);
 
   @protected
+  List<NoteOrder> sse_decode_list_note_order(SseDeserializer deserializer);
+
+  @protected
   Uint32List sse_decode_list_prim_u_32_strict(SseDeserializer deserializer);
 
   @protected
@@ -623,6 +632,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MempoolStep sse_decode_mempool_step(SseDeserializer deserializer);
+
+  @protected
+  NoteOrder sse_decode_note_order(SseDeserializer deserializer);
 
   @protected
   String? sse_decode_opt_String(SseDeserializer deserializer);
@@ -1030,6 +1042,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_note_order(
+    List<NoteOrder> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_prim_u_32_strict(
     Uint32List self,
     SseSerializer serializer,
@@ -1070,6 +1088,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_mempool_step(MempoolStep self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_note_order(NoteOrder self, SseSerializer serializer);
 
   @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);
