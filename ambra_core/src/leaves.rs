@@ -473,7 +473,15 @@ pub fn start(dir: &Path, mnemonic: &str, config: Option<&Value>, node_password: 
 /// Runs a command on the wallet [`start`] opened.
 pub fn run(cmd: &str, args: &Value) -> Result<Value, Value> {
     if cmd == "__ambra_close" {
-        stop();
+        if let (Some(dir), Some(mnemonic)) = (args["dir"].as_str(), args["mnemonic"].as_str()) {
+            let id = who(Path::new(dir), mnemonic);
+            let mut g = held();
+            if g.as_ref().is_some_and(|h| h.who == id) {
+                *g = None;
+            }
+        } else {
+            stop();
+        }
         return Ok(Value::Null);
     }
     match held().as_mut() {
@@ -516,6 +524,35 @@ pub fn job(dir: &Path, mnemonic: &str, node_password: Option<String>, care: Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn close_only_matches_the_requested_wallet() {
+        let dir = tmp("scoped-close");
+        let path = store_path(&dir, ZERO).unwrap();
+        let lock = lock(&path).unwrap();
+        let store = open_store(&path).unwrap();
+        let keys = bark::arca::keys::Keys::new(ZERO, 0, 1).unwrap();
+        let mailbox = keys.mailbox().unwrap().x_only_public_key().0.to_string();
+        for (key, value) in [
+            ("server", "http://127.0.0.1:1"), ("node_url", "http://127.0.0.1:1"),
+            ("account", "0"), ("exit_delay_units", "1"),
+            ("min_exit_delay_units", "1"), ("max_exit_delay_units", "100"),
+            ("genesis", "0000000000000000000000000000000000000000000000000000000000000000"),
+            ("operator", "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"),
+            ("chain_name", "test"), ("mailbox_key", mailbox.as_str()),
+        ] { store.set_meta(key, value).unwrap(); }
+        let wallet = LeafWallet {
+            w: Wallet::open_in(store, ZERO, None).unwrap(), store: path, _lock: lock,
+        };
+        *held() = Some(Held { wallet, who: who(&dir, ZERO) });
+        run("__ambra_close", &json!({"dir": dir, "mnemonic": "another wallet"})).unwrap();
+        assert!(is_open());
+        run("__ambra_close", &json!({"dir": dir.join("other"), "mnemonic": ZERO})).unwrap();
+        assert!(is_open());
+        run("__ambra_close", &json!({"dir": dir, "mnemonic": ZERO})).unwrap();
+        assert!(!is_open());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn deadline_restores_on_drop_and_panic() {

@@ -266,7 +266,7 @@ class LeafService extends ChangeNotifier {
       _sessionMnemonic = m;
       _sessionNodePassword = password;
       await leaves.leavesOpen(dir: dir, mnemonic: m, nodePassword: _sessionNodePassword!);
-      if (openingGen != _gen) { await _closeAsync(); return; }
+      if (openingGen != _gen) { await _closeAsync(dir: dir, mnemonic: m); return; }
       // A wallet user mode joined by itself whose restore was cut short (the app closed, or the
       // operator did not answer) restores now, before it opens: never opened as if it held nothing.
       if (!DevMode.instance.on) {
@@ -1091,7 +1091,7 @@ class LeafService extends ChangeNotifier {
       try {
         out = jsonDecode(await leaves.leavesJoin(dir: dir, mnemonic: m, configJson: jsonEncode(cfg))) as Map<String, dynamic>;
         if (joinGen != _gen) {
-          await _closeAsync();
+          await _closeAsync(dir: dir, mnemonic: m);
           throw LeafRefusal('refused', 'The wallet was closed.');
         }
         await _setRestored();
@@ -1107,7 +1107,7 @@ class LeafService extends ChangeNotifier {
         out = {'info': jsonDecode(await _nativeCommand('info', '{}'))['result']};
       }
       if (joinGen != _gen) {
-        await _closeAsync();
+        await _closeAsync(dir: dir, mnemonic: m);
         throw LeafRefusal('refused', 'The wallet was closed.');
       }
       await AppStore.instance.write(_kOperator, jsonEncode(op.toJson()));
@@ -1199,9 +1199,20 @@ class LeafService extends ChangeNotifier {
   String? _sessionMnemonic;
   String? _sessionNodePassword;
 
-  static Future<void> _closeAsync() async {
+  @visibleForTesting
+  static Future<void> Function(String dir, String mnemonic, String password)? debugOpen;
+  @visibleForTesting
+  static void Function(String? dir, String? mnemonic)? debugScopedClose;
+  @visibleForTesting
+  void debugSession(String mnemonic, String password) {
+    _sessionMnemonic = mnemonic;
+    _sessionNodePassword = password;
+  }
+
+  static Future<void> _closeAsync({String? dir, String? mnemonic}) async {
+    if (debugScopedClose != null) { debugScopedClose!(dir, mnemonic); return; }
     if (debugClose != null) { debugClose!(); return; }
-    await leaves.leavesRun(command: '__ambra_close', argsJson: '{}');
+    await leaves.leavesRun(command: '__ambra_close', argsJson: dir != null && mnemonic != null ? jsonEncode({'dir': dir, 'mnemonic': mnemonic}) : '{}');
   }
 
   Future<String> _nativeCommand(String command, String argsJson) {
@@ -1216,21 +1227,22 @@ class LeafService extends ChangeNotifier {
       debugPrint('[leaves] command $command start');
       try {
         if (_needsReopen) {
+          final mnemonic = _sessionMnemonic;
+          final password = _sessionNodePassword ?? '';
+          final dir = await dataDir();
+          if (gen != _gen) throw LeafRefusal('refused', 'The wallet was closed.');
           if (debugReopen != null) {
             await debugReopen!();
           } else {
-            final mnemonic = _sessionMnemonic;
-            final dir = await dataDir();
-            final password = _sessionNodePassword ?? '';
-            if (gen != _gen || mnemonic == null) throw LeafRefusal('refused', 'The wallet was closed.');
-            await leaves.leavesOpen(dir: dir, mnemonic: mnemonic, nodePassword: password);
-            if (gen != _gen) {
-              await _closeAsync();
-              throw LeafRefusal('refused', 'The wallet was closed.');
+            if (mnemonic == null) throw LeafRefusal('refused', 'The wallet was closed.');
+            if (debugOpen != null) {
+              await debugOpen!(dir, mnemonic, password);
+            } else {
+              await leaves.leavesOpen(dir: dir, mnemonic: mnemonic, nodePassword: password);
             }
           }
           if (gen != _gen) {
-            await _closeAsync();
+            await _closeAsync(dir: dir, mnemonic: mnemonic);
             throw LeafRefusal('refused', 'The wallet was closed.');
           }
           _needsReopen = false;
