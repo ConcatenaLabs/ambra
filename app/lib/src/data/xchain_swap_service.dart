@@ -9,6 +9,7 @@ import 'api_client.dart';
 import 'config.dart';
 import 'cross_terms.dart';
 import 'seqob_client.dart' show CrossOffer;
+import 'swap_lock_finality.dart';
 import 'wallet_repository.dart';
 import 'xchain_client.dart';
 
@@ -410,6 +411,12 @@ class XchainSwapService {
   /// output[vout] exists; its scriptpubkey == the HTLC P2SH OUR key can claim (derived independently, not
   /// the maker's word); its asset == the agreed asset; its value >= the agreed amount. Throws on any
   /// mismatch (fails CLOSED — never reveal). Returns the confirmed block hash from OUR esplora.
+  ///
+  /// FINALITY (ambra#291): the leg tx must also be final — nLockTime 0 and no input signalling BIP125
+  /// replacement — or a Bitcoin reorganisation of its anchor block lets the maker replace it after we
+  /// revealed the secret, keeping both coins. A lock that is not final throws [SwapLockRefused] (terminal:
+  /// the caller stops waiting and the BTC refund is the way out); one that cannot be read whole throws
+  /// [SwapLockUnreadable] (still never reveals; a later read may settle it).
   static Future<String> _bindSeqLegOnChain(XchainSwapRecord r) async {
     final leg = r.seqLeg;
     if (leg == null) throw Exception('no Sequentia leg to verify');
@@ -425,6 +432,8 @@ class XchainSwapService {
     if (tx == null) {
       throw Exception('the maker\'s Sequentia leg (${leg.txid}) is not on your node yet; not revealing the secret');
     }
+    // A txid commits to its nSequences + nLockTime, so this verdict holds for every later read of the leg.
+    requireFinalLock(tx, txid: leg.txid);
     final status = tx['status'] as Map?;
     if (status == null || status['confirmed'] != true) {
       throw Exception('the maker\'s Sequentia leg has not confirmed on your node yet; not revealing the secret');
@@ -450,6 +459,11 @@ class XchainSwapService {
     return blockHash;
   }
 
+  /// A maker's leg refused as not final ([SwapLockRefused]), in the words of this swap: the secret
+  /// stays hidden and the BTC lock is the way out, refundable at its CLTV height.
+  static SwapLockRefused lockRefused(XchainSwapRecord r, SwapLockRefused e) => SwapLockRefused(e.reason,
+      outcome: 'Your secret was not revealed, and your Bitcoin is refundable after block ${r.btcLocktime}.');
+
   /// THE REVEAL GATE. Returns the live anchor evidence; `ok==true` means safe to
   /// claim. Computed in the core from Alice's own nodes (never the maker).
   static Future<core.AnchorEvidence> checkAnchor(XchainSwapRecord r) async {
@@ -471,7 +485,12 @@ class XchainSwapService {
   static Future<XchainSwapRecord> claimSeq(XchainSwapRecord r) async {
     final leg = r.seqLeg!;
     await verifyLeg(r); // re-bind right before reveal
-    final ev = await checkAnchor(r);
+    final core.AnchorEvidence ev;
+    try {
+      ev = await checkAnchor(r); // binds the leg on-chain, its finality included (ambra#291)
+    } on SwapLockRefused catch (e) {
+      throw lockRefused(r, e);
+    }
     if (!ev.ok) throw Exception('Sequentia leg is not anchor-safe yet; not revealing the secret');
     // Refuse to reveal inside the maker's SEQ-refund window (defense-in-depth, at the point of no
     // return): if the Sequentia tip has reached seqLocktime - margin, the maker's refund could confirm

@@ -41,6 +41,7 @@ import 'lightning_service.dart';
 import 'lsp_client.dart';
 import 'seqob_client.dart' show CrossOffer;
 import 'store_log.dart';
+import 'swap_lock_finality.dart';
 import 'trade_slots.dart';
 import 'subswap_service.dart'
     show
@@ -68,6 +69,10 @@ const int kBridgeFastBtcSecsPerBlock = 150; // conservative-FAST Bitcoin block t
 const int kBridgeReorgMarginSecs = 2 * 3600;
 const int kBridgeSettleMarginSecs = 30 * 60;
 const int kBridgeCltvMarginBlocks = 6;
+
+/// What the bridge's refusal of a lock that is not final (ambra#291) means: it comes before the claim.
+const String kBridgeLockRefusedOutcome =
+    'Your secret was not revealed, and your Bitcoin payment is returned when it expires.';
 
 final BigInt _kScale = BigInt.from(100000000);
 final RegExp _kHex64 = RegExp(r'^[0-9a-fA-F]{64}$');
@@ -596,6 +601,14 @@ class LspBridgeService {
         if (!vf.ok) {
           throw Exception('The asset leg failed verification (NOT claiming; the hold expires no-loss): ${vf.reason}');
         }
+        // FINALITY (ambra#291): the lock tx must be final — nLockTime 0 and no input signalling BIP125
+        // replacement — or a Bitcoin reorganisation of its anchor block lets the funder replace it after
+        // our claim revealed P (and the LSP captured our Bitcoin). Checked on the SAME read as the output
+        // binding, before the anchor wait; a txid commits to its nSequences + nLockTime, so the verdict
+        // never changes (a `claiming` resume still re-reads it before its claim: a record persisted
+        // before this check existed reached `claiming` without it). Fails closed on an unreadable lock.
+        final refusal = _lockFinalityRefusal(tx, txid: leg.txid);
+        if (refusal != null) throw refusal;
         break; // funding output seen and bound
       }
       if (DateTime.now().isAfter(verifyDeadline)) {
@@ -672,13 +685,25 @@ class LspBridgeService {
     return rec;
   }
 
+  /// The bridge's verdict on the funding lock [tx] (the explorer's `/tx/<txid>` JSON) under ambra#291:
+  /// null when it is final; else the refusal — [SwapLockRefused] (not final: it signals replacement or
+  /// carries a locktime) or [SwapLockUnreadable] (fail closed). The driver throws it; the `claiming`
+  /// resume records it. Either way P is not revealed and the hold expires back no-loss.
+  static Exception? _lockFinalityRefusal(Object? tx, {required String txid}) {
+    final fin = checkLockFinality(tx, txid: txid);
+    if (fin.ok) return null;
+    if (fin.unsafe) return SwapLockRefused(fin.reason, outcome: kBridgeLockRefusedOutcome);
+    return SwapLockUnreadable('${fin.reason} (not claiming; the hold expires no-loss)');
+  }
+
   // ---- resume ----------------------------------------------------------------------------------------
 
   /// Resume a persisted bridge after a restart — the mobile twin of the web resumeSubswap branches (A)
   /// and (C), with the SAME ordering (verify -> window-gated claim):
-  ///   claiming (leg verified, P possibly revealed) -> re-claim idempotently, STILL window-gated: for
-  ///     the payer bridge, claiming is what FIRST reveals P, so a claim that never landed must not
-  ///     reveal it into a closed window.
+  ///   claiming (leg verified, P possibly revealed) -> re-claim idempotently, STILL window-gated and
+  ///     STILL finality-gated (ambra#291): for the payer bridge, claiming is what FIRST reveals P, so a
+  ///     claim that never landed must not reveal it into a closed window or against a lock that is not
+  ///     final (a record persisted before the finality check reached claiming without it).
   ///   held / confirming (the hold may be HELD)     -> re-poll the job for the relayed leg, then the
   ///     full verify -> anchor -> window -> claim ladder. NEVER dropped.
   ///   starting (no job posted, no hold)            -> nothing committed; cleared.
@@ -724,6 +749,24 @@ class LspBridgeService {
       if (!claimWindowOpen(seqTip: tip, seqLocktime: rec.seqLocktime)) {
         rec.detail = 'The claim window has closed; your Bitcoin hold expires back on its own.';
         await LspBridgeStore.save(rec);
+        return rec;
+      }
+      // FINALITY (ambra#291), re-read BEFORE this claim on every resume: a record persisted before the
+      // finality check existed reached `claiming` without it, and for the payer bridge this claim is
+      // what first reveals P. Same refusal as the held ladder: kept persisted (never dropped), nothing
+      // revealed, the reason in [detail]; an unreadable lock fails closed and a later resume re-reads.
+      Map<String, dynamic>? lockTx;
+      try {
+        lockTx = await chain.seqTx(rec.legTxid);
+      } catch (_) {
+        lockTx = null; // unreadable -> refused below (fail closed)
+      }
+      final refusal = _lockFinalityRefusal(lockTx, txid: rec.legTxid);
+      if (refusal != null) {
+        rec.detail = refusal.toString();
+        await LspBridgeStore.save(rec);
+        storeLog('bridge resume: id=${rec.id} state=claiming - lock refused, NOT claiming (kept persisted): '
+            '${rec.detail}');
         return rec;
       }
       try {

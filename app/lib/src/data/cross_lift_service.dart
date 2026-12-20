@@ -2,6 +2,7 @@ import '../rust/api.dart' as core;
 import 'cross_courier.dart';
 import 'cross_terms.dart';
 import 'seqob_client.dart' show CrossOffer;
+import 'swap_lock_finality.dart';
 import 'xchain_swap_service.dart';
 import 'xr_swap_service.dart' show XrSwapService;
 
@@ -49,7 +50,8 @@ class CrossLiftService {
   /// After the user confirms [quote], lock the BTC leg and drive the swap to settlement over the courier.
   /// Fund-safety (all reused from the /dex HTLC path): the taker's BTC is ALWAYS refundable after T_btc;
   /// the secret is revealed only once the maker's SEQ leg passes verifyLeg (value + script byte-match) +
-  /// the anchor gate + the T_seq refund-race guard. On any post-lock failure the BTC is recoverable.
+  /// the on-chain binding, its finality included (nLockTime 0, no input signalling replacement: ambra#291)
+  /// + the anchor gate + the T_seq refund-race guard. On any post-lock failure the BTC is recoverable.
   /// Progress via [onStep].
   static Future<XchainSwapRecord> lockAndSettle(CrossLiftQuote quote, {void Function(String)? onStep}) async {
     final courier = quote.courier;
@@ -121,8 +123,14 @@ class CrossLiftService {
         }
         try {
           ev = await XchainSwapService.checkAnchor(rec);
+        } on SwapLockRefused catch (e) {
+          // TERMINAL (ambra#291): the maker's asset lock signals replacement or carries a locktime, so a
+          // Bitcoin reorganisation of its anchor block would let the maker replace it after our claim
+          // revealed the secret. No amount of waiting fixes a txid: stop, tell the maker, keep the secret.
+          await courier.fail('seq_leg_not_final', e.reason);
+          throw XchainSwapService.lockRefused(rec, e);
         } catch (_) {
-          ev = null; // transient / not-yet-confirmed — wait and retry
+          ev = null; // transient / not-yet-confirmed / not yet readable — wait and retry
         }
         if (ev != null && ev.ok) break;
         step('Waiting for the asset block to confirm and anchor to Bitcoin…');

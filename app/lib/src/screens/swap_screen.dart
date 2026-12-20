@@ -4472,7 +4472,9 @@ Future<String> _executeRestPost({
 
   onStatus?.call('Funding the order on-chain…');
   final fa = feeAssetParam(feeAsset, feeRate);
-  final pset = await core.buildSendTx(
+  // FINAL (ambra#291, as the web wallet's fundCovenant): a taker fills this lock, so it never signals
+  // replacement and carries no locktime — this wallet cannot replace it after a Bitcoin reorganisation.
+  final pset = await core.buildSwapLockTx(
     mnemonic: mnemonic,
     esploraUrl: Backend.esplora,
     recipients: [

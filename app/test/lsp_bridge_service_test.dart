@@ -12,6 +12,11 @@
 //   4. CLAIM-WINDOW GATE REFUSAL — the driver refuses to claim (never reveals P) when the window has
 //      closed after the hold was paid (record stays resumable, NEVER dropped), and the resume re-claim
 //      is gated the same way (the web claimWindowGate:true twin).
+//   5. LOCK FINALITY (ambra#291) — a funding lock that signals replacement or carries a locktime is
+//      refused BEFORE the anchor wait and the claim that reveals P (record stays resumable, NEVER
+//      dropped); one that cannot be read whole fails closed the same way; a final one settles. A
+//      persisted `claiming` record (possibly saved before the check existed) re-reads the lock and
+//      refuses it the same way BEFORE its re-claim.
 //
 //   cd app && flutter test test/lsp_bridge_service_test.dart
 
@@ -24,6 +29,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ambra/src/data/lsp_bridge_service.dart';
 import 'package:ambra/src/data/lsp_client.dart';
 import 'package:ambra/src/data/seqob_client.dart' show CrossOffer;
+import 'package:ambra/src/data/swap_lock_finality.dart';
 import 'package:ambra/src/rust/api.dart' as core;
 
 const MethodChannel _channel = MethodChannel('plugins.it_nomads.com/flutter_secure_storage');
@@ -108,7 +114,10 @@ class _FakeChain implements BridgeChain {
       const core.SeqHtlcInfo(redeemScriptHex: kRedeem, p2ShAddress: 'addr', p2ShSpkHex: kSpk);
 
   @override
-  Future<Map<String, dynamic>?> seqTx(String txid) async => tx;
+  Future<Map<String, dynamic>?> seqTx(String txid) async {
+    order.add('tx');
+    return tx;
+  }
 
   @override
   Future<int> seqTipHeight() async {
@@ -194,6 +203,13 @@ _FakeChain _happyChain() {
   };
   c.holdBody = {'node_id': '03${'ff' * 32}', 'payment_hash': kHashH, 'amount_msat': 5000000, 'hold_min_final_cltv': 144};
   c.tx = {
+    'txid': kLegTxid,
+    // A final lock (ambra#291): no locktime, no input signalling replacement.
+    'locktime': 0,
+    'vin': [
+      {'txid': 'cc' * 32, 'vout': 0, 'sequence': 0xfffffffe},
+      {'txid': 'cc' * 32, 'vout': 1, 'sequence': 0xffffffff},
+    ],
     'vout': [
       {'scriptpubkey': kSpk, 'value': 1000, 'asset': kAsset}
     ]
@@ -432,6 +448,156 @@ void main() {
       final out = await LspBridgeService.resume();
       expect(out, isNull);
       expect(await LspBridgeStore.load(), isNull);
+    });
+  });
+
+  group('lock finality (ambra#291): never reveal P against a lock that is not final', () {
+    Map<String, dynamic> lock({Object? locktime = 0, List<Object?> sequences = const [0xffffffff]}) => {
+          'txid': kLegTxid,
+          'locktime': locktime,
+          'vin': [
+            for (final s in sequences) {'txid': 'cc' * 32, 'vout': 0, 'sequence': ?s}
+          ],
+          'vout': [
+            {'scriptpubkey': kSpk, 'value': 1000, 'asset': kAsset}
+          ],
+        };
+
+    Future<void> expectRefusedBeforeClaim(Map<String, dynamic> tx, Matcher error) async {
+      _FakeSecureStorage().install();
+      final c = _happyChain()..tx = tx;
+      LspBridgeService.chain = c;
+      await expectLater(LspBridgeService.buy(_offer()), throwsA(error));
+      expect(c.payHashCalls, 1); // the hold was already paid (held, never captured)...
+      expect(c.claimCalls, 0); // ...but P was NOT revealed
+      expect(c.order, isNot(contains('anchor'))); // refused before the anchor wait
+      final rec = await LspBridgeStore.load();
+      expect(rec, isNotNull);
+      expect(rec!.state, BridgeState.held); // post-hold: NEVER dropped; the hold expires back no-loss
+      expect(rec.terminal, isFalse);
+      expect(rec.seqClaimTxid, isEmpty);
+    }
+
+    test('an input signalling replacement is refused before the claim', () async {
+      for (final seqs in [
+        [0xfffffffd],
+        [0],
+        [0xffffffff, 0xfffffffd],
+      ]) {
+        await expectRefusedBeforeClaim(
+            lock(sequences: seqs),
+            isA<SwapLockRefused>()
+                .having((e) => e.reason, 'reason', contains('signals replacement'))
+                .having((e) => e.message, 'message', contains(kBridgeLockRefusedOutcome)));
+      }
+    });
+
+    test('a locktime is refused before the claim', () async {
+      await expectRefusedBeforeClaim(
+          lock(locktime: 300000), isA<SwapLockRefused>().having((e) => e.reason, 'reason', contains('locktime')));
+    });
+
+    test('a lock that cannot be read whole fails closed before the claim', () async {
+      for (final tx in [
+        lock()..remove('vin'),
+        lock(sequences: const []),
+        lock(sequences: [null]),
+        lock()..remove('locktime'),
+        lock(locktime: 'soon'),
+      ]) {
+        await expectRefusedBeforeClaim(tx, isA<SwapLockUnreadable>());
+      }
+    });
+
+    test('0xfffffffe and 0xffffffff inputs with no locktime: final, settled', () async {
+      for (final seqs in [
+        [0xfffffffe],
+        [0xffffffff],
+        [0xfffffffe, 0xffffffff],
+      ]) {
+        _FakeSecureStorage().install();
+        final c = _happyChain()..tx = lock(sequences: seqs);
+        LspBridgeService.chain = c;
+        final rec = await LspBridgeService.buy(_offer());
+        expect(rec.state, BridgeState.settled, reason: '$seqs');
+        expect(c.claimCalls, 1);
+      }
+    });
+
+    // A `claiming` record persisted before this check existed: the leg is bound, P is still ours, and
+    // the resume's re-claim is what reveals it — so the lock is re-read and judged BEFORE claimSeq.
+    Future<LspBridgeRecord?> resumeClaiming(_FakeChain c) async {
+      _FakeSecureStorage().install();
+      LspBridgeService.chain = c;
+      await LspBridgeStore.save(_record(state: BridgeState.claiming)
+        ..legTxid = kLegTxid
+        ..legVout = 0
+        ..legRedeem = kRedeem);
+      return LspBridgeService.resume();
+    }
+
+    Future<void> expectClaimingRefused(Map<String, dynamic>? tx, Matcher detail) async {
+      final c = _happyChain()..tx = tx; // the window is wide open: only finality can refuse
+      final out = await resumeClaiming(c);
+      expect(c.order, contains('tx'), reason: 'the lock was re-read');
+      expect(c.claimCalls, 0, reason: 'P must not be revealed against $tx');
+      expect(c.order, isNot(contains('claim')));
+      expect(out, isNotNull);
+      expect(out!.state, BridgeState.claiming); // kept, never dropped; the hold expires back no-loss
+      expect(out.terminal, isFalse);
+      expect(out.seqClaimTxid, isEmpty);
+      expect(out.detail, detail);
+      final disk = await LspBridgeStore.load(id: out.id);
+      expect(disk!.state, BridgeState.claiming);
+      expect(disk.detail, out.detail);
+    }
+
+    test('resume of a claiming record refuses an RBF-signalling lock BEFORE claimSeq', () async {
+      for (final seqs in [
+        [0xfffffffd],
+        [0],
+        [0xffffffff, 0xfffffffd],
+      ]) {
+        await expectClaimingRefused(
+            lock(sequences: seqs),
+            allOf(contains('not final'), contains('signals replacement'), contains(kBridgeLockRefusedOutcome)));
+      }
+    });
+
+    test('resume of a claiming record refuses a lock with a locktime BEFORE claimSeq', () async {
+      await expectClaimingRefused(lock(locktime: 1), allOf(contains('not final'), contains('locktime (1)')));
+      await expectClaimingRefused(lock(locktime: 300000), contains('locktime (300000)'));
+    });
+
+    test('resume of a claiming record fails closed on an unreadable lock BEFORE claimSeq', () async {
+      for (final tx in <Map<String, dynamic>?>[
+        null, // explorer unreachable
+        lock()..remove('vin'),
+        lock()..['txid'] = 'ef' * 32, // not the leg's transaction
+        lock(locktime: '0'), // a string is not the integer the explorer serves
+      ]) {
+        await expectClaimingRefused(tx, contains('Could not confirm'));
+      }
+    });
+
+    test('resume of a claiming record with a final lock re-reads it, then claims', () async {
+      final c = _happyChain()..tx = lock(sequences: [0xfffffffe, 0xffffffff]);
+      final out = await resumeClaiming(c);
+      expect(c.claimCalls, 1);
+      expect(c.order.indexOf('tx'), lessThan(c.order.indexOf('claim')));
+      expect(out!.state, BridgeState.settled);
+    });
+
+    test('resume of a held record refuses the same lock (the verdict is the txid\'s)', () async {
+      _FakeSecureStorage().install();
+      final c = _happyChain()..tx = lock(sequences: [0xfffffffd]);
+      LspBridgeService.chain = c;
+      await LspBridgeStore.save(_record(state: BridgeState.held));
+      final out = await LspBridgeService.resume();
+      expect(c.claimCalls, 0);
+      expect(out, isNotNull);
+      expect(out!.state, BridgeState.held); // kept, never dropped
+      expect(out.detail, contains('not final'));
     });
   });
 }

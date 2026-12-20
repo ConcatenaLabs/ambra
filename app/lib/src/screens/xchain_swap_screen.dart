@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../data/config.dart';
 import '../data/format.dart';
+import '../data/swap_lock_finality.dart';
 import '../data/trade_receipts.dart';
 import '../data/xchain_swap_service.dart';
 import '../rust/api.dart' as core;
@@ -161,6 +162,9 @@ class _XchainSwapScreenState extends State<XchainSwapScreen> {
     try {
       final ev = await XchainSwapService.checkAnchor(_rec!);
       if (mounted) setState(() => _anchor = ev);
+    } on SwapLockRefused catch (e) {
+      // The maker's lock is not final (ambra#291): the claim stays off for good, so say why.
+      if (mounted) setState(() => _error = XchainSwapService.lockRefused(_rec!, e).message);
     } catch (_) {}
   }
 

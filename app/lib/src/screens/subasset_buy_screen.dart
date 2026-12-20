@@ -166,7 +166,7 @@ class _SubassetBuyScreenState extends State<SubassetBuyScreen> {
       // Affordability pre-check (BTC shape only): funding the BTC HTLC needs the locked amount PLUS an
       // on-chain miner fee, so require a little headroom. Block here (nothing has moved yet) instead of
       // failing later at fund/btcPrepare. Best-effort: skip when the BTC balance isn't known yet. The
-      // quote shape has no cached quote-asset balance here; its buildSendTx fails closed BEFORE any
+      // quote shape has no cached quote-asset balance here; its buildSwapLockTx fails closed BEFORE any
       // broadcast on insufficient funds. No money moved, so discard the secretReady stub before bailing.
       if (widget.quoteAsset == null) {
         final bal = BigInt.tryParse(BtcState.instance.last?.balanceSats ?? '');

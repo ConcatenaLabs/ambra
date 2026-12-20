@@ -1674,7 +1674,8 @@ pub fn validate_address(address: String) -> Result<()> {
 /// Build an UNSIGNED send PSET (base64). Syncs first so the wallet has utxos.
 /// `fee_asset` pays the fee in any accepted asset at the EXACT published rate
 /// (never fabricated); `fee_rate_sat_kvb` None = builder default. RBF is on by
-/// default (so a stuck tx can be bump/CPFP-rescued later).
+/// default (so a stuck tx can be bump/CPFP-rescued later). A swap lock is built
+/// by [`build_swap_lock_tx`] instead, which never signals replacement.
 pub fn build_send_tx(
     mnemonic: String,
     esplora_url: String,
@@ -1682,31 +1683,134 @@ pub fn build_send_tx(
     fee_rate_sat_kvb: Option<f32>,
     fee_asset: Option<FeeAsset>,
 ) -> Result<String> {
+    check_recipients(&recipients)?;
+    with_synced_wollet(&mnemonic, &esplora_url, |wollet| {
+        send_on(wollet, &recipients, fee_rate_sat_kvb, fee_asset.as_ref(), true)
+    })
+}
+
+/// Build an UNSIGNED PSET (base64) for one of the wallet's own LOCKS: a swap HTLC
+/// the other side claims with the secret, or a resting order's covenant. The same
+/// send as [`build_send_tx`], but FINAL: no input signals replacement (every
+/// nSequence is 0xffffffff) and nLockTime is 0.
+///
+/// Why (ambra#291, seqdex#155): a Sequentia block rests on a Bitcoin anchor. When
+/// Bitcoin reorganises that anchor block the Sequentia block goes with it, and its
+/// transactions return to the mempool. A lock that signals replacement (BIP125) can
+/// then be replaced by this wallet in every honest mempool, dropping the claim of a
+/// counterparty that has already revealed its secret or paid, so this wallet would
+/// keep both coins. Sending the lock final takes that option away from this wallet,
+/// and a buyer that refuses replaceable locks (as this wallet does, see the app's
+/// swap_lock_finality.dart) accepts it. The built PSET is checked before it is
+/// returned, so a builder whose defaults change fails closed rather than sending a
+/// replaceable lock. The PSET carries a mark that it is a swap lock, so
+/// [`finalize_and_broadcast`] checks the finalized transaction again and refuses to
+/// send it unless it is still final. A stuck lock is still sped up by a child (CPFP).
+pub fn build_swap_lock_tx(
+    mnemonic: String,
+    esplora_url: String,
+    recipients: Vec<Recipient>,
+    fee_rate_sat_kvb: Option<f32>,
+    fee_asset: Option<FeeAsset>,
+) -> Result<String> {
+    check_recipients(&recipients)?;
+    with_synced_wollet(&mnemonic, &esplora_url, |wollet| {
+        swap_lock_on(wollet, &recipients, fee_rate_sat_kvb, fee_asset.as_ref())
+    })
+}
+
+fn check_recipients(recipients: &[Recipient]) -> Result<()> {
     if recipients.is_empty() {
         return Err(err("add at least one recipient".to_string()));
     }
     if recipients.iter().any(|r| r.satoshi == 0) {
         return Err(err("amount must be greater than zero".to_string()));
     }
-    with_synced_wollet(&mnemonic, &esplora_url, |wollet| {
-        // Parse recipients with the SEQUENTIA address params so foreign-network
-        // addresses (Liquid ex1/lq1, Elements ert1, …) are REJECTED; `from_str`
-        // would happily accept them and we'd broadcast funds to an unrecoverable
-        // foreign script.
-        let params = crate::sequentia_testnet().address_params();
-        let mut b = TxBuilder::new(crate::sequentia_testnet());
-        for r in &recipients {
-            let address = Address::parse_with_params(&r.address, params).map_err(rerr)?;
-            let asset = AssetId::from_str(&r.asset_id).map_err(rerr)?;
-            // Sequentia defaults to explicit (tb1) recipients; confidential
-            // (tsqb1) go through the blinded path.
-            b = if address.blinding_pubkey.is_some() {
-                b.add_recipient(&address, r.satoshi, asset).map_err(rerr)?
-            } else {
-                b.add_explicit_recipient(&address, r.satoshi, asset).map_err(rerr)?
-            };
-        }
-        apply_fee_and_finish(b, wollet, fee_rate_sat_kvb, fee_asset.as_ref())
+    Ok(())
+}
+
+/// The send of [`build_send_tx`] on an already-synced wallet; `replaceable` says
+/// whether its inputs signal BIP125 replacement (SWK's default) or not.
+fn send_on(
+    wollet: &lwk_wollet::Wollet,
+    recipients: &[Recipient],
+    fee_rate_sat_kvb: Option<f32>,
+    fee_asset: Option<&FeeAsset>,
+    replaceable: bool,
+) -> Result<String> {
+    // Parse recipients with the SEQUENTIA address params so foreign-network
+    // addresses (Liquid ex1/lq1, Elements ert1, …) are REJECTED; `from_str`
+    // would happily accept them and we'd broadcast funds to an unrecoverable
+    // foreign script.
+    let params = crate::sequentia_testnet().address_params();
+    let mut b = TxBuilder::new(crate::sequentia_testnet()).enable_rbf(replaceable);
+    for r in recipients {
+        let address = Address::parse_with_params(&r.address, params).map_err(rerr)?;
+        let asset = AssetId::from_str(&r.asset_id).map_err(rerr)?;
+        // Sequentia defaults to explicit (tb1) recipients; confidential
+        // (tsqb1) go through the blinded path.
+        b = if address.blinding_pubkey.is_some() {
+            b.add_recipient(&address, r.satoshi, asset).map_err(rerr)?
+        } else {
+            b.add_explicit_recipient(&address, r.satoshi, asset).map_err(rerr)?
+        };
+    }
+    apply_fee_and_finish(b, wollet, fee_rate_sat_kvb, fee_asset)
+}
+
+/// The lock of [`build_swap_lock_tx`] on an already-synced wallet: built with
+/// replacement off, then checked final before it is handed back.
+fn swap_lock_on(
+    wollet: &lwk_wollet::Wollet,
+    recipients: &[Recipient],
+    fee_rate_sat_kvb: Option<f32>,
+    fee_asset: Option<&FeeAsset>,
+) -> Result<String> {
+    let pset = send_on(wollet, recipients, fee_rate_sat_kvb, fee_asset, false)?;
+    let mut p = PartiallySignedTransaction::from_str(&pset).map_err(rerr)?;
+    let tx = p.extract_tx().map_err(rerr)?;
+    if let Some(why) = lock_not_final(&tx) {
+        return Err(err(format!("this swap lock would not be final ({why}), so it was not built")));
+    }
+    mark_swap_lock(&mut p);
+    Ok(p.to_string())
+}
+
+/// The PSET global (BIP174 proprietary, prefix `ambra`) that marks a PSET as one of
+/// the wallet's own swap locks. It rides through signing into [`finalize_signed`],
+/// which then refuses to send the lock unless the finalized transaction is final.
+/// It is never part of the transaction that is broadcast.
+fn swap_lock_mark() -> lwk_wollet::elements::pset::raw::ProprietaryKey {
+    lwk_wollet::elements::pset::raw::ProprietaryKey { prefix: b"ambra".to_vec(), subtype: 0x01, key: vec![] }
+}
+
+fn mark_swap_lock(p: &mut PartiallySignedTransaction) {
+    p.global.proprietary.insert(swap_lock_mark(), vec![1]);
+}
+
+fn is_swap_lock(p: &PartiallySignedTransaction) -> bool {
+    p.global.proprietary.contains_key(&swap_lock_mark())
+}
+
+/// The least nSequence that signals neither BIP125 replacement nor a relative
+/// lock (BIP68's disable flag is set from 0x80000000 up).
+const NON_REPLACEABLE_SEQUENCE: u32 = 0xffff_fffe;
+
+/// Why `tx` is not a final lock, or `None` when it is: nLockTime 0, at least one
+/// input, and every input's nSequence at least [`NON_REPLACEABLE_SEQUENCE`]. The
+/// same rule the app's buyers apply to the other side's lock.
+fn lock_not_final(tx: &lwk_wollet::elements::Transaction) -> Option<String> {
+    let locktime = tx.lock_time.to_consensus_u32();
+    if locktime != 0 {
+        return Some(format!("it carries a locktime ({locktime})"));
+    }
+    if tx.input.is_empty() {
+        return Some("it has no inputs".to_string());
+    }
+    tx.input.iter().enumerate().find_map(|(i, input)| {
+        let sequence = input.sequence.to_consensus_u32();
+        (sequence < NON_REPLACEABLE_SEQUENCE)
+            .then(|| format!("its input {i} signals replacement (sequence {sequence:#010x})"))
     })
 }
 
@@ -1763,15 +1867,30 @@ pub fn sign_pset(mnemonic: String, pset: String) -> Result<String> {
 }
 
 /// Finalize a signed PSET into a transaction and broadcast it. Returns the txid.
+/// A swap lock ([`build_swap_lock_tx`]) is sent only if it is still final.
 pub fn finalize_and_broadcast(mnemonic: String, esplora_url: String, pset: String) -> Result<String> {
-    let descriptor = crate::descriptor_from_mnemonic(&mnemonic).map_err(err)?;
-    let wollet = checked_wollet(&mnemonic, &descriptor)?;
-    let mut p = PartiallySignedTransaction::from_str(&pset).map_err(rerr)?;
-    let tx = wollet.finalize(&mut p).map_err(rerr)?;
+    let tx = finalize_signed(&mnemonic, &pset)?;
     let client = esplora_client(&esplora_url).map_err(rerr)?;
     let txid = client.broadcast(&tx).map_err(rerr)?;
     clear_scan_marks(); // spent UTXOs changed; make the next sync actually rescan
     Ok(txid.to_string())
+}
+
+/// The transaction [`finalize_and_broadcast`] sends: the signed PSET finalized by
+/// the wallet of `mnemonic`. A PSET marked as a swap lock is refused here, before
+/// anything is sent, when its finalized transaction is not final (ambra#291).
+fn finalize_signed(mnemonic: &str, pset: &str) -> Result<lwk_wollet::elements::Transaction> {
+    let descriptor = crate::descriptor_from_mnemonic(mnemonic).map_err(err)?;
+    let wollet = checked_wollet(mnemonic, &descriptor)?;
+    let mut p = PartiallySignedTransaction::from_str(pset).map_err(rerr)?;
+    let swap_lock = is_swap_lock(&p);
+    let tx = wollet.finalize(&mut p).map_err(rerr)?;
+    if swap_lock {
+        if let Some(why) = lock_not_final(&tx) {
+            return Err(err(format!("this swap lock is not final ({why}), so it was not sent")));
+        }
+    }
+    Ok(tx)
 }
 
 /// A signed per-asset delta on a transaction (atoms as a string; may be negative).
@@ -2094,6 +2213,7 @@ pub fn build_rbf_bump_tx(
     with_synced_wollet(&mnemonic, &esplora_url, |wollet| {
         let id = Txid::from_str(&txid).map_err(rerr)?;
         refuse_pool_step(&mnemonic, wollet, &id)?;
+        refuse_final(wollet, &id)?;
         let b = wollet.bump_fee_of(id).map_err(rerr)?;
         apply_fee_and_finish(b, wollet, Some(fee_rate_sat_kvb), fee_asset.as_ref())
     })
@@ -2115,6 +2235,7 @@ pub fn build_rbf_replace_tx(
     with_synced_wollet(&mnemonic, &esplora_url, |wollet| {
         let id = Txid::from_str(&txid).map_err(rerr)?;
         refuse_pool_step(&mnemonic, wollet, &id)?;
+        refuse_final(wollet, &id)?;
         let mut b = wollet.replace_tx_of(id).map_err(rerr)?;
         let params = crate::sequentia_testnet().address_params();
         for r in &new_recipients {
@@ -2656,6 +2777,26 @@ fn refuse_pool_step(mnemonic: &str, wollet: &lwk_wollet::Wollet, txid: &Txid) ->
     let controller = crate::staking::public_bytes(&crate::staking::staker_secret(mnemonic)?);
     if crate::staking::pool_steps_in(wollet, &controller)?.contains(txid) {
         return Err(crate::staking::refusal(crate::staking::POOL_STEP_NOT_REPLACED));
+    }
+    Ok(())
+}
+
+/// What the wallet says when asked to replace a transaction that does not signal replacement.
+const FINAL_NOT_REPLACED: &str = "This transaction was sent final, as every swap lock is, so the network \
+does not let it be replaced. Speed it up with a child payment instead.";
+
+/// Refuse to replace (bump or rewrite) a transaction held by the wallet none of whose inputs signals
+/// BIP125 replacement: a node holding it refuses any replacement, so say why before building one. The
+/// wallet's own swap locks are sent so ([`build_swap_lock_tx`]); a child (CPFP) still speeds them up.
+fn refuse_final(wollet: &lwk_wollet::Wollet, txid: &Txid) -> Result<()> {
+    let held = wollet.transactions().map_err(rerr)?;
+    let final_tx = held.iter().any(|t| {
+        t.txid == *txid
+            && !t.tx.input.is_empty()
+            && t.tx.input.iter().all(|i| i.sequence.to_consensus_u32() >= NON_REPLACEABLE_SEQUENCE)
+    });
+    if final_tx {
+        return Err(err(FINAL_NOT_REPLACED.to_string()));
     }
     Ok(())
 }
@@ -3886,6 +4027,272 @@ mod covenant_byte_order_tests {
         assert_eq!(offer["covenant"]["asset_a"], rev_hex(USDX));
         assert_eq!(offer["covenant"]["asset_b"], rev_hex(EURX));
         assert_eq!(offer["pair"]["base_asset"], USDX);
+    }
+}
+
+#[cfg(test)]
+mod swap_lock_tests {
+    //! ambra#291: the wallet's own swap locks are final (nLockTime 0, every input's nSequence at
+    //! least 0xfffffffe), built offline on a wallet holding coins no block has taken yet.
+    use super::*;
+    use lwk_wollet::elements::hashes::Hash;
+    use lwk_wollet::elements::{confidential, LockTime, OutPoint, Script, Sequence, Transaction, TxIn, TxOut, TxOutWitness};
+
+    const WORDS: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    const COIN: u64 = 6_000_000;
+
+    fn policy() -> AssetId {
+        *crate::sequentia_testnet().policy_asset()
+    }
+
+    /// A transaction spending `from` (each with `sequence`) into explicit policy-asset outputs.
+    fn tx_of(from: &[(OutPoint, Sequence)], outs: Vec<(u64, Script)>, lock_time: LockTime) -> Transaction {
+        Transaction {
+            version: 2,
+            lock_time,
+            input: from
+                .iter()
+                .map(|(o, s)| TxIn { previous_output: *o, sequence: *s, ..Default::default() })
+                .collect(),
+            output: outs
+                .into_iter()
+                .map(|(value, spk)| TxOut {
+                    asset: confidential::Asset::Explicit(policy()),
+                    value: confidential::Value::Explicit(value),
+                    nonce: confidential::Nonce::Null,
+                    script_pubkey: spk,
+                    witness: TxOutWitness::default(),
+                })
+                .collect(),
+        }
+    }
+
+    /// The wallet as the app builds it, holding `coins` explicit tSEQ coins of [`COIN`] each at its
+    /// first address, each in its own transaction no block has taken yet.
+    fn wallet_with_coins(coins: u32) -> lwk_wollet::Wollet {
+        wallet_of(WORDS, coins)
+    }
+
+    /// [`wallet_with_coins`] for the phrase `words`.
+    fn wallet_of(words: &str, coins: u32) -> lwk_wollet::Wollet {
+        let descriptor = crate::descriptor_from_mnemonic(words).unwrap();
+        let mut w = checked_wollet(words, &descriptor).unwrap();
+        let first = w.address(Some(0)).unwrap().address().script_pubkey();
+        let n = lwk_wollet::bitcoin::bip32::ChildNumber::from_normal_idx(0).unwrap();
+        w.apply_update(lwk_wollet::Update {
+            version: 4,
+            wollet_status: w.status(),
+            new_txs: lwk_wollet::DownloadTxResult::default(),
+            txid_height_new: vec![],
+            txid_height_delete: vec![],
+            timestamps: vec![],
+            scripts_with_blinding_pubkey: vec![(lwk_wollet::Chain::External, n, first.clone(), None)],
+            tip: lwk_wollet::elements::BlockHeader {
+                version: 0,
+                prev_blockhash: lwk_wollet::elements::BlockHash::all_zeros(),
+                merkle_root: lwk_wollet::elements::TxMerkleNode::all_zeros(),
+                time: 0,
+                height: 0,
+                ext: lwk_wollet::elements::BlockExtData::default(),
+                bitcoin_anchor: Some((0, lwk_wollet::elements::BlockHash::all_zeros())),
+            },
+            unspent: vec![],
+            last_unused: lwk_wollet::clients::LastUnused::default(),
+        })
+        .unwrap();
+        for vout in 0..coins {
+            let from = OutPoint::new(lwk_wollet::elements::Txid::all_zeros(), 100 + vout);
+            let funding = tx_of(&[(from, Sequence::MAX)], vec![(COIN, first.clone())], LockTime::ZERO);
+            w.apply_transaction(funding).unwrap();
+        }
+        w
+    }
+
+    /// A reverse swap's asset HTLC address, the lock the wallet funds for the other side to claim.
+    fn htlc_address() -> String {
+        let maker = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798".to_string();
+        xchain_seq_htlc_reverse(WORDS.to_string(), "11".repeat(32), maker, 200_000).unwrap().p2sh_address
+    }
+
+    fn lock_to(atoms: u64) -> Vec<Recipient> {
+        vec![Recipient { address: htlc_address(), asset_id: policy().to_string(), satoshi: atoms }]
+    }
+
+    fn fee() -> FeeAsset {
+        FeeAsset { asset_id: policy().to_string(), rate: 100_000_000 }
+    }
+
+    fn unsigned(pset: &str) -> Transaction {
+        PartiallySignedTransaction::from_str(pset).unwrap().extract_tx().unwrap()
+    }
+
+    fn assert_final(tx: &Transaction) {
+        assert_eq!(tx.lock_time.to_consensus_u32(), 0, "a swap lock carries no locktime");
+        assert!(!tx.input.is_empty());
+        for (i, input) in tx.input.iter().enumerate() {
+            let s = input.sequence.to_consensus_u32();
+            assert!(s >= 0xffff_fffe, "input {i} of a swap lock signals replacement: {s:#010x}");
+        }
+        assert_eq!(lock_not_final(tx), None);
+    }
+
+    #[test]
+    fn a_swap_lock_is_final_where_a_send_signals_replacement() {
+        let w = wallet_with_coins(1);
+        let lock = unsigned(&swap_lock_on(&w, &lock_to(1_000_000), None, Some(&fee())).unwrap());
+        assert_eq!(lock.input.len(), 1);
+        assert_final(&lock);
+        // The output the other side claims is there, in the clear.
+        let htlc = Address::parse_with_params(&htlc_address(), crate::sequentia_testnet().address_params())
+            .unwrap()
+            .script_pubkey();
+        assert!(lock.output.iter().any(|o| o.script_pubkey == htlc && o.value.explicit() == Some(1_000_000)));
+
+        // The same payment as an ordinary send still signals replacement (SWK's default), so the
+        // check above tells the two builds apart.
+        let send = unsigned(&send_on(&w, &lock_to(1_000_000), None, Some(&fee()), true).unwrap());
+        assert!(send.input.iter().all(|i| i.sequence == Sequence::ENABLE_RBF_NO_LOCKTIME));
+        assert!(lock_not_final(&send).unwrap().contains("signals replacement"));
+    }
+
+    #[test]
+    fn a_swap_lock_spending_several_coins_is_final_on_every_input() {
+        let w = wallet_with_coins(3);
+        // More than any one coin holds, so the lock spends at least two.
+        let lock = unsigned(&swap_lock_on(&w, &lock_to(COIN + COIN / 2), None, Some(&fee())).unwrap());
+        assert!(lock.input.len() >= 2, "{} inputs", lock.input.len());
+        assert_final(&lock);
+        // And with the builder's default fee (no fee asset given).
+        let lock = unsigned(&swap_lock_on(&w, &lock_to(COIN + COIN / 2), None, None).unwrap());
+        assert!(lock.input.len() >= 2);
+        assert_final(&lock);
+    }
+
+    #[test]
+    fn a_lock_is_final_only_with_no_locktime_and_no_replaceable_input() {
+        let o = |v| OutPoint::new(lwk_wollet::elements::Txid::all_zeros(), v);
+        let out = || vec![(1_000, Script::new())];
+        let final_seqs = [Sequence(0xffff_fffe), Sequence::MAX];
+        assert_eq!(lock_not_final(&tx_of(&[(o(0), final_seqs[0]), (o(1), final_seqs[1])], out(), LockTime::ZERO)), None);
+        for s in [Sequence(0xffff_fffd), Sequence(0), Sequence(0x8000_0000), Sequence(0xffff_fff0)] {
+            let why = lock_not_final(&tx_of(&[(o(0), Sequence::MAX), (o(1), s)], out(), LockTime::ZERO)).unwrap();
+            assert!(why.contains("input 1 signals replacement"), "{why}");
+        }
+        for lt in [1u32, 200_000, 500_000_000] {
+            let why = lock_not_final(&tx_of(&[(o(0), Sequence::MAX)], out(), LockTime::from_consensus(lt))).unwrap();
+            assert!(why.contains("locktime"), "{why}");
+        }
+        assert!(lock_not_final(&tx_of(&[], out(), LockTime::ZERO)).unwrap().contains("no inputs"));
+    }
+
+    #[test]
+    fn a_final_lock_is_refused_a_replacement_where_a_send_is_not() {
+        let mut w = wallet_with_coins(2);
+        let lock = unsigned(&swap_lock_on(&w, &lock_to(1_000_000), None, Some(&fee())).unwrap());
+        w.apply_transaction(lock.clone()).unwrap();
+        let send = unsigned(&send_on(&w, &lock_to(1_000_000), None, Some(&fee()), true).unwrap());
+        w.apply_transaction(send.clone()).unwrap();
+        // The lock cannot be replaced at a node, so a bump or rewrite of it is refused with words
+        // that say why and point at the child that still speeds it up.
+        let e = refuse_final(&w, &lock.txid()).unwrap_err().to_string();
+        assert!(e.contains("sent final") && e.contains("child payment"), "{e}");
+        // An ordinary send signals replacement and may still be bumped; a transaction the wallet
+        // does not hold is left to the builder.
+        refuse_final(&w, &send.txid()).unwrap();
+        refuse_final(&w, &Txid::all_zeros()).unwrap();
+    }
+
+    /// The phrase of the wallet only [`a_signed_finalized_swap_lock_is_final_as_broadcast`] keeps in
+    /// the shared wallet cache, so no other test's wallet is touched.
+    const KEPT_WORDS: &str = "letter advice cage absurd amount doctor acoustic avoid letter advice cage above";
+
+    /// An explorer no test reaches: a scan against it fails at once.
+    const AWAY: &str = "http://127.0.0.1:9";
+
+    /// The whole path the app takes for its own lock: `build_swap_lock_tx` (on the wallet it keeps,
+    /// seeded with coins and marked just scanned, so the away explorer is never asked), `sign_pset`,
+    /// then the finalization `finalize_and_broadcast` runs before it broadcasts. The transaction it
+    /// would broadcast is final: nLockTime 0 and every input's nSequence at least 0xfffffffe.
+    #[test]
+    fn a_signed_finalized_swap_lock_is_final_as_broadcast() {
+        let descriptor = crate::descriptor_from_mnemonic(KEPT_WORDS).unwrap();
+        wollet_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(descriptor.clone(), wallet_of(KEPT_WORDS, 3));
+        // One coin; several coins; and with the builder's default fee (no fee asset given).
+        for (atoms, with_fee_asset) in [(1_000_000, true), (COIN + COIN / 2, true), (COIN + COIN / 2, false)] {
+            mark_scanned(&descriptor);
+            let pset = build_swap_lock_tx(KEPT_WORDS.into(), AWAY.into(), lock_to(atoms), None, with_fee_asset.then(fee))
+                .unwrap_or_else(|e| panic!("build {atoms}: {e}"));
+            assert!(is_swap_lock(&PartiallySignedTransaction::from_str(&pset).unwrap()));
+            let signed = sign_pset(KEPT_WORDS.into(), pset.clone()).unwrap();
+            assert_ne!(signed, pset, "the signer signed the lock");
+            assert!(is_swap_lock(&PartiallySignedTransaction::from_str(&signed).unwrap()), "the mark survives signing");
+
+            let tx = finalize_signed(KEPT_WORDS, &signed).unwrap_or_else(|e| panic!("finalize {atoms}: {e}"));
+            assert_eq!(tx.lock_time.to_consensus_u32(), 0, "the broadcast lock carries no locktime");
+            assert!(!tx.input.is_empty());
+            if atoms > COIN {
+                assert!(tx.input.len() >= 2, "{} inputs", tx.input.len());
+            }
+            for (i, input) in tx.input.iter().enumerate() {
+                let s = input.sequence.to_consensus_u32();
+                assert!(s >= 0xffff_fffe, "input {i} of the broadcast lock signals replacement: {s:#010x}");
+                assert!(!input.witness.script_witness.is_empty(), "input {i} is signed and finalized");
+            }
+            assert_final(&tx);
+            // Signing and finalizing changed no nSequence and no nLockTime: the txid commits to both.
+            assert_eq!(tx.txid(), unsigned(&pset).txid());
+            // The output the other side claims is there.
+            let htlc = Address::parse_with_params(&htlc_address(), crate::sequentia_testnet().address_params())
+                .unwrap()
+                .script_pubkey();
+            assert!(tx.output.iter().any(|o| o.script_pubkey == htlc && o.value.explicit() == Some(atoms)));
+        }
+        forget_scan(&descriptor);
+        wollet_cache().lock().unwrap_or_else(|e| e.into_inner()).remove(&descriptor);
+    }
+
+    /// The finalization before broadcast checks a swap lock again: one that is not final is refused
+    /// before anything is sent, whatever built it. An ordinary send (unmarked) finalizes as before.
+    #[test]
+    fn finalization_refuses_a_swap_lock_that_is_not_final_and_leaves_a_send_alone() {
+        let w = wallet_with_coins(1);
+        let send = send_on(&w, &lock_to(1_000_000), None, Some(&fee()), true).unwrap();
+        assert!(!is_swap_lock(&PartiallySignedTransaction::from_str(&send).unwrap()));
+        let tx = finalize_signed(WORDS, &sign_pset(WORDS.into(), send.clone()).unwrap()).unwrap();
+        assert!(lock_not_final(&tx).unwrap().contains("signals replacement"), "a send still signals replacement");
+
+        // The same replaceable send, marked as a swap lock.
+        let mut p = PartiallySignedTransaction::from_str(&send).unwrap();
+        mark_swap_lock(&mut p);
+        let signed = sign_pset(WORDS.into(), p.to_string()).unwrap();
+        let e = finalize_signed(WORDS, &signed).unwrap_err().to_string();
+        assert!(e.contains("not final") && e.contains("signals replacement") && e.contains("not sent"), "{e}");
+        // finalize_and_broadcast refuses it before the explorer is asked (it is away: an attempt to
+        // broadcast would fail with other words).
+        let e = finalize_and_broadcast(WORDS.into(), AWAY.into(), signed).unwrap_err().to_string();
+        assert!(e.contains("not final") && e.contains("not sent"), "{e}");
+
+        // A final lock given a locktime after it was built, still marked.
+        let mut p =
+            PartiallySignedTransaction::from_str(&swap_lock_on(&w, &lock_to(1_000_000), None, Some(&fee())).unwrap())
+                .unwrap();
+        assert!(is_swap_lock(&p));
+        p.global.tx_data.fallback_locktime = Some(LockTime::from_consensus(200_000));
+        let signed = sign_pset(WORDS.into(), p.to_string()).unwrap();
+        let e = finalize_signed(WORDS, &signed).unwrap_err().to_string();
+        assert!(e.contains("locktime (200000)") && e.contains("not sent"), "{e}");
+    }
+
+    #[test]
+    fn a_swap_lock_with_no_recipient_or_nothing_to_lock_is_refused_before_any_scan() {
+        // Refused before the wallet is synced, so the unreachable explorer is never asked.
+        let e = build_swap_lock_tx(WORDS.into(), "http://127.0.0.1:9".into(), vec![], None, None).unwrap_err();
+        assert!(e.to_string().contains("recipient"), "{e}");
+        let e = build_swap_lock_tx(WORDS.into(), "http://127.0.0.1:9".into(), lock_to(0), None, None).unwrap_err();
+        assert!(e.to_string().contains("greater than zero"), "{e}");
     }
 }
 
