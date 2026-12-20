@@ -1185,15 +1185,13 @@ Android SDK with **NDK 29.0.14206865** (pinned in `app/android/app/build.gradle.
 gRPC protocol), and flutter_rust_bridge_codegen 2.12.0 (only needed if you change the
 core API).
 
-`ambra_core` consumes SWK and seqln **by relative path**: both checkouts must sit as
-siblings of the `ambra` repo (see `[patch.crates-io]` in `ambra_core/Cargo.toml`). The
-arca library comes from GitHub at the revision `ambra_core/Cargo.toml` pins, with its
-kit crates pointed at the same SWK checkout.
+`ambra_core` pins SWK and arca to Git revisions in `ambra_core/Cargo.toml`, with
+arca's kit crates redirected to the same SWK revision. Only seqln requires a
+sibling checkout through its relative path dependency.
 
 ```sh
 # 1. Sibling checkouts
 git clone https://github.com/ConcatenaLabs/ambra.git
-git clone -b sequentia https://github.com/ConcatenaLabs/SWK.git
 git clone -b sequentia-stable https://github.com/ConcatenaLabs/seqln.git
 
 # 2. Rust core (host build; also produces the cdylib the Flutter host tests load)
@@ -1263,7 +1261,7 @@ flutter_rust_bridge_codegen generate
 ```
 
 Codegen reads `ambra_core`'s Cargo metadata from `app/`, so any local
-`.cargo/config.toml` override for the `SWK`/`seqln` paths must live at the repository
+`.cargo/config.toml` override for the `seqln` path must live at the repository
 root rather than in `ambra_core/`. If metadata resolution fails, codegen still exits
 cleanly while writing `stem: 'UNKNOWN'` into `app/lib/src/rust/frb_generated.dart`
 (host tests still pass via `$AMBRA_CORE_LIB`, while the Android app crashes at startup

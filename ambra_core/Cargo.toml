@@ -59,7 +59,7 @@ base64 = "0.22"
 # unifies to one copy of each crypto crate. This is the phone equivalent of the
 # WASM signer the web wallet drives: api/signer.rs wraps it for Dart via FRB.
 # (Local-dev layout: seqln sits as a sibling of ambra, like SWK. Becomes a git
-# dep before CI, same as the lwk_* path patches below.)
+# dependency before CI.)
 seqln-signer = { path = "../../seqln/contrib/seqln-signer" }
 
 # Bitcoin (parent-chain testnet4) wallet: a small esplora client + raw P2WPKH tx
@@ -93,28 +93,21 @@ libc = "0.2"
 # The Bitcoin ark client (`src/ark_btc.rs`) is async: one runtime of its own.
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 
-# The lwk_* crates are the unpublished SWK fork and depend on each other (and on
-# `elements`) BY VERSION; these path patches redirect those to the local SWK
-# checkout, and critically point `elements` at SWK's vendored rust-elements that
-# can (de)serialize Sequentia's anchored block headers. (Local-dev layout: the
-# `ambra` repo sits as a sibling of `SWK`. This becomes a git dep before CI.)
+# The www host keeps the override source distinct from arca's SWK source.
+# Pin the wallet crates and vendored Sequentia elements to the same release.
 [patch.crates-io]
-lwk_common = { path = "../../SWK/lwk_common" }
-lwk_signer = { path = "../../SWK/lwk_signer" }
-lwk_wollet = { path = "../../SWK/lwk_wollet" }
-lwk_contracts = { path = "../../SWK/lwk_contracts" }
-elements   = { path = "../../SWK/rust-elements" }
-
-# The arca library names the kit's crates and `elements` from the kit's
-# repository; these point them at the same checkout as above, so the core
-# links one copy of each.
-[patch."https://github.com/ConcatenaLabs/SWK"]
-lwk_common = { path = "../../SWK/lwk_common" }
-lwk_signer = { path = "../../SWK/lwk_signer" }
-elements   = { path = "../../SWK/rust-elements" }
-
+lwk_common = { git = "https://www.github.com/ConcatenaLabs/SWK", rev = "83d3fb0c5198b027af81a9f82900df57837847d2" }
+lwk_signer = { git = "https://www.github.com/ConcatenaLabs/SWK", rev = "83d3fb0c5198b027af81a9f82900df57837847d2" }
+lwk_wollet = { git = "https://www.github.com/ConcatenaLabs/SWK", rev = "83d3fb0c5198b027af81a9f82900df57837847d2" }
+lwk_contracts = { git = "https://www.github.com/ConcatenaLabs/SWK", rev = "83d3fb0c5198b027af81a9f82900df57837847d2" }
+elements   = { git = "https://www.github.com/ConcatenaLabs/SWK", rev = "83d3fb0c5198b027af81a9f82900df57837847d2" }
 
 # Bark (`src/ark_btc.rs`) says what it does through `log`, as does the core itself, on every
 # target: on Android it goes to logcat, tagged `bark`, at info and above.
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.14"
+
+[patch."https://github.com/ConcatenaLabs/SWK"]
+lwk_common = { git = "https://www.github.com/ConcatenaLabs/SWK", rev = "83d3fb0c5198b027af81a9f82900df57837847d2" }
+lwk_signer = { git = "https://www.github.com/ConcatenaLabs/SWK", rev = "83d3fb0c5198b027af81a9f82900df57837847d2" }
+elements = { git = "https://www.github.com/ConcatenaLabs/SWK", rev = "83d3fb0c5198b027af81a9f82900df57837847d2" }

@@ -432,8 +432,8 @@ impl StakeChain {
             stake_csvs: vec![HEIGHT_CSV, TIME_CSV],
             unbond_depth: UNBOND_ANCHOR_DEPTH,
             statement_blocks: RECORD_STATEMENT_EXPIRY_BLOCKS,
-            // The testnet's `pos_stake_auth_height` (chainparams.cpp): off until a release sets it.
-            statements_from: crate::test_statements_from().unwrap_or(0),
+            // Public testnet stake authorization activation (Core v25.3.0).
+            statements_from: crate::test_statements_from().unwrap_or(265_500),
         }
     }
 
