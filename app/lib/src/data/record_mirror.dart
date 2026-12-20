@@ -55,7 +55,8 @@ class RecordMirror {
   }
 
   static String? ownerOfPhrase(String phrase) {
-    final p = phrase.trim();
+    // The same normal form onboarding and ambra_core use, so spacing and case never change the owner.
+    final p = phrase.trim().toLowerCase().split(RegExp(r'\s+')).join(' ');
     if (p.isEmpty) return null;
     return sha256.convert(utf8.encode('ambra.record-mirror.v1:$p')).toString();
   }
@@ -82,7 +83,10 @@ class RecordMirror {
     } catch (e) {
       err = e;
     }
-    if (s != null && s.isNotEmpty) return s;
+    if (s != null && s.isNotEmpty) {
+      await _backfill(s, valid);
+      return s;
+    }
     final m = await _copy(valid);
     if (m == null) {
       if (err != null) throw err;
@@ -98,6 +102,21 @@ class RecordMirror {
       }
     }
     return m;
+  }
+
+  /// A record that predates the copy (or whose copy is gone, stale or another wallet's) gets its copy now,
+  /// while the phrase is readable. Best effort: a healthy read never fails because of it.
+  Future<void> _backfill(String s, bool Function(String) valid) async {
+    try {
+      if (!valid(s)) return;
+      if (await _copy(valid) == s) return;
+      final owner = await _owner();
+      if (owner == null) return;
+      await target.write(key, jsonEncode({'v': 1, 'owner': owner, 'value': s}));
+      storeLog('mirror copy of "$key" backfilled from secure storage');
+    } catch (e) {
+      storeLog('mirror backfill failed for "$key": $e');
+    }
   }
 
   Future<String?> _copy(bool Function(String) valid) async {
@@ -134,8 +153,19 @@ class RecordMirror {
 
   /// The copy first (so a stale one can never outlive the record), then secure storage.
   Future<void> delete() async {
-    await _dropCopy();
+    await _dropCopyOrTombstone();
     await AppStore.instance.delete(key);
+  }
+
+  /// Removes the copy; when that fails, overwrites it with a cleared marker (never read as a record). When
+  /// both fail the error propagates, so secure storage is left alone and nothing is ever resurrected.
+  Future<void> _dropCopyOrTombstone() async {
+    try {
+      await target.delete(key);
+    } catch (e) {
+      storeLog('mirror delete failed for "$key", writing a cleared marker: $e');
+      await target.write(key, jsonEncode({'v': 1, 'cleared': true}));
+    }
   }
 
   Future<void> _dropCopy() async {

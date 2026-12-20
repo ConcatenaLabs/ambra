@@ -1,6 +1,7 @@
 // The cross-chain swap record and the moves into Lightning keep a second copy in a file (record_mirror.dart):
 // found again after the secure storage is lost, only for the phrase that wrote it, gone with the record.
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:ambra/src/data/app_store.dart';
@@ -196,6 +197,52 @@ void main() {
       mirror.failDelete = true;
       await XchainStore.clear();
       expect(store.data.containsKey(StoreNames.crossChain), isFalse);
+      // the copy could not be unlinked: a cleared marker replaced it, so a reload never resurrects the swap
+      expect(mirror.files[StoreNames.crossChain], contains('"cleared"'));
+      mirror.failDelete = false;
+      expect(await XchainStore.load(), isNull);
+      expect(store.data.containsKey(StoreNames.crossChain), isFalse, reason: 'nothing written back');
+    });
+
+    test('copy delete AND marker write both fail: clear throws and leaves secure storage alone', () async {
+      await XchainStore.save(_swap());
+      mirror.failDelete = true;
+      mirror.failWrite = true;
+      await expectLater(XchainStore.clear(), throwsA(isA<FileSystemException>()));
+      expect(store.data[StoreNames.crossChain], isNotNull);
+      expect(mirror.files[StoreNames.crossChain], isNotNull);
+      mirror.failDelete = false;
+      mirror.failWrite = false;
+      expect((await XchainStore.load())!.hashHex, 'ab' * 32, reason: 'still the live record, not a ghost');
+    });
+
+    test('a record from before the update gets its copy on read, and survives a lost keystore', () async {
+      store.data[StoreNames.crossChain] = jsonEncode(_swap().toJson()); // secure storage only, no file
+      expect(mirror.files, isEmpty);
+      expect((await XchainStore.load())!.hashHex, 'ab' * 32);
+      expect(mirror.files[StoreNames.crossChain], contains('"owner"'));
+      store.data
+        ..clear()
+        ..[StoreNames.phrase] = _phraseA;
+      expect((await XchainStore.load())!.secretHex, 'dd' * 32);
+      store.broken = false;
+    });
+
+    test('a failing mirror never fails a healthy read while backfilling', () async {
+      store.data[StoreNames.crossChain] = jsonEncode(_swap().toJson());
+      mirror.failWrite = true;
+      expect(await XchainStore.load(), isNotNull);
+    });
+
+    test('phrase spacing and case do not change the owner', () async {
+      store.data[StoreNames.phrase] = 'Abandon  abandon\nabandon abandon abandon abandon abandon abandon '
+          'abandon abandon abandon  ABOUT ';
+      await XchainStore.save(_swap());
+      store.data
+        ..clear()
+        ..[StoreNames.phrase] = _phraseA;
+      expect((await XchainStore.load())!.hashHex, 'ab' * 32);
+      expect(RecordMirror.ownerOfPhrase('word1  word2\nword3'), RecordMirror.ownerOfPhrase('word1 word2 word3'));
     });
   });
 
