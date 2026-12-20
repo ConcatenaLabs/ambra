@@ -332,9 +332,9 @@ class UserWords {
   static const amount = 'Amount';
   static const max = 'Max';
   static String balance(String x) => 'balance $x';
-  // What the book can fill now, when less than asked: said beside the amounts as they are typed.
   static String bookUpToSoon(String x) => 'The book can fill up to $x now, and more in a few minutes.';
   static String notOfferedSoon(String get, String pay) => '$get for $pay can be traded again in a few minutes.';
+  // What the book can fill now, when less than asked: said beside the amounts as they are typed.
   static String bookUpTo(String x) => 'The book can fill up to $x now.';
   static const review = 'Review';
   static const confirm = 'Trade';
@@ -473,6 +473,8 @@ class UserWords {
     max,
     balance('1 XT'),
     bookUpTo('1 XT'),
+    bookUpToSoon('1 XT'),
+    notOfferedSoon('YT', 'XT'),
     openTrades,
     pastTrades,
     review,
@@ -1642,7 +1644,7 @@ class UserTradeEngine {
             }
           } catch (err) {
             d.log('[user trade] maker firm: $err');
-            if (RegExp(r'does not hold that much|after its next round').hasMatch('$err')) {
+            if ((err is MakerError && err.body['after_next_round'] == true) || RegExp(r'does not hold that much|after its next round').hasMatch('$err')) {
               give ~/= BigInt.two;
               if (give >= e.minReceive && give > BigInt.zero) continue;
             }
@@ -2059,7 +2061,7 @@ class UserTradeEngine {
     final fees = (_marginsSeen[pay] ?? BigInt.zero) + refresh;
     final e = await estimate(pay: pay, receive: receive, payAtoms: fees > BigInt.zero && fees < amount ? amount - fees : amount);
     // Nobody offers the pair now: said so, as for any trade.
-    if (!e.ok && const ['not-listed', 'too-small', 'not-offered'].contains(e.why)) return QuoteResult.no(e.why, again: e.again);
+    if (!e.ok && const ['not-listed', 'too-small', 'not-offered', 'soon'].contains(e.why)) return QuoteResult.no(e.why == 'soon' ? 'not-offered' : e.why, again: e.again);
     // No price to show before the round: said in the words of coins being made ready, and asked
     // again by the composer; nothing moved.
     if (!e.ok) return QuoteResult.no('readying', soon: soon);
@@ -3147,7 +3149,8 @@ class UserTradeEngine {
     }
     final ps = [for (final id in ((rec['settle'] as Map)['participations'] as List)) await _participation('$id')];
     rec['settleState'] = [for (final p in ps) p?['state']];
-    if (ps.every(_releasedLive)) return true;
+    // A released settle round is final regardless of later changes to its new leaves.
+    if (ps.every((p) => p != null && p['state'] == 'released')) return true;
     if (ps.any((p) => p == null || ['void', 'expired', 'refused', 'lost'].contains(p['state']))) rec['settle'] = null;
     return false;
   }

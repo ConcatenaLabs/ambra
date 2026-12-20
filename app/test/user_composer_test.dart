@@ -10,14 +10,16 @@ import 'package:flutter_test/flutter_test.dart';
 
 final x = 'aa' * 32, y = 'bb' * 32, z = 'cc' * 32;
 
-UserTradeEngine engine() => UserTradeEngine(UserTradeDeps(
+UserTradeEngine engine({bool soon = false, bool empty = false}) => UserTradeEngine(UserTradeDeps(
       run: (cmd, _) async => cmd == 'coins'
           ? [
               {'leaf_id': 'c1', 'asset': x, 'value': '3000000', 'state': 'live'}
             ]
           : {'plans': []},
       fetchJson: (u, {post}) async => {
+            'after_next_round': soon ? [{'give_asset': y, 'want_asset': x}] : [],
             'quotes': [
+              if (!empty)
               {'give_asset': y, 'want_asset': x, 'rate_num': '4', 'rate_den': '3', 'max_give': '1000000', 'min_give': '10000'}
             ]
           },
@@ -52,6 +54,39 @@ Future<Map?> relay(String path) async {
 }
 
 void main() {
+  for (final empty in [false, true]) {
+    testWidgets('renders soon availability, empty: $empty', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: UserComposer(
+        engine: engine(soon: true, empty: empty),
+        assets: () => [x, y],
+        known: () => [x, y],
+        held: (a) => a == x ? BigInt.from(3000000) : BigInt.zero,
+        ticker: (a) => a == x ? 'XT' : a == y ? 'YT' : 'BTC',
+        precision: (_) => 4,
+        admittedReceives: (_) async => [y],
+        relay: () => 'http://relay',
+        marketGet: relay,
+      ))));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 400));
+      if (empty) {
+        await tester.tap(find.byKey(const ValueKey('ucGet')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('YT').last);
+        await tester.pumpAndSettle();
+      }
+      await tester.enterText(find.byKey(const ValueKey('ucAmount')), '400');
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(find.text(empty ? UserWords.notOfferedSoon('YT', 'XT') : UserWords.bookUpToSoon('100 YT')), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('chooser, tethered amounts, Max and the market', (tester) async {
     tester.view.physicalSize = const Size(1080, 2400);
     tester.view.devicePixelRatio = 2.5;

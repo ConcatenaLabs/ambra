@@ -291,6 +291,24 @@ void main() {
     expect((await eng.advance((await eng.records()).first))['state'], 'settled');
   });
 
+  test('sale change joins a round and settles when released', () async {
+    final s = SaleChangeStandIn();
+    final eng = engine(s, x, 'BTC');
+    final q = await eng.quote(pay: x, receive: 'BTC', amount: BigInt.from(200680));
+    final r = await eng.confirm(q.choice!, q.ticket!);
+    expect((r['settleTargets'] as List).single['leaf_id'], 'sale-change');
+    s.invoices[h]!['status'] = 'paid';
+    s.pays[h]!['state'] = 'paid';
+    s.coins.firstWhere((c) => c['leaf_id'] == 'sale-change')['state'] = 'live';
+    final waiting = await eng.advance((await eng.records()).first);
+    expect(waiting['settle'], isNotNull);
+    for (final p in s.parts) {
+      p['state'] = 'released';
+      p['new_leaves'] = [{'state': 'forfeited'}];
+    }
+    expect((await eng.advance((await eng.records()).first))['state'], 'settled');
+  });
+
   test('selling for BTC: the wallet\'s hash, its leaf pays first, and the preimage goes to the operator once the BTC came', () async {
     final s = StandIn();
     final eng = engine(s, x, 'BTC');
@@ -307,7 +325,6 @@ void main() {
     final firm = s.posts.lastWhere((e) => e[0] == 'firm')[1] as Map;
     expect(firm['invoice'], 'lnbcrt-wallet', reason: 'the maker receives under the wallet\'s own hash');
     var r = await eng.confirm(q.choice!, q.ticket!);
-
     expect(r['state'], 'sent');
     r = await eng.advance((await eng.records()).first);
     expect(r['state'], 'sent', reason: 'nothing settled before the BTC comes');

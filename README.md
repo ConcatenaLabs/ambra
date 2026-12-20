@@ -173,7 +173,9 @@ module that implements it.
     next, hidden assets left out until searched for. The two amounts are tethered: the one typed
     stays, the other follows the book's best price now (`UserTradeEngine.estimate`, no maker
     asked for firm terms), with "The book can fill up to … now." when it cannot, and reads
-    "about" until Review. Under You pay, its balance and **Max**; between the two, **⇅** swaps
+    "about" until Review. When more is available after the next round, it says
+    "The book can fill up to … now, and more in a few minutes." or
+    "… for … can be traded again in a few minutes." Under You pay, its balance and **Max**; between the two, **⇅** swaps
     the sides, each amount riding with its asset;
   - **Review** ("Getting the exact price…": the best four sources asked at once, the next four
     when none answers, each given 8 s from the asking (20 s when the BTC desk is the only

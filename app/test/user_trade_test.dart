@@ -25,6 +25,7 @@ class StandIn {
   bool away = false;
   bool soon = false;
   bool refuseSoon = false;
+  bool structuredSoon = false;
   Object? topUp;
   final settleQuotes = <Map<String, dynamic>>[];
   BigInt deduction = BigInt.zero;
@@ -98,6 +99,7 @@ class StandIn {
     }
     if (refuseSoon && url.endsWith('/v1/firm')) {
       refuseSoon = false;
+      if (structuredSoon) throw MakerError('Conflict', {'after_next_round': true});
       throw Exception('after its next round');
     }
     posts.add(url.split('/v1/').last);
@@ -347,7 +349,6 @@ void main() {
     expect(admittedReceives(pairs, 'g1', x), [y]);
   });
 
-
   test('after next round list and quote explain more soon', () async {
     final s = StandIn()..quotes = [{'give_asset': y, 'want_asset': x, 'rate_num': '4', 'rate_den': '3', 'max_give': '1000000', 'min_give': '10000', 'after_next_round': true}];
     final eng = s.engine(now: () => 1000);
@@ -361,14 +362,37 @@ void main() {
     expect(UserWords.notOfferedSoon('YT', 'XT'), contains('in a few minutes'));
   });
 
+  test('waiting coins with a pair available after the next round do not loop readying', () async {
+    final s = StandIn()..soon = true..quotes = [];
+    s.coins.first['state'] = 'pending';
+    final q = await s.engine(now: () => 0, held: (_) async => BigInt.from(3000000))
+        .quote(pay: x, receive: y, amount: BigInt.from(400000));
+    expect(q.why, 'not-offered');
+  });
+
+  test('receive-side shortage says more soon', () async {
+    final s = StandIn()..soon = true;
+    final q = await s.engine(now: () => 0).estimate(pay: x, receive: y, receiveAtoms: BigInt.from(2000000));
+    expect(q.short, isNotNull);
+    expect(q.soon, isTrue);
+  });
+
+  test('structured next-round refusal halves the re-ask', () async {
+    final s = StandIn()..refuseSoon = true..structuredSoon = true;
+    final q = await s.engine(now: () => 1000).quote(pay: x, receive: y, amount: BigInt.from(400000));
+    expect(q.ok, isTrue);
+    expect(s.firmGives.first, '150000');
+  });
+
   test('firm refused until next round is asked for less', () async {
     final s = StandIn()..refuseSoon = true;
     final q = await s.engine(now: () => 1000).quote(pay: x, receive: y, amount: BigInt.from(400000));
     expect(q.ok, isTrue);
-    expect(q.ticket!.amountOut, lessThan(BigInt.from(300000)));
+    expect(s.firmGives.first, '150000');
+    expect(q.ticket!.amountOut, lessThanOrEqualTo(BigInt.from(150000)));
   });
 
-  for (final state in ['spent', 'given', 'offered', 'sending', 'exiting', 'exited']) {
+  for (final state in ['spent', 'given', 'offered', 'sending', 'exiting', 'exited', 'forfeited', null]) {
     test('released settlement with $state leaves completes', () async {
       final s = StandIn();
       final eng = s.engine(now: () => 1000);
@@ -377,7 +401,7 @@ void main() {
       await eng.advance((await eng.records()).first);
       for (final p in s.parts) {
         p['state'] = 'released';
-        p['new_leaves'] = [{'state': state}];
+        p['new_leaves'] = [if (state != null) {'state': state}];
       }
       expect((await eng.advance((await eng.records()).first))['state'], 'settled');
     });
