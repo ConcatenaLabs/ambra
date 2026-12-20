@@ -15,6 +15,7 @@
 /// for you: it never sees a key, a blinding factor or a balance.
 library;
 
+import 'dart:async';
 import 'dart:math';
 
 import 'blindsig.dart';
@@ -322,6 +323,8 @@ Future<Map<String, dynamic>> waitForPhase(
     Map<String, dynamic> r;
     try {
       r = ((await fetchJson('/round/$roundId'))['round'] as Map).cast<String, dynamic>();
+    } on TimeoutException {
+      rethrow;
     } catch (e) {
       throw StateError('round $roundId is no longer available: $e');
     }

@@ -6,6 +6,8 @@
 // The coordinator here signs with a real RSA private exponent, so the credentials are
 // genuine ones and `unblind` verifies them exactly as it would in a live round.
 
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ambra/src/data/blindsig.dart';
 import 'package:ambra/src/data/coinjoin_protocol.dart';
@@ -97,6 +99,14 @@ CoinjoinCoin _coin(String txid, BigInt atoms) => CoinjoinCoin(
     txid: txid, vout: 0, atoms: atoms, asset: _asset, spkHex: '0014ff', chain: 0, index: 1);
 
 void main() {
+  test('coordinator timeout remains distinct from unavailable round', () async {
+    final error = TimeoutException('coordinator deadline');
+    await expectLater(
+      waitForPhase((path, [body]) async => throw error, 'r1', 'output',
+          (_) async {}, (_, _) {}),
+      throwsA(same(error)),
+    );
+  });
   test('a full round registers, unblinds, verifies and signs', () async {
     final co = _FakeCoordinator();
     var addressN = 0;

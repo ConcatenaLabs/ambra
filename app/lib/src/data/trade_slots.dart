@@ -103,6 +103,11 @@ abstract class TradeMirrorTarget {
 /// same-sandbox storage that does NOT ride the Android keystore, so a keystore invalidation cannot
 /// touch it. Errors propagate; the [TradeListStore] helpers make every mirror touch best-effort.
 class FileTradeMirror implements TradeMirrorTarget {
+  FileTradeMirror({File Function(String)? tempFileFactory})
+      : _tempFileFactory = tempFileFactory ?? File.new;
+
+  final File Function(String) _tempFileFactory;
+  static int _tmpSeq = 0;
   Future<Directory>? _dirFut;
 
   /// Resolve (and memoise) the mirror directory. A FAILED resolution is not cached, so one transient
@@ -113,7 +118,7 @@ class FileTradeMirror implements TradeMirrorTarget {
     final fut = (() async {
       final docs = await getApplicationDocumentsDirectory();
       final d = Directory('${docs.path}/trade-mirror');
-      if (!await d.exists()) await d.create(recursive: true);
+      if (!d.existsSync()) d.createSync(recursive: true);
       return d;
     })();
     _dirFut = fut;
@@ -129,19 +134,35 @@ class FileTradeMirror implements TradeMirrorTarget {
   @override
   Future<String?> read(String listKey) async {
     final f = await _file(listKey);
-    if (!await f.exists()) return null;
-    return f.readAsString();
+    if (!f.existsSync()) return null;
+    return f.readAsStringSync();
   }
 
   @override
   Future<void> write(String listKey, String value) async {
-    await (await _file(listKey)).writeAsString(value, flush: true);
+    final f = await _file(listKey);
+    // Small recovery records must not queue behind dart:io DNS workers. Keep the
+    // previous complete record until the flushed replacement is ready.
+    final temp = _tempFileFactory(
+      '${f.path}.$pid.${DateTime.now().microsecondsSinceEpoch}.${++_tmpSeq}.tmp',
+    );
+    try {
+      temp.writeAsStringSync(value, flush: true);
+      temp.renameSync(f.path);
+    } catch (_) {
+      try {
+        if (temp.existsSync()) temp.deleteSync();
+      } catch (_) {
+        // Cleanup must not hide the original write or rename failure.
+      }
+      rethrow;
+    }
   }
 
   @override
   Future<void> delete(String listKey) async {
     final f = await _file(listKey);
-    if (await f.exists()) await f.delete();
+    if (f.existsSync()) f.deleteSync();
   }
 }
 
