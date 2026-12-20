@@ -16,6 +16,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../rust/api.dart' as core;
 import 'config.dart';
+import 'bounded_http.dart';
 import 'pool_state.dart';
 import 'stake_words.dart';
 import 'stakes.dart';
@@ -420,7 +421,8 @@ Future<IdleReading> readIdleLive(
   }
   checkGen();
   Future<http.Response> get(Uri u, [Map<String, String>? headers]) =>
-      (client == null ? http.get(u, headers: headers) : client.get(u, headers: headers));
+      boundedHttp((c) => c.get(u, headers: headers), client: client,
+          timeout: const Duration(seconds: 20));
   final reading = await readIdle(
     board: () async {
       checkGen();

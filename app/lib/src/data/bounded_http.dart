@@ -6,11 +6,12 @@ Future<T> boundedHttp<T>(
   Future<T> Function(http.Client) request, {
   Duration timeout = const Duration(seconds: 30),
   http.Client? client,
+  http.Client Function()? clientFactory,
 }) async {
-  final owned = client ?? http.Client();
+  final owned = client ?? (clientFactory ?? http.Client.new)();
   try {
     return await request(owned).timeout(timeout);
   } finally {
-    owned.close();
+    if (client == null) owned.close();
   }
 }

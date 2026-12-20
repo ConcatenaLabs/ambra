@@ -2,7 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:http/http.dart' as http;
+import '../data/bounded_http.dart';
 
 import '../data/config.dart';
 import '../data/format.dart';
@@ -77,7 +77,7 @@ class _LeafRailPanelState extends State<LeafRailPanel> {
     if (widget.fetchOffers != null) return widget.fetchOffers!(a, b);
     Future<List<Map<String, dynamic>>> one(String base, String quote) async {
       try {
-        final r = await http.get(Uri.parse('${Backend.seqob}/v1/market/$base/$quote/orderbook'));
+        final r = await boundedHttp((client) => client.get(Uri.parse('${Backend.seqob}/v1/market/$base/$quote/orderbook')));
         if (r.statusCode != 200) return const [];
         final list = (jsonDecode(r.body)['offers'] as List?) ?? const [];
         final out = <Map<String, dynamic>>[];

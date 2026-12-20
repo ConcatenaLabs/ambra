@@ -15,32 +15,46 @@ class TrackingClient extends MockClient {
 }
 
 void main() {
-  test('success closes client', () async {
-    final client = TrackingClient();
-    expect(await boundedHttp((_) async => 42, client: client), 42);
-    expect(client.closed, isTrue);
-  });
-  test('failure closes client', () async {
-    final client = TrackingClient();
-    await expectLater(
-      boundedHttp((_) async => throw StateError('failed'), client: client),
-      throwsStateError,
-    );
-    expect(client.closed, isTrue);
-  });
-  test('deadline closes client and late failure is handled', () async {
-    final client = TrackingClient();
-    final pending = Completer<int>();
-    await expectLater(
-      boundedHttp(
-        (_) => pending.future,
-        client: client,
-        timeout: const Duration(milliseconds: 1),
-      ),
-      throwsA(isA<TimeoutException>()),
-    );
-    expect(client.closed, isTrue);
-    pending.completeError(StateError('late'));
-    await Future<void>.delayed(Duration.zero);
-  });
+  for (final owned in [false, true]) {
+    test('$owned success closes client', () async {
+      final client = TrackingClient();
+      expect(
+        await boundedHttp(
+          (_) async => 42,
+          client: owned ? null : client,
+          clientFactory: () => client,
+        ),
+        42,
+      );
+      expect(client.closed, owned);
+    });
+    test('$owned failure closes client', () async {
+      final client = TrackingClient();
+      await expectLater(
+        boundedHttp(
+          (_) async => throw StateError('failed'),
+          client: owned ? null : client,
+          clientFactory: () => client,
+        ),
+        throwsStateError,
+      );
+      expect(client.closed, owned);
+    });
+    test('$owned deadline closes client and late failure is handled', () async {
+      final client = TrackingClient();
+      final pending = Completer<int>();
+      await expectLater(
+        boundedHttp(
+          (_) => pending.future,
+          client: owned ? null : client,
+          clientFactory: () => client,
+          timeout: const Duration(milliseconds: 1),
+        ),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(client.closed, owned);
+      pending.completeError(StateError('late'));
+      await Future<void>.delayed(Duration.zero);
+    });
+  }
 }

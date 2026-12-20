@@ -103,6 +103,11 @@ abstract class TradeMirrorTarget {
 /// same-sandbox storage that does NOT ride the Android keystore, so a keystore invalidation cannot
 /// touch it. Errors propagate; the [TradeListStore] helpers make every mirror touch best-effort.
 class FileTradeMirror implements TradeMirrorTarget {
+  FileTradeMirror({File Function(String)? tempFileFactory})
+      : _tempFileFactory = tempFileFactory ?? File.new;
+
+  final File Function(String) _tempFileFactory;
+  static int _tmpSeq = 0;
   Future<Directory>? _dirFut;
 
   /// Resolve (and memoise) the mirror directory. A FAILED resolution is not cached, so one transient
@@ -138,9 +143,20 @@ class FileTradeMirror implements TradeMirrorTarget {
     final f = await _file(listKey);
     // Small recovery records must not queue behind dart:io DNS workers. Keep the
     // previous complete record until the flushed replacement is ready.
-    final temp = File('${f.path}.tmp');
-    temp.writeAsStringSync(value, flush: true);
-    temp.renameSync(f.path);
+    final temp = _tempFileFactory(
+      '${f.path}.$pid.${DateTime.now().microsecondsSinceEpoch}.${++_tmpSeq}.tmp',
+    );
+    try {
+      temp.writeAsStringSync(value, flush: true);
+      temp.renameSync(f.path);
+    } catch (_) {
+      try {
+        if (temp.existsSync()) temp.deleteSync();
+      } catch (_) {
+        // Cleanup must not hide the original write or rename failure.
+      }
+      rethrow;
+    }
   }
 
   @override
