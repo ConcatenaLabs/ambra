@@ -345,8 +345,8 @@ pub struct BtcConfirmed {
 pub fn btc_confirmed(mnemonic: String, t4_api: String) -> Result<BtcConfirmed> {
     let got = crate::btc_confirmed::gather(&btc_params(), &mnemonic, &t4_api).map_err(err)?;
     Ok(BtcConfirmed {
-        confirmed_sats: crate::btc_confirmed::confirmed_sats(&got.coins).to_string(),
-        unconfirmed_sats: crate::btc_confirmed::unconfirmed_sats(&got.coins).to_string(),
+        confirmed_sats: crate::btc_confirmed::confirmed_sats(&got.coins).map_err(anyhow::Error::msg)?.to_string(),
+        unconfirmed_sats: crate::btc_confirmed::unconfirmed_sats(&got.coins).map_err(anyhow::Error::msg)?.to_string(),
         confirmed_coins: got.coins.iter().filter(|c| c.confirmed).count() as u32,
     })
 }

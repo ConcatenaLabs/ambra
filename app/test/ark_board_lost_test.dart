@@ -1,3 +1,5 @@
+import 'dart:async';
+
 // A board whose funding transaction the network never took no longer stops every board after it.
 import 'package:ambra/src/data/ark_btc_service.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -36,5 +38,19 @@ void main() {
       {'funding_txid': 'cc'}
     ];
     expect(await s.boardsLost(boards, status: (t) async => t == 'bb' ? 404 : 200), isFalse);
+  });
+
+  test('stop mid-check does not record missing timer for next wallet', () async {
+    final boards = [
+      {'funding_txid': 'ee'}
+    ];
+    final t0 = DateTime(2026, 10, 30, 12);
+    final gate = Completer<int>();
+    final pending = s.boardsLost(boards, status: (_) => gate.future, at: t0);
+    s.stop();
+    gate.complete(404);
+    expect(await pending, isFalse);
+    // Next wallet checking 11 minutes later must start a fresh timer (false, not true).
+    expect(await s.boardsLost(boards, status: (_) async => 404, at: t0.add(const Duration(minutes: 11))), isFalse);
   });
 }

@@ -617,6 +617,7 @@ class ArkBtcService extends ChangeNotifier {
   /// one transaction known) is no.
   Future<bool> boardsLost(Object? boards, {Future<int> Function(String txid)? status, DateTime? at}) async {
     if (boards is! List || boards.isEmpty) return false;
+    final gen = _gen;
     final ask = status ??
         (String txid) async => (await http
                 .get(Uri.parse('${Backend.testnet4}/tx/$txid/status'), headers: Backend.authHeaders)
@@ -632,6 +633,7 @@ class ArkBtcService extends ChangeNotifier {
       } catch (_) {
         return false;
       }
+      if (gen != _gen) return false;
       if (code != 404) {
         _missingSince.remove(txid);
         return false;

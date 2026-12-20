@@ -64,13 +64,19 @@ pub fn parse_utxos(list: &Value, internal: bool, index: u32) -> Vec<Coin> {
 }
 
 /// What the confirmed coins hold, in sats: all a board may spend.
-pub fn confirmed_sats(coins: &[Coin]) -> u64 {
-    coins.iter().filter(|c| c.confirmed).map(|c| c.value).sum()
+pub fn confirmed_sats(coins: &[Coin]) -> Result<u64, String> {
+    coins
+        .iter()
+        .filter(|c| c.confirmed)
+        .try_fold(0u64, |acc, c| acc.checked_add(c.value).ok_or_else(|| "confirmed BTC total overflow".into()))
 }
 
 /// What the coins still in the mempool hold, in sats.
-pub fn unconfirmed_sats(coins: &[Coin]) -> u64 {
-    coins.iter().filter(|c| !c.confirmed).map(|c| c.value).sum()
+pub fn unconfirmed_sats(coins: &[Coin]) -> Result<u64, String> {
+    coins
+        .iter()
+        .filter(|c| !c.confirmed)
+        .try_fold(0u64, |acc, c| acc.checked_add(c.value).ok_or_else(|| "unconfirmed BTC total overflow".into()))
 }
 
 /// vbytes of a transaction spending `nin` P2WPKH inputs to outputs whose
@@ -149,18 +155,26 @@ pub fn select(coins: &[Coin], amount: u64, fee_rate: f64, dest_len: usize, chang
     let mut sum: u64 = 0;
     for c in pool {
         sel.push(c.clone());
-        sum += c.value;
-        if sum >= amount.saturating_add(fee_at(rate, sel.len(), &with_change)) {
+        sum = sum.checked_add(c.value).ok_or_else(|| "confirmed BTC total overflow".to_string())?;
+        let need = amount
+            .checked_add(fee_at(rate, sel.len(), &with_change))
+            .ok_or_else(|| "amount + fee overflow".to_string())?;
+        if sum >= need {
             break;
         }
     }
     let fee = fee_at(rate, sel.len(), &with_change);
-    if sum >= amount.saturating_add(fee) && sum - amount - fee > DUST {
-        return Ok(Selection { coins: sel, fee, change: sum - amount - fee });
+    if let Some(need) = amount.checked_add(fee) {
+        if sum >= need && sum - need > DUST {
+            return Ok(Selection { coins: sel, fee, change: sum - need });
+        }
     }
     // No change output: what it would hold is dust, or less than the output itself costs (a
     // drain of every coin, priced without one). It goes to the fee.
-    if sum < amount.saturating_add(fee_at(rate, sel.len(), &[dest_len])) {
+    let min_need = amount
+        .checked_add(fee_at(rate, sel.len(), &[dest_len]))
+        .ok_or_else(|| "amount + fee overflow".to_string())?;
+    if sum < min_need {
         return Err("insufficient confirmed BTC for amount + fee".into());
     }
     Ok(Selection { coins: sel, fee: sum - amount, change: 0 })
@@ -365,15 +379,15 @@ mod tests {
         assert_eq!(coins.len(), 3);
         assert_eq!(coins.iter().map(|c| c.confirmed).collect::<Vec<_>>(), [true, false, false]);
         assert!(coins.iter().all(|c| c.internal && c.index == 4));
-        assert_eq!(confirmed_sats(&coins), 30_000);
-        assert_eq!(unconfirmed_sats(&coins), 105_000);
+        assert_eq!(confirmed_sats(&coins).unwrap(), 30_000);
+        assert_eq!(unconfirmed_sats(&coins).unwrap(), 105_000);
         assert!(parse_utxos(&json!({"error": "x"}), false, 0).is_empty());
     }
 
     #[test]
     fn only_unconfirmed_moves_nothing() {
         let coins = [coin(1, 100_000, false), coin(2, 50_000, false)];
-        assert_eq!(confirmed_sats(&coins), 0);
+        assert_eq!(confirmed_sats(&coins).unwrap(), 0);
         assert_eq!(select(&coins, 20_000, 2.0, P2TR, P2WPKH).unwrap_err(), "no confirmed BTC to move");
     }
 
@@ -429,7 +443,7 @@ mod tests {
         for n in [1u8, 2, 3, 4, 10] {
             let mut coins: Vec<Coin> = (1..=n).map(|i| coin(i, 9_000 + 1_000 * i as u64, true)).collect();
             coins.push(coin(n + 1, 500_000, false));
-            let have = confirmed_sats(&coins);
+            let have = confirmed_sats(&coins).unwrap();
             let fee = drain_fee(n as usize, 2.0, P2TR);
             assert_eq!(fee, 2 * (10.75f64 + 68.0 * n as f64 + 43.0).ceil() as u64, "the web wallet's chainFee, {n} coins");
             let s = select(&coins, have - fee, 2.0, P2TR, P2WPKH).unwrap_or_else(|e| panic!("{n} coins: {e}"));
@@ -451,7 +465,7 @@ mod tests {
         let account = account(MNEMONIC, &params).unwrap();
         let dest = destination(&params, "tb1pqqqqp399et2xygdj5xreqhjjvcmzhxw4aywxecjdzew6hylgvsesf3hn0c").unwrap();
         let coins: Vec<Coin> = (1..=10).map(|i| coin(i, 3_000 * i as u64, true)).collect();
-        let have = confirmed_sats(&coins);
+        let have = confirmed_sats(&coins).unwrap();
         let fee = drain_fee_to(&params, &dest.to_string(), 10, 2.0).unwrap();
         assert_eq!(fee, drain_fee(10, 2.0, P2TR));
         let sel = select(&coins, have - fee, 2.0, dest.script_pubkey().len(), P2WPKH).unwrap();
@@ -518,5 +532,14 @@ mod tests {
         assert!(destination(&params, "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4").is_err());
         assert!(destination(&params, "hello").is_err());
         assert!(destination(&params, " tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx ").is_ok());
+    }
+
+    #[test]
+    fn checked_totals_reject_overflowing_explorer_values() {
+        let confirmed = vec![coin(0, u64::MAX, true), coin(1, 1, true)];
+        assert!(confirmed_sats(&confirmed).is_err());
+        assert!(select(&confirmed, u64::MAX, 2.0, 34, 22).is_err());
+        let unconfirmed = vec![coin(0, u64::MAX, false), coin(1, 1, false)];
+        assert!(unconfirmed_sats(&unconfirmed).is_err());
     }
 }
