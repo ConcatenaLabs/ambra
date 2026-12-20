@@ -382,8 +382,9 @@ class _OampRow extends StatelessWidget {
             ]),
           ),
           const SizedBox(width: 10),
-          Text('${formatAtoms(x.atoms, x.precision)} ${x.ticker}',
+          exactAmountTip(x.atoms, x.precision, x.ticker, Text('${formatDisplayAtoms(x.atoms, x.precision)} ${x.ticker}',
               style: AmbraText.mono.copyWith(color: AmbraColors.txt, fontWeight: FontWeight.w700, fontSize: 14)),
+              preserveRowTap: true),
         ]),
       ),
     );
@@ -863,7 +864,7 @@ class _DeltaRow extends StatelessWidget {
     final label = SeqAssets.labelFor(delta.assetId);
     final atoms = BigInt.tryParse(delta.atoms) ?? BigInt.zero;
     final neg = atoms.isNegative;
-    final amount = '${neg ? '' : '+'}${formatAtoms(atoms.toString(), label.precision)} ${label.ticker}';
+    final amount = '${neg ? '' : '+'}${formatDisplayAtoms(atoms.toString(), label.precision)} ${label.ticker}';
     final approx = PriceService.instance.approx(label.ticker, atoms.toString(), label.precision);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 10),
@@ -880,9 +881,9 @@ class _DeltaRow extends StatelessWidget {
         ),
         const SizedBox(width: 10),
         Column(crossAxisAlignment: CrossAxisAlignment.end, mainAxisSize: MainAxisSize.min, children: [
-          Text(amount,
+          exactAmountTip(atoms.toString(), label.precision, label.ticker, Text(amount,
               style: AmbraText.mono.copyWith(
-                  color: neg ? AmbraColors.amber2 : AmbraColors.green, fontWeight: FontWeight.w700, fontSize: 14)),
+                  color: neg ? AmbraColors.amber2 : AmbraColors.green, fontWeight: FontWeight.w700, fontSize: 14))),
           if (approx != null) ...[
             const SizedBox(height: 2),
             Text(approx, style: AmbraText.sub),

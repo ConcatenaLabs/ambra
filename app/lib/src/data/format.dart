@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart';
 import 'pool_refusal.dart';
 import 'pretty_error.dart';
 
@@ -14,6 +15,41 @@ String formatAtoms(String atoms, int precision) {
   final frac = (value % base).toString().padLeft(precision, '0').replaceFirst(RegExp(r'0+$'), '');
   final wholeStr = groupThousands(whole.toString());
   return frac.isEmpty ? '$sign$wholeStr' : '$sign$wholeStr.$frac';
+}
+
+/// How many decimals a human-readable summary shows for amounts of 1 or more.
+const int kDisplayDecimals = 4;
+
+/// An amount for people to READ (Balance rows, History rows, the Send "balance" line): amounts of
+/// 1 or more are rounded to [kDisplayDecimals] places so trailing fee dust (249.99999997) reads
+/// as 250. Amounts under 1 are kept exact, so a small balance never loses digits or shows as 0.
+/// Never use this for an input field, Max fill, a spendable check or a review/confirmation:
+/// those use [formatAtoms]. [displayIsExact] says whether the two agree (when not, offer the
+/// exact figure in a tooltip).
+String formatDisplayAtoms(String atoms, int precision) {
+  if (precision <= kDisplayDecimals) return formatAtoms(atoms, precision);
+  final neg = atoms.startsWith('-');
+  final value = BigInt.tryParse(neg ? atoms.substring(1) : atoms) ?? BigInt.zero;
+  final one = BigInt.from(10).pow(precision);
+  if (value < one) return formatAtoms(atoms, precision);
+  final step = BigInt.from(10).pow(precision - kDisplayDecimals);
+  final rounded = ((value + step ~/ BigInt.two) ~/ step) * step;
+  return formatAtoms('${neg ? '-' : ''}$rounded', precision);
+}
+
+/// True when [formatDisplayAtoms] shows the amount without rounding anything off.
+bool displayIsExact(String atoms, int precision) =>
+    formatDisplayAtoms(atoms, precision) == formatAtoms(atoms, precision);
+
+/// Wraps [child] in a tooltip carrying the exact figure, only when the display rounded it.
+/// Inside a tappable row pass [preserveRowTap] so a normal tap still reaches the row's own
+/// handler; the exact figure is then shown on long-press (and in the row's opened detail).
+Widget exactAmountTip(String atoms, int precision, String ticker, Widget child, {bool preserveRowTap = false}) {
+  if (displayIsExact(atoms, precision)) return child;
+  return Tooltip(
+      message: 'Exact: ${formatAtoms(atoms, precision)} $ticker',
+      triggerMode: preserveRowTap ? TooltipTriggerMode.longPress : TooltipTriggerMode.tap,
+      child: child);
 }
 
 /// Parse a human decimal string to atoms at [precision]. Returns null on invalid
