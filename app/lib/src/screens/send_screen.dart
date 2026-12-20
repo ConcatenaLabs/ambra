@@ -301,6 +301,8 @@ class _SendTabState extends State<SendTab> {
     LeafService.instance.removeListener(_onLeaves);
     ArkBtcService.instance.removeListener(_onLeaves);
     WalletRepository.instance.removeListener(_walletChanged);
+    _addr.removeListener(_feeFormChanged);
+    _amount.removeListener(_feeFormChanged);
     _addr.dispose();
     _amount.dispose();
     _feeRateCtl.dispose();
@@ -1422,7 +1424,9 @@ class _SendTabState extends State<SendTab> {
   }
 
   /// Offboards quote their own fee from leaves, not the wallet's chain coins.
-  void _feeFormChanged() => setState(() {});
+  void _feeFormChanged() {
+    if (mounted) setState(() {});
+  }
 
   bool get _showNetworkFee {
     if (DevMode.instance.on) return true;
