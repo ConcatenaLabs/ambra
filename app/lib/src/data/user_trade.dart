@@ -333,6 +333,8 @@ class UserWords {
   static const max = 'Max';
   static String balance(String x) => 'balance $x';
   // What the book can fill now, when less than asked: said beside the amounts as they are typed.
+  static String bookUpToSoon(String x) => 'The book can fill up to $x now, and more in a few minutes.';
+  static String notOfferedSoon(String get, String pay) => '$get for $pay can be traded again in a few minutes.';
   static String bookUpTo(String x) => 'The book can fill up to $x now.';
   static const review = 'Review';
   static const confirm = 'Trade';
@@ -694,6 +696,22 @@ Map<String, BigInt> spendableFrom(List coins, Map? plans) {
   return out;
 }
 
+/// Book entries and whether the maker can offer more after its next round.
+class _BookEntries extends ListBase<BookEntry> {
+  final _items = <BookEntry>[];
+  bool soon = false;
+  @override
+  int get length => _items.length;
+  @override
+  set length(int value) => _items.length = value;
+  @override
+  BookEntry operator [](int index) => _items[index];
+  @override
+  void operator []=(int index, BookEntry value) => _items[index] = value;
+  @override
+  void add(BookEntry value) => _items.add(value);
+}
+
 /// One entry of the single-step book.
 class BookEntry {
   BookEntry({
@@ -985,10 +1003,11 @@ class QuoteResult {
 /// the book fills less than was typed (the most one source fills now). Or [why] it has none:
 /// not-listed | not-offered | too-small.
 class Estimate {
-  const Estimate({required BigInt this.pay, required BigInt this.receive, this.short}) : why = null, again = false;
-  const Estimate.no(String this.why, {this.again = false}) : pay = null, receive = null, short = null;
+  const Estimate({required BigInt this.pay, required BigInt this.receive, this.short, this.soon = false}) : why = null, again = false;
+  const Estimate.no(String this.why, {this.again = false}) : pay = null, receive = null, short = null, soon = false;
   final BigInt? pay, receive;
   final ({BigInt receive, BigInt pay})? short;
+  final bool soon;
   final String? why;
   /// not-offered: the pair was offered a moment ago ([kOfferedAgainMs]), so it is asked again.
   final bool again;
@@ -1300,13 +1319,16 @@ class UserTradeEngine {
   }
 
   Future<List<BookEntry>> _entries(String pay, String receive, List<String> sources) async {
-    final out = <BookEntry>[];
+    final out = _BookEntries();
     // A maker quotes in-tree swaps, and, with a Bitcoin Lightning node, BTC in one hash-lock.
     if (sources.contains('leaf-maker') || (sources.contains('btc-gateway') && _btc != null)) {
       // Every maker at once: one that does not answer costs its own wait, not the others'.
       final got = await Future.wait(d.makers().map((m) async {
         try {
           final q = await d.fetchJson('$m/v1/quotes');
+          if (((q['after_next_round'] as List?) ?? const []).any((x) => x is Map && x['give_asset'] == receive && x['want_asset'] == pay)) {
+            out.soon = true;
+          }
           // Every pair the maker offers now, not only the one asked: a pair asked next that it offered
           // a moment ago and offers not now is asked again ([kOfferedAgainMs]), not refused.
           for (final x in (q['quotes'] as List?) ?? const []) {
@@ -1620,6 +1642,10 @@ class UserTradeEngine {
             }
           } catch (err) {
             d.log('[user trade] maker firm: $err');
+            if (RegExp(r'does not hold that much|after its next round').hasMatch('$err')) {
+              give ~/= BigInt.two;
+              if (give >= e.minReceive && give > BigInt.zero) continue;
+            }
             return null;
           }
         }
@@ -1809,7 +1835,8 @@ class UserTradeEngine {
     final es = c.es.where((e) => (e.source != 'btc-gateway' || _btc != null) && e.maxReceive > BigInt.zero).toList();
     // Offers only the wallet's Bitcoin side can take, while it is still starting (a wallet just
     // opened): not "not offered", but a price that takes a moment, asked again by itself.
-    if (es.isEmpty) return Estimate.no('not-offered', again: offeredAgain(pay, receive) || _btcStarting(sources));
+    final soon = (c.es is _BookEntries && (c.es as _BookEntries).soon) || es.any((e) => e.raw['after_next_round'] == true);
+    if (es.isEmpty) return Estimate.no(soon ? 'soon' : 'not-offered', again: offeredAgain(pay, receive) || _btcStarting(sources));
     ({BigInt receive, BigInt pay})? most;
     for (final e in es) {
       if (most == null || e.maxReceive > most.receive) most = (receive: e.maxReceive, pay: _ceilDiv(e.maxReceive * e.rateNum, e.rateDen));
@@ -1830,7 +1857,7 @@ class UserTradeEngine {
       // price's rounding leaves of the amount, less than one atom of what is received, is not. The
       // web wallet's rule.
       final short = best.receive < (payAtoms * bestE!.rateDen) ~/ bestE.rateNum;
-      return Estimate(pay: payAtoms, receive: best.receive, short: short ? most : null);
+      return Estimate(pay: payAtoms, receive: best.receive, short: short ? most : null, soon: soon);
     }
     final r = receiveAtoms ?? BigInt.zero;
     if (r <= BigInt.zero) return const Estimate.no('too-small');
@@ -1841,7 +1868,7 @@ class UserTradeEngine {
       if (least == null || p < least) least = p;
     }
     if (least != null) return Estimate(pay: least, receive: r);
-    return r > most!.receive ? Estimate(pay: most.pay, receive: most.receive, short: most) : const Estimate.no('too-small');
+    return r > most!.receive ? Estimate(pay: most.pay, receive: most.receive, short: most, soon: soon) : const Estimate.no('too-small');
   }
 
   /// The least expiry (median time) a resting order's coin asked of the wallet's coins in this quote,
@@ -2594,8 +2621,10 @@ class UserTradeEngine {
     return null;
   }
 
+  static bool _movedOn(Map c) => const ['spent', 'given', 'offered', 'sending', 'exiting', 'exited'].contains(c['state']);
+
   bool _releasedLive(Map? p) =>
-      p != null && p['state'] == 'released' && ((p['new_leaves'] as List?) ?? const []).every((n) => (n as Map)['state'] == 'live');
+      p != null && p['state'] == 'released' && ((p['new_leaves'] as List?) ?? const []).every((n) => (n as Map)['state'] == 'live' || _movedOn(n));
 
   final _advancing = <String, Future<Map<String, dynamic>>>{};
 
@@ -3055,7 +3084,16 @@ class UserTradeEngine {
           targetOf['${c['leaf_id']}'] = t;
           continue;
         }
-        if (c != null && id != null && (c['state'] == 'spent' || c['state'] == 'given')) continue;
+        if (c != null && id != null && _movedOn(c)) continue;
+        if (c == null && id == null) {
+          final gone = all
+              .where((x) => !used.contains(x) && x['asset'] == t['asset'] && '${x['value']}' == '${t['value']}' && _movedOn(x))
+              .firstOrNull;
+          if (gone != null) {
+            used.add(gone);
+            continue;
+          }
+        }
         final why = id != null ? 'coin $id is not live yet' : 'no live coin of ${t['value']} of ${t['asset']} yet';
         if (rec['settleWhy'] != why) {
           rec['settleWhy'] = why;
@@ -3110,7 +3148,7 @@ class UserTradeEngine {
     final ps = [for (final id in ((rec['settle'] as Map)['participations'] as List)) await _participation('$id')];
     rec['settleState'] = [for (final p in ps) p?['state']];
     if (ps.every(_releasedLive)) return true;
-    if (ps.any((p) => p != null && ['void', 'expired', 'refused', 'lost'].contains(p['state']))) rec['settle'] = null;
+    if (ps.any((p) => p == null || ['void', 'expired', 'refused', 'lost'].contains(p['state']))) rec['settle'] = null;
     return false;
   }
 
