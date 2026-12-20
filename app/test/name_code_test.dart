@@ -281,7 +281,7 @@ void main() {
         } else if (r < 0.55) {
           ({String id, int index})? c;
           if (stock.isNotEmpty) {
-            c = last = stock.removeAt(0);
+            c = last = stock.removeLast();
           } else {
             c = last;
             if (c != null) reusedTotal++;
@@ -310,6 +310,9 @@ void main() {
       }
       for (final i in everHanded) {
         expect(i <= scanReach({...paid, i}), isTrue, reason: 'address $i found after a restore (run $run)');
+      }
+      for (final i in paid) {
+        expect(i <= scanReach(paid), isTrue, reason: 'payment at $i found (run $run)');
       }
     }
     expect(reusedTotal, greaterThan(0));

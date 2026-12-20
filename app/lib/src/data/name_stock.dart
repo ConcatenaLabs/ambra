@@ -54,7 +54,8 @@ typedef StockCode = ({int index, int? until});
 /// holds of it ([held]: ids) and the time: which codes were handed out since ([served]), which to
 /// take back ([drop]: still held, lapsing within the margin), which stay ([keep]) and how many to
 /// make ([make]). Ids the service holds that the wallet did not make (a copy of the wallet open
-/// elsewhere) count toward the stock and are left alone.
+/// elsewhere) do not count toward this wallet's target. The service retains the newest valid
+/// codes up to its cap, evicting older entries when necessary.
 ({List<String> served, List<String> drop, List<String> keep, int make}) planTopUp({
   required Map<String, StockCode> mine,
   required List<String> held,
@@ -73,7 +74,6 @@ typedef StockCode = ({int index, int? until});
       keep.add(id);
     }
   });
-  final others = held.where((id) => !mine.containsKey(id)).length;
-  final make = size - keep.length - others;
+  final make = size - keep.length;
   return (served: served, drop: drop, keep: keep, make: make < 0 ? 0 : make);
 }
