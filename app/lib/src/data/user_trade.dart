@@ -2077,6 +2077,9 @@ class UserTradeEngine {
       return _put(rec);
     }
 
+    // A ready answer followed by another depth refusal must not reset the deadline.
+    final bound = (rec['settleMost'] as num?)?.toInt() ?? kSettleMostMs;
+    if (d.now() - since > bound) return late();
     Map? v;
     try {
       v = (await _settleAsk(rec)) as Map?;
@@ -2108,7 +2111,9 @@ class UserTradeEngine {
       unawaited(_syncShared());
       return rec;
     }
+    if (d.now() - since > upTo) return late();
     await _syncShared();
+    if (d.now() - since > upTo) return late();
     return _repriceWithin(rec, upTo, since);
   }
 

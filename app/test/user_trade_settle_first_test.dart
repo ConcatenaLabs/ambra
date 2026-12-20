@@ -61,6 +61,9 @@ class SettleStandIn {
           'dates': {'expiry': 1800000000},
         };
       case 'swap_accept':
+        if (deepAt == 'permanent-depth' || (deep && deepAt == 'depth')) {
+          throw Refusal('server_refused', 'refused (409 depth_limit)', {'code': 'depth_limit'});
+        }
         if (deep && deepAt == 'accept') throw settleFirst(['c1']);
         if (deep && deepAt == 'live') {
           throw Refusal('refused', 'refused: the wallet holds 0 of asset $x in live coins, and paying 400000 takes 400192 with the margins its transactions leave for their fees');
@@ -164,6 +167,35 @@ Future<Map<String, dynamic>> follow(UserTradeEngine eng, void Function() tick, {
 }
 
 void main() {
+  for (final permanent in [false, true]) {
+    test('depth refusal recovery, permanent: $permanent', () async {
+      final s = SettleStandIn(deepAt: permanent ? 'permanent-depth' : 'depth');
+      var t = 1000000;
+      final eng = s.engine(() => t);
+      final q = await eng.quote(pay: x, receive: y, amount: BigInt.from(400000));
+      final rec = await eng.confirm(q.choice!, q.ticket!);
+      expect(rec['state'], 'settling');
+      expect(rec['accepted'], q.ticket!.toJson());
+      await Future<void>.delayed(Duration.zero);
+      expect(s.settleAsks.first, {'asset': x});
+      var r = await follow(eng, () => t += 15000);
+      if (permanent) {
+        expect(r['state'], 'settling');
+        final asks = s.settleAsks.length;
+        t += kSettleMostMs + 1;
+        r = await eng.advance((await eng.records()).first);
+        expect(r['state'], 'returned');
+        expect(tradeStateWord(r, t), UserWords.returnedLate);
+        expect(s.settleAsks.length, asks);
+        expect(s.swaps, isEmpty);
+      } else {
+        expect(['sent', 'settled'], contains(r['state']));
+        expect(s.swaps, hasLength(1));
+      }
+      expect(await eng.records(), hasLength(1));
+    });
+  }
+
   // Review RV93, F2: more than the balance shows, while every coin of the asset is in a round of the
   // wallet's own, is answered as web main does (part-ready, "That is more than your <amount>."),
   // never "not ready".
