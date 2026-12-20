@@ -111,7 +111,8 @@ Future<String> arkPay({
 );
 
 /// What paying `sats` out of the ark to the Bitcoin address `destination` costs
-/// now, the fee on top of the amount: `{fee, gross}`.
+/// now, the fee on top of the amount: `{fee, gross, vtxos}` (`vtxos`: the ark's
+/// coins that would pay it, 0 when it cannot now and the fee is Bark's ceiling).
 Future<String> arkOffboardFee({
   required String destination,
   required BigInt sats,
@@ -121,8 +122,9 @@ Future<String> arkOffboardFee({
 );
 
 /// The most the ark can pay the Bitcoin address `destination` now, its own fee
-/// paid out of what is spendable: `{max, fee, spendable, min}` in sats (`min`:
-/// the least the address takes).
+/// paid out of what one offboard can draw on: `{max, fee, spendable, reach,
+/// min}` in sats (`reach`: what one offboard can draw on of what is spendable;
+/// `min`: the least the address takes).
 Future<String> arkOffboardMax({required String destination}) =>
     RustLib.instance.api.crateApiArkBtcArkOffboardMax(destination: destination);
 

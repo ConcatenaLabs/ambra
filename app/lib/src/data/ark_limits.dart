@@ -135,6 +135,17 @@ BigInt moveOutAtoms({required Object? held, required num? board, required num? h
   return over > BigInt.zero ? over : BigInt.zero;
 }
 
+/// The BTC the move down sends to the address (#530): what is above `board` ([moveOutAtoms],
+/// [over]), less the move's own [fee], which the ark pays on top of what it sends, so it then rests
+/// at `board` rather than that fee below it; at most [max], the most the ark can send there (its fee
+/// off). Sats, zero when nothing is left to move: a fee of [over] or more moves nothing, never a
+/// move that costs more than it brings down.
+BigInt moveOutSats(Object? over, Object? fee, [Object? max]) {
+  var s = _big(over) - _big(fee);
+  if (max != null && s > _big(max)) s = _big(max);
+  return s > BigInt.zero ? s : BigInt.zero;
+}
+
 /// The USD from which one payment goes to the address rather than the ark, or null for never.
 double? directUsd(ArkFigures l) => l.direct;
 

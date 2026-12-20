@@ -106,6 +106,18 @@ void main() {
           reason: 'no price, no move');
     });
 
+    test('the move down leaves the ark at its resting level, its fee taken into account (#530)', () {
+      // BX1's live case: 46,371 held, resting level 18,650, the move's fee 7,601 (27,721 moved, 11,049 left).
+      final over = b(46371) - b(18650);
+      expect(over, b(27721), reason: 'what was moved before: the ark then rested 7,601 below its level');
+      final sats = moveOutSats(over, b(7601), b(1000000));
+      expect(b(46371) - sats - b(7601), b(18650));
+      expect(moveOutSats(over, b(7601), b(10000)), b(10000), reason: 'at most what the ark can send there');
+      expect(moveOutSats(b(5000), b(7601)), BigInt.zero, reason: 'nothing when the fee is more than what is above the level');
+      expect(moveOutSats(b(7601), b(7601)), BigInt.zero, reason: 'nor when it is as much');
+      expect(moveOutSats(b(19000), b(7584), BigInt.zero), BigInt.zero, reason: 'nor when the ark can send nothing there');
+    });
+
     test('one BTC payment of 1500 USD or more goes to the address straight away; none on Sequentia', () {
       expect(directUsd(kArkLimits.btc), 1500);
       expect(directUsd(kArkLimits.asset), isNull);

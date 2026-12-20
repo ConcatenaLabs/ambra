@@ -367,6 +367,17 @@ pub fn btc_prepare_confirmed(
     Ok(BtcTx { hex, txid, fee_sats: fee.to_string(), vsize: tx.vsize() as u64, inputs: tx.input.len() as u32 })
 }
 
+/// The fee, in sats as a string, of a board's funding that drains `inputs`
+/// confirmed coins whole to `address` (one output, no change) at `fee_rate`
+/// sat/vB: priced for as many inputs as there are coins
+/// ([`BtcConfirmed::confirmed_coins`]), so [`btc_prepare_confirmed`] builds the
+/// payment of everything confirmed less it however many coins that spends.
+/// The web wallet's `boardAmount` `chainFee`.
+#[flutter_rust_bridge::frb(sync)]
+pub fn btc_drain_fee(address: String, inputs: u32, fee_rate: f64) -> Result<String> {
+    crate::btc_confirmed::drain_fee_to(&btc_params(), &address, inputs, fee_rate).map(|f| f.to_string()).map_err(err)
+}
+
 /// Broadcast a prepared Bitcoin testnet4 transaction hex; returns the txid.
 pub fn btc_broadcast(t4_api: String, tx_hex: String) -> Result<String> {
     lwk_wollet::btc::wallet::broadcast(&t4_api, &tx_hex).map_err(rerr)

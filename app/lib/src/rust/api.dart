@@ -158,6 +158,22 @@ Future<BtcTx> btcPrepareConfirmed({
   feeRate: feeRate,
 );
 
+/// The fee, in sats as a string, of a board's funding that drains `inputs`
+/// confirmed coins whole to `address` (one output, no change) at `fee_rate`
+/// sat/vB: priced for as many inputs as there are coins
+/// ([`BtcConfirmed::confirmed_coins`]), so [`btc_prepare_confirmed`] builds the
+/// payment of everything confirmed less it however many coins that spends.
+/// The web wallet's `boardAmount` `chainFee`.
+String btcDrainFee({
+  required String address,
+  required int inputs,
+  required double feeRate,
+}) => RustLib.instance.api.crateApiBtcDrainFee(
+  address: address,
+  inputs: inputs,
+  feeRate: feeRate,
+);
+
 /// Broadcast a prepared Bitcoin testnet4 transaction hex; returns the txid.
 Future<String> btcBroadcast({required String t4Api, required String txHex}) =>
     RustLib.instance.api.crateApiBtcBroadcast(t4Api: t4Api, txHex: txHex);

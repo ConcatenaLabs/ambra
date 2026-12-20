@@ -86,6 +86,35 @@ fn fee_at(rate: f64, nin: usize, outs: &[usize]) -> u64 {
     (vbytes(nin, outs) as f64 * rate).ceil() as u64
 }
 
+/// The rate asked, or the kit's default for none.
+fn rate_of(fee_rate: f64) -> f64 {
+    if fee_rate > 0.0 {
+        fee_rate
+    } else {
+        lwk_wollet::btc::DEFAULT_FEERATE
+    }
+}
+
+/// The fee of spending `nin` P2WPKH coins whole to one output whose script is
+/// `dest_len` bytes long, with no change, at `fee_rate` sat/vB: what a board's
+/// funding pays to drain every confirmed coin, priced for as many inputs as
+/// there are coins (the web wallet's `boardAmount` `chainFee`, `10.75 + 68 n +
+/// 43` vB to a taproot output). Paying everything less this fee, [`select`]
+/// spends every coin and takes exactly this fee.
+pub fn drain_fee(nin: usize, fee_rate: f64, dest_len: usize) -> u64 {
+    fee_at(rate_of(fee_rate), nin, &[dest_len])
+}
+
+/// [`drain_fee`] of `nin` coins to the address `dest_addr`, read on the kit's
+/// network.
+pub fn drain_fee_to(params: &ChainAddressParams, dest_addr: &str, nin: u32, fee_rate: f64) -> Result<u64, String> {
+    if nin == 0 {
+        return Err("no confirmed BTC to move".into());
+    }
+    let dest = destination(params, dest_addr)?;
+    Ok(drain_fee(nin as usize, fee_rate, dest.script_pubkey().len()))
+}
+
 /// The coins a payment spends, its fee, and its change (0 for none).
 #[derive(Debug, PartialEq, Eq)]
 pub struct Selection {
@@ -96,14 +125,17 @@ pub struct Selection {
 
 /// The kit's selection, over the confirmed coins alone: the largest first
 /// until they cover `amount` and the fee at `fee_rate` sat/vB with a change
-/// output; change at or below dust goes to the fee. `dest_len` and
-/// `change_len` are the lengths of the destination's and the change's scripts.
-/// A coin still in the mempool is never taken, however large.
+/// output; change at or below dust goes to the fee. When every coin is taken
+/// and does not cover a change output's fee besides (a drain: everything less
+/// [`drain_fee`]), the payment has no change and what is left over goes to the
+/// fee. `dest_len` and `change_len` are the lengths of the destination's and
+/// the change's scripts. A coin still in the mempool is never taken, however
+/// large.
 pub fn select(coins: &[Coin], amount: u64, fee_rate: f64, dest_len: usize, change_len: usize) -> Result<Selection, String> {
     if amount == 0 {
         return Err("enter an amount greater than zero".into());
     }
-    let rate = if fee_rate > 0.0 { fee_rate } else { lwk_wollet::btc::DEFAULT_FEERATE };
+    let rate = rate_of(fee_rate);
     let mut pool: Vec<&Coin> = coins.iter().filter(|c| c.confirmed).collect();
     if pool.is_empty() {
         return Err("no confirmed BTC to move".into());
@@ -123,14 +155,11 @@ pub fn select(coins: &[Coin], amount: u64, fee_rate: f64, dest_len: usize, chang
         }
     }
     let fee = fee_at(rate, sel.len(), &with_change);
-    if sum < amount.saturating_add(fee) {
-        return Err("insufficient confirmed BTC for amount + fee".into());
+    if sum >= amount.saturating_add(fee) && sum - amount - fee > DUST {
+        return Ok(Selection { coins: sel, fee, change: sum - amount - fee });
     }
-    let change = sum - amount - fee;
-    if change > DUST {
-        return Ok(Selection { coins: sel, fee, change });
-    }
-    // Dust change is not worth an output: it goes to the fee.
+    // No change output: what it would hold is dust, or less than the output itself costs (a
+    // drain of every coin, priced without one). It goes to the fee.
     if sum < amount.saturating_add(fee_at(rate, sel.len(), &[dest_len])) {
         return Err("insufficient confirmed BTC for amount + fee".into());
     }
@@ -379,8 +408,71 @@ mod tests {
         // Change at or below dust goes to the fee.
         let s = select(&coins, 50_000 - fee - 200, 2.0, P2TR, P2WPKH).unwrap();
         assert_eq!((s.change, s.fee), (0, fee + 200));
+        // Past what a change output's fee leaves, the payment has none: the drain's own fee.
+        let drain = drain_fee(2, 2.0, P2TR);
+        let s = select(&coins, 50_000 - drain, 2.0, P2TR, P2WPKH).unwrap();
+        assert_eq!((s.coins.len(), s.change, s.fee), (2, 0, drain));
         // One sat more than the confirmed coins cover is refused, the unconfirmed coin left alone.
-        assert!(select(&coins, 50_000 - fee + 1, 2.0, P2TR, P2WPKH).is_err());
+        assert_eq!(
+            select(&coins, 50_000 - drain + 1, 2.0, P2TR, P2WPKH).unwrap_err(),
+            "insufficient confirmed BTC for amount + fee"
+        );
+    }
+
+    /// The board drains every confirmed coin, its fee priced for that many inputs: one, three or
+    /// ten coins, the payment of everything less [`drain_fee`] is built, spends every coin and
+    /// pays exactly that fee. Priced for one input and 200 sat more, as it was, the drain of three
+    /// coins or more was refused at every pass.
+    #[test]
+    fn draining_every_confirmed_coin_pays_its_own_fee_however_many() {
+        let old = fee_at(2.0, 1, &[P2TR, P2WPKH]) + 200;
+        for n in [1u8, 2, 3, 4, 10] {
+            let mut coins: Vec<Coin> = (1..=n).map(|i| coin(i, 9_000 + 1_000 * i as u64, true)).collect();
+            coins.push(coin(n + 1, 500_000, false));
+            let have = confirmed_sats(&coins);
+            let fee = drain_fee(n as usize, 2.0, P2TR);
+            assert_eq!(fee, 2 * (10.75f64 + 68.0 * n as f64 + 43.0).ceil() as u64, "the web wallet's chainFee, {n} coins");
+            let s = select(&coins, have - fee, 2.0, P2TR, P2WPKH).unwrap_or_else(|e| panic!("{n} coins: {e}"));
+            assert_eq!(s.coins.len(), n as usize, "every confirmed coin, {n}");
+            assert!(s.coins.iter().all(|c| c.confirmed));
+            assert_eq!((s.change, s.fee), (0, fee), "{n} coins");
+            assert!(select(&coins, have - fee + 1, 2.0, P2TR, P2WPKH).is_err(), "{n} coins, one sat more");
+            // The old sizing fits one or two coins only.
+            assert_eq!(select(&coins, have - old, 2.0, P2TR, P2WPKH).is_ok(), n < 3, "{n} coins at the old fee");
+        }
+    }
+
+    /// Ten confirmed coins drained, built and signed: the fee priced for ten inputs pays at least
+    /// the rate asked on the transaction as signed.
+    #[test]
+    fn a_drain_of_ten_coins_signed_pays_its_rate() {
+        let params = ChainAddressParams::testnet();
+        let secp = Secp256k1::new();
+        let account = account(MNEMONIC, &params).unwrap();
+        let dest = destination(&params, "tb1pqqqqp399et2xygdj5xreqhjjvcmzhxw4aywxecjdzew6hylgvsesf3hn0c").unwrap();
+        let coins: Vec<Coin> = (1..=10).map(|i| coin(i, 3_000 * i as u64, true)).collect();
+        let have = confirmed_sats(&coins);
+        let fee = drain_fee_to(&params, &dest.to_string(), 10, 2.0).unwrap();
+        assert_eq!(fee, drain_fee(10, 2.0, P2TR));
+        let sel = select(&coins, have - fee, 2.0, dest.script_pubkey().len(), P2WPKH).unwrap();
+        let tx = build_signed(&secp, &account, &params, &dest, have - fee, &sel, 5).unwrap();
+        assert_eq!((tx.input.len(), tx.output.len()), (10, 1));
+        assert_eq!(tx.output[0].value, Amount::from_sat(have - fee));
+        assert!(fee as f64 / tx.vsize() as f64 >= 2.0, "{} sat for {} vB", fee, tx.vsize());
+    }
+
+    #[test]
+    fn the_drain_fee_reads_its_address() {
+        let params = ChainAddressParams::testnet();
+        let taproot = "tb1pqqqqp399et2xygdj5xreqhjjvcmzhxw4aywxecjdzew6hylgvsesf3hn0c";
+        assert_eq!(drain_fee_to(&params, taproot, 3, 2.0), Ok(drain_fee(3, 2.0, P2TR)));
+        assert_eq!(
+            drain_fee_to(&params, "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", 3, 2.0),
+            Ok(drain_fee(3, 2.0, P2WPKH))
+        );
+        assert_eq!(drain_fee_to(&params, taproot, 0, 2.0).unwrap_err(), "no confirmed BTC to move");
+        assert!(drain_fee_to(&params, "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", 3, 2.0).is_err());
+        assert!(drain_fee_to(&params, "hello", 3, 2.0).is_err());
     }
 
     #[test]
