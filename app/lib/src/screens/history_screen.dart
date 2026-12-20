@@ -968,7 +968,7 @@ class RestrictedRequestHistoryAction extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => SecondaryButton(
-          label: devMode ? 'Sign an OpenAMP request' : 'Approved a restricted-asset request',
+          label: devMode ? 'Sign an OpenAMP request' : 'Approve a restricted-asset request',
           icon: Icons.draw,
           onPressed: onPressed,
         );

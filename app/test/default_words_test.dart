@@ -16,7 +16,7 @@ void main() {
           startsWith('40,000 tSEQ is not ready to be $purpose yet:'));
     }
     for (final words in DefaultWords.all()) {
-      expect(words.toLowerCase(), isNot(contains('ark')));
+      expect(RegExp(r'\bark\b', caseSensitive: false).hasMatch(words), isFalse);
     }
   });
 

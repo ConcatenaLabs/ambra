@@ -10,14 +10,16 @@ class RestrictedReceiveCard extends StatefulWidget {
   const RestrictedReceiveCard({
     super.key,
     required this.aid,
+    required this.devMode,
     required this.assets,
     required this.depositAddress,
     required this.copy,
   });
   final String aid;
+  final bool devMode;
   final List<OpenAmpAsset> assets;
   final Future<String?> Function(String) depositAddress;
-  final void Function(String) copy;
+  final void Function(String, String) copy;
 
   @override
   State<RestrictedReceiveCard> createState() => _RestrictedReceiveCardState();
@@ -66,12 +68,14 @@ class _RestrictedReceiveCardState extends State<RestrictedReceiveCard> {
 
   @override
   Widget build(BuildContext context) {
-    final asset = widget.assets.where((a) => a.id == _asset).firstOrNull;
+    final assets = {for (final a in widget.assets) a.id: a}.values.toList();
+    final effectiveSelected = assets.any((a) => a.id == _asset) ? _asset : null;
+    final asset = assets.where((a) => a.id == effectiveSelected).firstOrNull;
     return AmbraCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const SectionLabel(DefaultWords.restrictedReceive),
+          SectionLabel(widget.devMode ? 'Restricted assets (OpenAMP)' : DefaultWords.restrictedReceive),
           const SizedBox(height: 12),
           const Text(DefaultWords.restrictedLine, style: AmbraText.sub),
           const SizedBox(height: 12),
@@ -81,17 +85,17 @@ class _RestrictedReceiveCardState extends State<RestrictedReceiveCard> {
             style: AmbraText.mono.copyWith(fontSize: 14),
           ),
           SecondaryButton(
-            label: DefaultWords.copy,
+            label: widget.devMode ? 'Copy account id' : DefaultWords.copy,
             icon: Icons.copy,
-            onPressed: () => widget.copy(widget.aid),
+            onPressed: () => widget.copy(widget.aid, widget.devMode ? 'Account id copied' : DefaultWords.addressCopied),
           ),
-          if (widget.assets.length > 1)
+          if (assets.length > 1)
             DropdownButton<String>(
               key: const Key('restricted-asset-picker'),
-              value: _asset,
+              value: effectiveSelected,
               isExpanded: true,
               items: [
-                for (final a in widget.assets)
+                for (final a in assets)
                   DropdownMenuItem(value: a.id, child: Text(a.ticker)),
               ],
               onChanged: _select,
@@ -116,9 +120,9 @@ class _RestrictedReceiveCardState extends State<RestrictedReceiveCard> {
                 style: AmbraText.mono.copyWith(fontSize: 14),
               ),
               SecondaryButton(
-                label: DefaultWords.copy,
+                label: widget.devMode ? 'Copy deposit address' : DefaultWords.copy,
                 icon: Icons.copy,
-                onPressed: () => widget.copy(_address!),
+                onPressed: () => widget.copy(_address!, widget.devMode ? 'Deposit address copied' : DefaultWords.addressCopied),
               ),
             ],
           ],

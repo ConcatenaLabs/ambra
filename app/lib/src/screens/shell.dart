@@ -2384,6 +2384,10 @@ class _ReceiveTabState extends State<ReceiveTab> {
   /// about a payment coming in reads (the web wallet's `recvSnapshot`). The chain's part is the
   /// last one read, less what a move of the wallet's own took from it ([LeafService.onchainLessBoards]),
   /// so such a move says nothing.
+  List<String>? _receiveNodes;
+  Set<String> _receiveNodeAssets = {};
+  DateTime? _lastChannelSample;
+
   Future<Map<String, ReceiveFigure>> _figures() async {
     final l = LeafService.instance, ark = ArkBtcService.instance;
     final chain = {
@@ -2395,10 +2399,14 @@ class _ReceiveTabState extends State<ReceiveTab> {
     // unknown channel balance for zero and report its later return as income.
     var channels = <Map>[];
     if (LightningService.instance.configured) {
-      final mnemonic = await WalletRepository.instance.readMnemonic();
-      if (mnemonic == null) throw StateError('Wallet is not open');
-      final nodes = lnkeys.ownNodeKeysFor(mnemonic, [...SeqAssets.resolvedIds, ...chain.keys]);
-      final status = await LightningService.instance.getStatus(nodes: nodes);
+      final assets = {...SeqAssets.resolvedIds, ...chain.keys};
+      if (_receiveNodes == null || !_receiveNodeAssets.containsAll(assets)) {
+        final mnemonic = await WalletRepository.instance.readMnemonic();
+        if (mnemonic == null) throw StateError('Wallet is not open');
+        _receiveNodes = lnkeys.ownNodeKeysFor(mnemonic, assets);
+        _receiveNodeAssets = assets;
+      }
+      final status = await LightningService.instance.getStatus(nodes: _receiveNodes!);
       channels = ((status.raw['channels'] as List?) ?? const []).whereType<Map>()
           .where((c) => '${c['node_key'] ?? ''}'.isNotEmpty).toList();
     }
@@ -2442,6 +2450,16 @@ class _ReceiveTabState extends State<ReceiveTab> {
 
   Future<void> _watchTick() async {
     if (!mounted || !widget.isActive || DevMode.instance.on || _watchReading) return;
+    // Sample all rails together: combining fresh chain balances with stale
+    // channel balances could report an internal channel move as a payment.
+    if (LightningService.instance.configured) {
+      final now = DateTime.now();
+      if (_lastChannelSample != null &&
+          now.difference(_lastChannelSample!) < const Duration(seconds: 15)) {
+        return;
+      }
+      _lastChannelSample = now;
+    }
     _watchReading = true;
     try {
       final snap = await _figures();
@@ -3060,10 +3078,11 @@ class _ReceiveTabState extends State<ReceiveTab> {
         const SizedBox(height: 18),
         RestrictedReceiveCard(
           key: const Key('receive-restricted-card'),
+          devMode: false,
           aid: _ampAid!,
-          assets: OpenAmpService.instance.assets,
+          assets: List.of(OpenAmpService.instance.assets),
           depositAddress: OpenAmpService.instance.depositAddress,
-          copy: (value) => _copy(value, DefaultWords.addressCopied),
+          copy: _copy,
         ),
       ],
     ];
@@ -3185,10 +3204,11 @@ class _ReceiveTabState extends State<ReceiveTab> {
         if (_ampAid != null) ...[
           const SizedBox(height: 18),
           RestrictedReceiveCard(
+            devMode: true,
             aid: _ampAid!,
-            assets: OpenAmpService.instance.assets,
+            assets: List.of(OpenAmpService.instance.assets),
             depositAddress: OpenAmpService.instance.depositAddress,
-            copy: (value) => _copy(value, DefaultWords.addressCopied),
+            copy: _copy,
           ),
         ],
         ],

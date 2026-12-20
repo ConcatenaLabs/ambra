@@ -13,14 +13,16 @@ void main() {
     List<OpenAmpAsset> list,
     Future<String?> Function(String) fetch, {
     void Function(String)? copy,
+    bool devMode = false,
   }) => MaterialApp(
     home: Scaffold(
       body: SingleChildScrollView(
         child: RestrictedReceiveCard(
           aid: 'account-id',
+          devMode: devMode,
           assets: list,
           depositAddress: fetch,
-          copy: copy ?? (_) {},
+          copy: (value, message) => copy?.call(value),
         ),
       ),
     ),
@@ -45,6 +47,23 @@ void main() {
     await tester.tap(find.text('Copy').last);
     expect(copied, ['deposit-TWO']);
   });
+
+  for (final dev in [false, true]) {
+    testWidgets('wording and duplicate assets in mode $dev', (tester) async {
+      await tester.pumpWidget(card([...assets, assets.first],
+          (id) async => 'deposit-$id', devMode: dev));
+      await tester.pumpAndSettle();
+      expect(find.text((dev ? 'Restricted assets (OpenAMP)' : 'Receive a restricted asset').toUpperCase()), findsOneWidget);
+      expect(find.text('Copy account id'), dev ? findsOneWidget : findsNothing);
+      expect(find.text('Copy deposit address'), dev ? findsOneWidget : findsNothing);
+      await tester.tap(find.byKey(const Key('restricted-asset-picker')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('TWO').last);
+      await tester.pumpAndSettle();
+      expect(find.text('deposit-TWO'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('single asset needs no picker; account alone also works', (
     tester,

@@ -20,12 +20,12 @@ void main() {
         );
         final shown = dev
             ? 'Sign an OpenAMP request'
-            : 'Approved a restricted-asset request';
+            : 'Approve a restricted-asset request';
         expect(find.text(shown), findsOneWidget);
         expect(
           find.text(
             dev
-                ? 'Approved a restricted-asset request'
+                ? 'Approve a restricted-asset request'
                 : 'Sign an OpenAMP request',
           ),
           findsNothing,
