@@ -113,7 +113,7 @@ class FileTradeMirror implements TradeMirrorTarget {
     final fut = (() async {
       final docs = await getApplicationDocumentsDirectory();
       final d = Directory('${docs.path}/trade-mirror');
-      if (!await d.exists()) await d.create(recursive: true);
+      if (!d.existsSync()) d.createSync(recursive: true);
       return d;
     })();
     _dirFut = fut;
@@ -129,19 +129,24 @@ class FileTradeMirror implements TradeMirrorTarget {
   @override
   Future<String?> read(String listKey) async {
     final f = await _file(listKey);
-    if (!await f.exists()) return null;
-    return f.readAsString();
+    if (!f.existsSync()) return null;
+    return f.readAsStringSync();
   }
 
   @override
   Future<void> write(String listKey, String value) async {
-    await (await _file(listKey)).writeAsString(value, flush: true);
+    final f = await _file(listKey);
+    // Small recovery records must not queue behind dart:io DNS workers. Keep the
+    // previous complete record until the flushed replacement is ready.
+    final temp = File('${f.path}.tmp');
+    temp.writeAsStringSync(value, flush: true);
+    temp.renameSync(f.path);
   }
 
   @override
   Future<void> delete(String listKey) async {
     final f = await _file(listKey);
-    if (await f.exists()) await f.delete();
+    if (f.existsSync()) f.deleteSync();
   }
 }
 

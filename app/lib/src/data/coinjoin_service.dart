@@ -28,7 +28,7 @@ library;
 
 import 'dart:convert';
 
-import 'package:http/http.dart' as http;
+import 'bounded_http.dart';
 
 import '../rust/api.dart' as core;
 import 'btc_state.dart';
@@ -72,11 +72,11 @@ class CoinjoinService {
 
   Future<Map<String, dynamic>> _api(String path, [Map<String, dynamic>? body]) async {
     final uri = Uri.parse('$base$path');
-    final res = body == null
-        ? await http.get(uri, headers: {'cache-control': 'no-store'})
-        : await http.post(uri,
+    final res = await boundedHttp((client) => body == null
+        ? client.get(uri, headers: {'cache-control': 'no-store'})
+        : client.post(uri,
             headers: {'content-type': 'application/json', 'cache-control': 'no-store'},
-            body: jsonEncode(body));
+            body: jsonEncode(body)));
     Map<String, dynamic> j;
     try {
       j = res.body.isEmpty ? <String, dynamic>{} : (jsonDecode(res.body) as Map).cast<String, dynamic>();
