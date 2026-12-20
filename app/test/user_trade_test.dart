@@ -23,6 +23,9 @@ class StandIn {
   List<Map<String, dynamic>>? quotes;
   List<String>? last;
   bool away = false;
+  Object? topUp;
+  final settleQuotes = <Map<String, dynamic>>[];
+  BigInt deduction = BigInt.zero;
   String? stored;
 
   /// Commands that answer only after this long (ms): the wallet's library busy with something else.
@@ -42,13 +45,15 @@ class StandIn {
         final p = '${a['offer']}'.split(':');
         return {
           'swap': 's1',
-          'gets': {'asset': y, 'value': p[1]},
+          'gets': {'asset': y, 'value': '${BigInt.parse(p[1]) - deduction}'},
+          'tops_up': topUp,
           'gives': {'asset': x, 'value': p[2]},
           'pays': {'asset': x, 'margins': '192'},
           'change': {'asset': x, 'value': '${3000000 - int.parse(p[2]) - 192}'},
           'dates': {'expiry': 1800000000},
         };
       case 'settle_quote':
+        settleQuotes.add(Map<String, dynamic>.from(a));
         return {'asset': a['asset'], 'value': a['value'], 'fee': '3', 'after': '${int.parse('${a['value']}') - 3}'};
       case 'swap_accept':
         last = '${a['offer']}'.split(':');
@@ -159,6 +164,43 @@ class StandIn {
 }
 
 void main() {
+  for (final scenario in ['valid', 'short', 'wrong asset', 'negative', 'overflow', 'garbage', 'zero']) {
+    test('maker top-up: $scenario', () async {
+      final s = StandIn()
+        ..deduction = BigInt.from(scenario == 'short' ? 8 : 7)
+        ..topUp = {
+          'asset': scenario == 'wrong asset' ? x : y,
+          'margin': scenario == 'zero'
+              ? '0'
+              : scenario == 'negative' ? '-7' : scenario == 'overflow' ? '${BigInt.one << 64}' : '7',
+        };
+      if (scenario == 'garbage') s.topUp = 'garbage';
+      var now = 0;
+      final q = await s.engine(now: () => now += 1000).quote(pay: x, receive: y, amount: BigInt.from(400000));
+      expect(q.ok, scenario == 'valid');
+      if (q.ok) {
+        final c = q.choice!;
+        final gets = BigInt.parse('${(c.terms!['gets'] as Map)['value']}');
+        expect(s.settleQuotes.where((a) => a['asset'] == y).last['value'], '$gets');
+        expect(c.receive, gets - BigInt.from(3));
+        expect(c.fees.any((f) => f['asset'] == y && f['atoms'] == BigInt.from(7)), isTrue);
+        expect(q.ticket!.amountOut, c.receive);
+        expect(costLine(c.fees, fmt, x), contains('10 YT'));
+      }
+    });
+  }
+
+  for (final topUp in <Object>[{'asset': y, 'margin': '0'}, 'garbage']) {
+    test('maker top-up: non-deducting offer accepts $topUp', () async {
+      final s = StandIn()
+        ..deduction = BigInt.zero
+        ..topUp = topUp;
+      var now = 0;
+      final q = await s.engine(now: () => now += 1000).quote(pay: x, receive: y, amount: BigInt.from(400000));
+      expect(q.ok, isTrue, reason: q.why);
+    });
+  }
+
   // #163, #165: every source is asked at once, and one that has not answered by the quote's
   // deadline is left out and let go of, never waited for.
   test('quote: a source slower than the deadline is left out, the price comes from the others, and the late offer is released', () async {

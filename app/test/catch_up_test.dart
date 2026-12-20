@@ -113,6 +113,55 @@ class FakeLibrary {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  for (final scenario in ['channel', 'retry', 'forget', 'prune', 'corrupt', 'non-map']) {
+    test('arrival receipts: $scenario', () async {
+      SharedPreferences.setMockInitialValues({});
+      const host = MethodChannel('receipt-test');
+      const key = 'ambra.leaves.arrivalReceipts';
+      final coin = <String, dynamic>{'leaf_id': 'same', 'asset': 'a', 'value': '5'};
+      final p = await SharedPreferences.getInstance();
+      var calls = 0;
+      final leafCalls = <String>[];
+      if (scenario == 'forget') {
+        const leaves = MethodChannel('ambra/leaves');
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(leaves, (call) async {
+          leafCalls.add(call.method);
+          return null;
+        });
+        addTearDown(() => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(leaves, null));
+      }
+      if (scenario == 'corrupt' || scenario == 'non-map') {
+        await p.setString(key, scenario == 'corrupt' ? '{broken' : '[]');
+      }
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(host, (call) async {
+        calls++;
+        if (scenario == 'retry' && calls == 1) throw PlatformException(code: 'failed');
+        return null;
+      });
+      addTearDown(() => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(host, null));
+      if (scenario == 'prune') {
+        final old = DateTime.now().millisecondsSinceEpoch - kJobEntryKeepMs - 1000;
+        await p.setString(key, jsonEncode({'same': old, 'obsolete': old}));
+      }
+      await notifyArrived(coin, channel: host, dedupe: scenario != 'channel');
+      if (scenario == 'corrupt' || scenario == 'non-map') {
+        expect(calls, 1);
+        final receipts = jsonDecode(p.getString(key)!) as Map;
+        expect(receipts.keys, ['same']);
+        expect(receipts['same'], isA<int>());
+      }
+      if (scenario == 'retry') expect(p.getString(key), isNull);
+      if (scenario == 'forget') {
+        await LeafService.forgetCare(channel: const MethodChannel('ambra/leaves'));
+        expect(leafCalls, contains('clearArrivalReceipts'));
+        expect(p.getString(key), isNull);
+      }
+      await notifyArrived({...coin, 'value': '9'}, channel: host, dedupe: scenario != 'channel');
+      expect(calls, ['prune', 'corrupt', 'non-map'].contains(scenario) ? 1 : 2);
+      if (scenario == 'prune') expect((jsonDecode(p.getString(key)!) as Map).keys, ['same']);
+    });
+  }
+
   group('the rules', () {
     test('kept until held, whole catch-ups counted, every attempt counted, the gate in median time', () {
       expect(phraseCoinsRefused({
@@ -610,6 +659,43 @@ void main() {
       final syncs = lib.syncs.length;
       await l.tickForTest(ticking: false);
       expect(lib.syncs.length, syncs, reason: 'the library\'s catch-up is closed for ten minutes');
+    });
+
+    test('an arrival claimed during the write hook is announced once', () async {
+      l.open = true;
+      lib.elsewhere.add('x');
+      await l.tickForTest(ticking: false);
+      await l.catchUpWrittenForTest();
+      var once = false;
+      LeafService.debugBeforeCatchUpWrite = () async {
+        if (once) return;
+        once = true;
+        await (await SharedPreferences.getInstance()).remove(kAppAliveKey);
+        await jobOutcome(heldPass(coins: [live]), host: host);
+        await notifyArrived(live, channel: host, dedupe: true);
+      };
+      lib.elsewhere.add('z');
+      await l.run('mailbox');
+      await l.catchUpWrittenForTest();
+      expect(once, isTrue);
+      expect(notified, ['x']);
+    });
+
+    test('a retained folded entry is cleanup only for both readers', () async {
+      final p = await SharedPreferences.getInstance();
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final key = '$kJobEntryPrefix${now.toString().padLeft(15, '0')}.retained';
+      final entry = JobEntry(wait: CatchUpWait(since: now, pending: const ['x']));
+      await p.setString(key, jsonEncode(entry.toJson()));
+      await p.setString('ambra.leaves.catchUp', jsonEncode({
+        'wait': CatchUpWait(since: now, pending: const ['z']).toJson(),
+        'folded': [key],
+      }));
+      expect(await readJobEntries(), isEmpty);
+      expect((await readCatchUpKept())!.wait!.pending, ['z']);
+      await jobOutcome(heldPass(coins: [live]), host: host);
+      expect(notified, isEmpty);
+      expect((await readCatchUpKept())!.wait!.pending, ['z']);
     });
 
     // L1: a job's pass written between the app's merge and its write.

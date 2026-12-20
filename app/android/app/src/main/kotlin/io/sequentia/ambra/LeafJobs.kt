@@ -28,6 +28,13 @@ object LeafJobs {
     const val WORK = "ambra-leaf-sync"
     const val CHANNEL_ARRIVED = "ambra-leaves-arrived"
     const val CHANNEL_SERVICE = "ambra-leaves-service"
+    private val notifyLock = Any()
+    private const val RECEIPTS = "ambra-arrival-receipts"
+
+    fun clearArrivalReceipts(context: Context) = synchronized(notifyLock) {
+        context.getSharedPreferences(RECEIPTS, Context.MODE_PRIVATE).edit().clear().commit()
+    }
+
     private const val DAY = 86_400L
 
     /**
@@ -73,7 +80,15 @@ object LeafJobs {
     }
 
     /** A notification for one coin received; [id] tells two coins apart. */
-    fun notifyArrived(context: Context, id: String, title: String, body: String) {
+    fun notifyArrived(context: Context, id: String, title: String, body: String, dedupeKey: String? = null) = synchronized(notifyLock) {
+        val prefs = context.getSharedPreferences(RECEIPTS, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val edit = prefs.edit()
+        for ((key, value) in prefs.all) {
+            if (value !is Long || now - value > 48 * 60 * 60 * 1000L) edit.remove(key)
+        }
+        edit.commit()
+        if (dedupeKey != null && prefs.contains(dedupeKey)) return@synchronized
         channels(context)
         val n = NotificationCompat.Builder(context, CHANNEL_ARRIVED)
             .setSmallIcon(R.mipmap.ic_launcher)
@@ -81,13 +96,12 @@ object LeafJobs {
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setContentIntent(openApp(context))
+            .setOnlyAlertOnce(dedupeKey != null)
             .setAutoCancel(true)
             .build()
-        try {
-            NotificationManagerCompat.from(context).notify(id.hashCode(), n)
-        } catch (_: SecurityException) {
-            // Notifications not allowed: the balance still shows the coin on next open.
-        }
+        NotificationManagerCompat.from(context).notify(id.hashCode(), n)
+        if (dedupeKey != null) prefs.edit().putLong(dedupeKey, now).commit()
+        Unit
     }
 
     fun serviceNotification(context: Context) =

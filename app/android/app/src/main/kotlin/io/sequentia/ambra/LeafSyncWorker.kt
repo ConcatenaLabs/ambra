@@ -35,14 +35,20 @@ class LeafSyncWorker(context: Context, params: WorkerParameters) : Worker(contex
                 engine = e
                 MethodChannel(e.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
                     when (call.method) {
+                        "clearArrivalReceipts" -> { LeafJobs.clearArrivalReceipts(applicationContext); result.success(null) }
                         "notify" -> {
-                            LeafJobs.notifyArrived(
-                                applicationContext,
-                                call.argument<String>("id") ?: "",
-                                call.argument<String>("title") ?: "Ambra",
-                                call.argument<String>("body") ?: "",
-                            )
-                            result.success(null)
+                            try {
+                                LeafJobs.notifyArrived(
+                                    applicationContext,
+                                    call.argument<String>("id") ?: "",
+                                    call.argument<String>("title") ?: "Ambra",
+                                    call.argument<String>("body") ?: "",
+                                    call.argument<String>("dedupeKey"),
+                                )
+                                result.success(null)
+                            } catch (e: Exception) {
+                                result.error("notify_failed", e.message, null)
+                            }
                         }
                         "done" -> {
                             // wake_in in seconds, or null: nothing waits.

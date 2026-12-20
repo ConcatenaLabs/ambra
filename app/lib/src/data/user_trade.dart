@@ -1670,7 +1670,13 @@ class UserTradeEngine {
           release(e.maker, '${o['swap']}');
           return null;
         }
-        if ((t['gets'] as Map)['asset'] != receive || (t['gives'] as Map)['asset'] != pay || _big((t['gets'] as Map)['value']) != give) {
+        final top = t['tops_up'];
+        final margin = top is Map ? BigInt.tryParse('${top['margin'] ?? 0}') : BigInt.zero;
+        final gets = _big((t['gets'] as Map)['value']);
+        final topUp = top is Map && top['asset'] == receive ? margin : BigInt.zero;
+        if (margin == null || margin < BigInt.zero || margin > (BigInt.one << 64) - BigInt.one ||
+            (t['gets'] as Map)['asset'] != receive || (t['gives'] as Map)['asset'] != pay ||
+            gets <= BigInt.zero || gets + (topUp ?? BigInt.zero) != give) {
           release(e.maker, '${o['swap']}');
           return null;
         }
@@ -1695,7 +1701,7 @@ class UserTradeEngine {
         Map s;
         Map? sc;
         try {
-          s = (await _run('settle_quote', {'asset': receive, 'value': '$give', 'expiry': expiry})) as Map;
+          s = (await _run('settle_quote', {'asset': receive, 'value': '$gets', 'expiry': expiry})) as Map;
           if (change > BigInt.zero) sc = (await _run('settle_quote', {'asset': pay, 'value': '$change', 'expiry': expiry})) as Map;
         } catch (err) {
           d.log('[user trade] settle_quote: $err');
@@ -1720,6 +1726,7 @@ class UserTradeEngine {
           terms: Map<String, dynamic>.from(t),
           settle: {'received': s, 'change': sc},
           fees: [
+            if (topUp != null && topUp > BigInt.zero) {'asset': receive, 'atoms': topUp},
             {'asset': pay, 'atoms': _big((t['pays'] as Map)['margins'])},
             {'asset': receive, 'atoms': _big(s['fee'])},
             if (sc != null) {'asset': pay, 'atoms': _big(sc['fee'])},

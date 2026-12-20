@@ -62,14 +62,20 @@ class MainActivity : FlutterFragmentActivity() {
                     result.success(null)
                 }
                 "cancel" -> { LeafJobs.cancel(this); result.success(null) }
+                "clearArrivalReceipts" -> { LeafJobs.clearArrivalReceipts(this); result.success(null) }
                 "notify" -> {
-                    LeafJobs.notifyArrived(
-                        this,
-                        call.argument<String>("id") ?: "",
-                        call.argument<String>("title") ?: "Ambra",
-                        call.argument<String>("body") ?: "",
-                    )
-                    result.success(null)
+                    try {
+                        LeafJobs.notifyArrived(
+                            this,
+                            call.argument<String>("id") ?: "",
+                            call.argument<String>("title") ?: "Ambra",
+                            call.argument<String>("body") ?: "",
+                            call.argument<String>("dedupeKey"),
+                        )
+                        result.success(null)
+                    } catch (e: Exception) {
+                        result.error("notify_failed", e.message, null)
+                    }
                 }
                 "share" -> {
                     val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
