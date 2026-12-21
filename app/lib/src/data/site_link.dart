@@ -8,8 +8,11 @@
 /// `{id, result}` or `{id, error}`, each a kind-24133 event, NIP-44 v2 encrypted, signed by its
 /// sender (the crypto is `ambra_core`'s `nostr.rs`). The methods are the provider protocol's
 /// (the extension's `doc/PROVIDER.md`): the account, the balances, the mode and the site's
-/// orders ([SiteOrders]). Every order is shown on this phone first, and nothing is signed until
-/// its owner approves it.
+/// orders ([SiteOrders]), a message signed ([SiteMessage]), and for a site that builds its own
+/// transactions (Pignus) the network, the coins in the clear, a transaction it composed signed
+/// behind an approval read from its bytes ([SitePset]), its broadcast, and coins moved onto the
+/// chain for it ([SitePrepareCoins]). Every order and transaction is shown on this phone first,
+/// and nothing is signed until its owner approves it.
 ///
 /// The link runs while the app is open: a site's request reaches the phone while Ambra is in the
 /// foreground, and a request sent while it is closed goes unanswered (the site says so).
@@ -33,21 +36,34 @@ const kConnectKind = 24133;
 /// How far a request's time may be from this phone's clock, and how long an approval waits.
 const kSiteWindow = Duration(minutes: 5);
 
-const kSiteMethods = ['getCapabilities', 'getWalletMode', 'connect', 'getAccounts', 'getBalances', 'placeOrder', 'getOrders', 'cancelOrder', 'signMessage'];
-const kSiteFeatures = ['sign-message'];
+const kSiteMethods = ['getCapabilities', 'getWalletMode', 'connect', 'getAccounts', 'getBalances', 'placeOrder', 'getOrders', 'cancelOrder', 'signMessage',
+    ...kSitePsetMethods];
+
+/// What a site that builds its own transactions (a lending site: Pignus) may also ask: the network,
+/// the address and the coins on the chain in the clear, a transaction it composed signed behind this
+/// phone's approval, its broadcast, and coins moved onto the chain for such a transaction (the
+/// extension's `doc/PROVIDER.md`; the web wallet's `PSET_METHODS`).
+const kSitePsetMethods = ['getNetwork', 'getAddress', 'getUtxos', 'signPset', 'broadcast', 'prepareCoins'];
+
+/// `pset-site-built`: signPset adds this wallet's key origins itself, so a PSET a site composed with
+/// only the coins it spends can be signed; `pset-sighash`: signPset takes `allowSighash` and signs a
+/// declared single or anyonecanpay type, showing only what the signature covers; `prepare-coins`:
+/// prepareCoins is served.
+const kSiteFeatures = ['sign-message', 'pset-site-built', 'pset-sighash', 'prepare-coins'];
 
 /// The words of the pairing screens and sheets (the web wallet's docs/DEFAULT_MODE.md: none of
 /// its forbidden words).
 class SiteLinkWords {
   static const entry = 'Connect to a site';
-  static const entryLine = 'Trade on a site such as SeqDEX from this wallet. Every trade is shown here for you to approve.';
+  static const entryLine =
+      'Trade, borrow or lend on a site such as SeqDEX or Pignus from this wallet. Everything a site asks is shown here for you to approve.';
   static const scan = 'Scan the site\'s code';
   static const paste = 'Paste the site\'s link';
   static const pasteHint = 'nostrconnect://…';
   static const pasteGo = 'Continue';
   static String pairTitle(String name) => 'Connect to $name?';
   static const pairText =
-      'The site will see your address and balances, and can ask you to trade. Every trade is shown here first, and nothing moves until you approve it.';
+      'The site will see your address, balances and coins, and can ask you to trade or to sign a transaction it built. Each is shown here first, and nothing moves until you approve it.';
   static const site = 'Site';
   static const saysItIs = 'Says it is';
   static const check = 'Check this address against the page in front of you: any page can show any address in its code.';
@@ -161,11 +177,58 @@ class SitePairing {
   );
 }
 
-/// What an approval shows: a title, a sentence and rows.
+/// What an approval shows: a title, a sentence and rows. An approval whose request ends before its
+/// owner decides (the wallet locked or switched, the site gone) is [withdrawn]: its sheet closes, and
+/// it answers no.
 class SiteApproval {
-  SiteApproval(this.title, this.text, this.rows);
+  SiteApproval(this.title, this.text, this.rows, {this.withdrawn});
   final String title, text;
   final List<(String, String)> rows;
+  final SiteCancel? withdrawn;
+}
+
+/// A request's end, before it has finished: the wallet was locked or switched, or the site that
+/// asked was forgotten or disconnected. Whatever waits on it stops at once.
+class SiteCancel {
+  bool _aborted = false;
+  final _fns = <void Function()>[];
+
+  bool get aborted => _aborted;
+
+  /// Runs [f] when the request ends (at once when it already has).
+  void listen(void Function() f) {
+    if (_aborted) return f();
+    _fns.add(f);
+  }
+
+  void unlisten(void Function() f) => _fns.remove(f);
+
+  void abort() {
+    if (_aborted) return;
+    _aborted = true;
+    final fns = [..._fns];
+    _fns.clear();
+    for (final f in fns) {
+      f();
+    }
+  }
+}
+
+/// A wait of [d] that ends early, its timer cancelled, when [cancel] aborts.
+Future<void> siteSleep(Duration d, SiteCancel? cancel) {
+  final done = Completer<void>();
+  void finish() {
+    if (!done.isCompleted) done.complete();
+  }
+
+  final t = Timer(d, finish);
+  void stop() {
+    t.cancel();
+    finish();
+  }
+
+  cancel?.listen(stop);
+  return done.future.whenComplete(() => cancel?.unlisten(stop));
 }
 
 /// The crypto of a pairing (ambra_core's `nostr.rs` in the app; a fake in tests).
@@ -182,9 +245,33 @@ abstract class RelaySocket {
   Future<void> close();
 }
 
-/// What the wallet serves a paired site: one method and its answer. Throws a message the site
-/// receives as the error.
-typedef SiteServe = Future<Object?> Function(SitePairing site, String method, Map<String, dynamic> params);
+/// The open wallet as a request finds it: its generation (another wallet, or its phrase replaced, is
+/// another) and its unlock session (a new one on every lock and every unlock).
+typedef SiteWallet = ({int generation, int unlock});
+
+/// What a request arrived under, taken before anything is awaited: the open wallet ([SiteWallet]),
+/// the link's run (a stop or a start is another) and the pairing that asked, as this very pairing (a
+/// site forgotten and paired again is another). A request is served, and its answer sent, only while
+/// each is still the current one ([current]).
+class SiteSession {
+  SiteSession(this.site, this.wallet, bool Function() current) : _current = current;
+
+  /// The pairing that asked.
+  final SitePairing site;
+
+  /// The open wallet when the request arrived.
+  final SiteWallet wallet;
+
+  final bool Function() _current;
+
+  /// Whether the wallet, its unlock session, the link's run and the pairing are those the request
+  /// arrived under.
+  bool get current => _current();
+}
+
+/// What the wallet serves a paired site: one method and its answer, for the request's [session]
+/// (its site is [SiteSession.site]). Throws a message the site receives as the error.
+typedef SiteServe = Future<Object?> Function(SiteSession session, String method, Map<String, dynamic> params);
 
 /// The persistent list of pairings of the open wallet.
 abstract class SiteStore {
@@ -201,8 +288,10 @@ class SiteLink extends ChangeNotifier {
     required this.serve,
     int Function()? now,
     void Function(String)? log,
+    SiteWallet Function()? wallet,
   }) : now = now ?? (() => DateTime.now().millisecondsSinceEpoch ~/ 1000),
-       log = log ?? ((_) {});
+       log = log ?? ((_) {}),
+       wallet = wallet ?? (() => (generation: 0, unlock: 0));
 
   final SiteCrypto crypto;
   final Future<RelaySocket> Function(String url) connect;
@@ -210,6 +299,26 @@ class SiteLink extends ChangeNotifier {
   SiteServe serve;
   final int Function() now;
   final void Function(String) log;
+
+  /// The open wallet now (its generation and unlock session).
+  final SiteWallet Function() wallet;
+
+  /// The link's run: a new one on every start and every stop.
+  int _run = 0;
+
+  /// The session a request from [p] arrives in now ([SiteSession]).
+  SiteSession session(SitePairing p) {
+    final w = wallet();
+    final run = _run;
+    return SiteSession(p, w, () => running && _run == run && wallet() == w && holds(p));
+  }
+
+  /// Whether [p] is the very pairing this wallet holds now: one forgotten, disconnected, or read
+  /// again by a restart is not.
+  bool holds(SitePairing p) => sites.any((s) => identical(s, p));
+
+  /// Told when a site is forgotten here or disconnects itself: what it asked and still waits ends.
+  void Function(SitePairing site)? onGone;
 
   List<SitePairing> sites = [];
 
@@ -234,6 +343,7 @@ class SiteLink extends ChangeNotifier {
 
   /// Loads the open wallet's pairings and listens on their relays.
   Future<void> start() async {
+    _run++;
     try {
       sites = await store.load();
       unreadable = false;
@@ -253,6 +363,7 @@ class SiteLink extends ChangeNotifier {
   /// Stops listening (the wallet locked, closed or removed).
   Future<void> stop() async {
     running = false;
+    _run++;
     for (final r in _relays.values) {
       await r.close();
     }
@@ -285,10 +396,14 @@ class SiteLink extends ChangeNotifier {
       log('[sites] disconnect: $e');
     }
     sites.removeWhere((s) => s.clientPubkey == p.clientPubkey);
+    onGone?.call(p);
     await _save();
     _sync();
     notifyListeners();
   }
+
+  /// Whether [p] is still paired with this wallet.
+  bool paired(SitePairing p) => sites.any((s) => s.clientPubkey == p.clientPubkey);
 
   /// Opens each relay the pairings name, closes the others, and asks each for the events
   /// addressed to this wallet's keys.
@@ -309,16 +424,25 @@ class SiteLink extends ChangeNotifier {
     });
   }
 
-  Future<void> _send(SitePairing p, Map<String, dynamic> msg) async {
+  /// Sends [msg] to [p] on each of its relays. An answer to a request carries its [session]: it goes
+  /// out only while that session is current, and one waiting for a relay to open is dropped once it
+  /// is not.
+  Future<void> _send(SitePairing p, Map<String, dynamic> msg, {SiteSession? session}) async {
     final ev = await crypto.seal(p.secretHex, p.clientPubkey, now(), jsonEncode(msg));
+    if (session != null && !session.current) {
+      log('[sites] not sent ${msg['id']} to ${p.name}: ${_endedWords()}');
+      return;
+    }
     final frame = jsonEncode(['EVENT', jsonDecode(ev)]);
     var sent = 0;
     for (final url in p.relays) {
       final r = _relays[url] ??= _Relay(url, this);
-      if (r.publish(frame)) sent++;
+      if (r.publish(frame, session)) sent++;
     }
     log('[sites] sent ${msg['id'] ?? msg['event']} to ${p.name} on $sent of ${p.relays.length} relays');
   }
+
+  static String _endedWords() => 'the wallet was locked or changed, the link restarted, or the site is gone';
 
   /// An event a relay delivered.
   Future<void> onEvent(Map ev) async {
@@ -330,6 +454,8 @@ class SiteLink extends ChangeNotifier {
     final to = tags.whereType<List>().where((t) => t.length > 1 && t[0] == 'p').map((t) => '${t[1]}').toSet();
     final site = sites.where((s) => to.contains(s.pubkeyHex) && s.clientPubkey == ev['pubkey']).firstOrNull;
     if (site == null) return;
+    // Taken before anything is awaited: the request is served, and answered, for this session only.
+    final session = this.session(site);
     final ({String from, int createdAt, String text}) m;
     try {
       m = await crypto.open(site.secretHex, jsonEncode(ev));
@@ -337,6 +463,7 @@ class SiteLink extends ChangeNotifier {
       log('[sites] dropped an event that does not open: $e');
       return;
     }
+    if (!session.current) return;
     if (m.from != site.clientPubkey) return;
     if ((m.createdAt - now()).abs() > kSiteWindow.inSeconds) {
       log('[sites] dropped a request ${m.createdAt - now()} s off this phone\'s clock');
@@ -349,7 +476,8 @@ class SiteLink extends ChangeNotifier {
       return;
     }
     if (msg['event'] == 'disconnect') {
-      sites.removeWhere((s) => s.clientPubkey == site.clientPubkey);
+      sites.removeWhere((s) => identical(s, site));
+      onGone?.call(site);
       await _save();
       _sync();
       notifyListeners();
@@ -366,14 +494,23 @@ class SiteLink extends ChangeNotifier {
     if (site.answered.length > 200) site.answered.removeAt(0);
     await _save();
     final params = msg['params'] is Map ? Map<String, dynamic>.from(msg['params'] as Map) : <String, dynamic>{};
+    if (!session.current) {
+      log('[sites] $method from ${site.name}: not served, ${_endedWords()}');
+      return;
+    }
     Map<String, dynamic> answer;
     try {
-      answer = {'id': id, 'result': await serve(site, method, params)};
+      answer = {'id': id, 'result': await serve(session, method, params)};
     } catch (e) {
       answer = {'id': id, 'error': e is Exception || e is Error ? _plain(e) : '$e'};
     }
+    // What was read or made for one session is never handed over in another.
+    if (!session.current) {
+      log('[sites] $method from ${site.name}: not answered, ${_endedWords()}');
+      return;
+    }
     log('[sites] $method from ${site.name}: ${answer.containsKey('error') ? 'error ${answer['error']}' : 'answered'}');
-    if (sites.any((s) => s.clientPubkey == site.clientPubkey)) await _send(site, answer);
+    await _send(site, answer, session: session);
   }
 
   static String _plain(Object e) {
@@ -392,7 +529,10 @@ class _Relay {
   RelaySocket? _ws;
   StreamSubscription? _sub;
   List<String> _keys = [];
-  final _queue = <String>[];
+
+  /// Frames waiting for the relay to open, each with the session of the request it answers (null
+  /// for the pairing's own messages).
+  final _queue = <(String, SiteSession?)>[];
   bool _closed = false;
   int _backoff = 2;
   final _subId = 'ambra-${Random.secure().nextInt(1 << 30).toRadixString(16)}';
@@ -409,10 +549,16 @@ class _Relay {
       _backoff = 2;
       _sub = ws.messages.listen(_onMessage, onDone: _lost, onError: (_) => _lost(), cancelOnError: true);
       _req();
-      for (final f in _queue) {
+      final waiting = [..._queue];
+      _queue.clear();
+      for (final (f, session) in waiting) {
+        // An answer whose session ended while it waited is dropped, never sent late.
+        if (session != null && !session.current) {
+          link.log('[sites] relay $url: dropped an answer whose request\'s session ended');
+          continue;
+        }
         ws.send(f);
       }
-      _queue.clear();
       link.log('[sites] relay $url open');
     } catch (e) {
       link.log('[sites] relay $url: $e');
@@ -455,11 +601,12 @@ class _Relay {
     _req();
   }
 
-  /// Sends a frame now, or once the relay is open. True when it went out now.
-  bool publish(String frame) {
+  /// Sends a frame now, or once the relay is open (an answer only if its [session] is still current
+  /// then). True when it went out now.
+  bool publish(String frame, [SiteSession? session]) {
     final ws = _ws;
     if (ws == null) {
-      _queue.add(frame);
+      _queue.add((frame, session));
       if (_queue.length > 50) _queue.removeAt(0);
       return false;
     }

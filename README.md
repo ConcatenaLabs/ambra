@@ -865,7 +865,8 @@ module that implements it.
   none of it.
 
 **Connect to a site**
-- A site such as SeqDEX trades through this wallet, and every trade it asks for is shown
+- A site such as SeqDEX trades through this wallet, and a site such as Pignus has the
+  loans it builds signed by it; every trade and every transaction it asks for is shown
   on the phone first (More > Sites > Connect to a site,
   `app/lib/src/screens/sites_screen.dart`). The site shows a `nostrconnect://` code as a QR
   code, or as a link on the same phone; Ambra scans it, takes it pasted, or opens it from
@@ -877,14 +878,52 @@ module that implements it.
   code names, each message a kind-24133 event, NIP-44 v2 encrypted and signed by its
   sender, with a key pair Ambra makes for that pairing alone (`ambra_core/src/nostr.rs`,
   tested against the official NIP-44 vectors). A request more than five minutes from the
-  phone's clock, or with an id already answered, is dropped
-  (`app/lib/src/data/site_link.dart`).
+  phone's clock, or with an id already answered, is dropped. Every request is bound to what it
+  arrived under, taken before anything is awaited: the open wallet, its unlock (a lock and an
+  unlock make another), the link's run and that very pairing (a site forgotten and paired again
+  is another). It is served, and its answer sent, only while each is still the same; an answer
+  waiting for a relay to open is dropped once it is not (`app/lib/src/data/site_link.dart`).
 - The site's methods are the provider protocol's (the extension's `doc/PROVIDER.md`):
   `getCapabilities`, `getWalletMode`, `connect`, `getAccounts` (the shared `tb1` address),
   `getBalances` (`assets` on the chain, `btc` on testnet4, and apart from them `leaves`
   and `btc_ark`, what is held as leaves and in the Bitcoin ark, and `spendable`, what a trade
   can pay from now), `placeOrder`,
-  `getOrders` and `cancelOrder` (`app/lib/src/data/site_service.dart`).
+  `getOrders`, `cancelOrder` and `signMessage`, and for a site that builds its own
+  transactions `getNetwork` (the chain's name and genesis hash), `getAddress`, `getUtxos`
+  (the coins on the chain in the clear, the ones a site's transaction can spend), `signPset`,
+  `broadcast` and `prepareCoins`; `getCapabilities` lists them, with the features
+  `pset-site-built`, `pset-sighash` and `prepare-coins` (`app/lib/src/data/site_service.dart`).
+  `getAddress` and `getUtxos` are checked against their request's session before the phrase is
+  read and after every read; `broadcast` before the phrase is read and right before it sends,
+  and once sent its txid is the answer, never an error saying it was not sent
+  (`SiteReads`, `app/lib/src/data/site_pset.dart`).
+- `signPset` is never blind. The kit reads the site's PSET from its bytes and the wallet's own
+  records (`Wollet::signing_scope`, `ambra_core/src/api/site.rs`), every key origin the site
+  wrote taken off first: the coins it signs are the coins it holds unspent, as it holds them,
+  each output is read as signed (a commitment, whatever amount sits beside it), and a payment
+  counts as received only when it is to the wallet and in the clear. The sheet shows what the
+  wallet sends, each payment and where it goes, what it receives, the network fee, and notes
+  on hash types narrower than "all", locks and hidden payments, in the extension's words
+  (`src/psetscope.js`, `app/lib/src/data/pset_scope.dart`). A PSET the kit refuses (a coin
+  described otherwise than the wallet holds it, a coin it does not hold, an issuance or a
+  peg-in on its coin, a fee whose amount is hidden, an undeclared or uncovering hash type) is
+  refused to the site in words, with no sheet. On Approve the kit reads it again and signs
+  nothing unless it gives the reading shown, adds the wallet's key origins only for the coins
+  it signs, and takes them off again; the PSET goes back neither finalized nor broadcast. The
+  wallet is checked unlocked, the same phrase and the same wallet before the sheet, after it,
+  right before the signature and before the signature goes back
+  (`app/lib/src/data/site_pset.dart`).
+- `prepareCoins` makes sure the chain holds enough of each asset in the clear for a site's
+  transaction: what is missing is moved out of the Ark to the wallet's own address on an
+  approval that shows each amount moved, the fee for the move and the site, and waited for; a
+  move already on its way is waited for, never asked twice. When the chain holds enough it
+  answers at once; developer mode refuses with the amount short. When the moves already on
+  their way cannot be read, it refuses and moves nothing, never asking for a move twice. One
+  request at a time, and it ends at once, its sheet closed, when the wallet locks or another
+  opens, or the site is forgotten or disconnects: from its first read on, its quotes included,
+  and every answer is for the session it was asked in. A move still waiting for the wallet's
+  restore or for a round when it ends is never made (`LeafService.payCancellable`); one already
+  made is counted and said (`app/lib/src/data/site_prepare_coins.dart`).
 - A market order is one trade of the Swap tab's own engine; a limit order is that trade
   when the book meets its price, and otherwise rests on the book at its price, placed
   from the wallet's leaves and listed by the wallet once it rests, to be taken back once

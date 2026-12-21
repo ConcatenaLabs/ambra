@@ -29,8 +29,22 @@ class WalletRepository extends ChangeNotifier {
 
   bool loading = true;
   bool hasWallet = false;
-  bool unlocked = false;
   bool lockEnabled = false; // opt-in app lock (off by default)
+
+  bool _unlocked = false;
+  int _unlockSession = 0;
+
+  /// Whether the wallet is open now. Every change of it, a lock or an unlock, starts a new
+  /// [unlockSession].
+  bool get unlocked => _unlocked;
+  set unlocked(bool on) {
+    if (on != _unlocked) _unlockSession++;
+    _unlocked = on;
+  }
+
+  /// Counts every lock and every unlock: what began in one unlock session (a site's request) is
+  /// never carried into the next, even when the wallet is unlocked again meanwhile.
+  int get unlockSession => _unlockSession;
 
   /// The app-lock setting could not be read: the lock stays on, and the lock screen says why.
   bool lockUnreadable = false;

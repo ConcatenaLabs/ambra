@@ -10,6 +10,7 @@ import 'api/leaves.dart';
 import 'api/nostr.dart';
 import 'api/rewards.dart';
 import 'api/signer.dart';
+import 'api/site.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' as ffi;
@@ -248,6 +249,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<Recipient> dco_decode_list_recipient(dynamic raw);
 
   @protected
+  List<SiteUtxo> dco_decode_list_site_utxo(dynamic raw);
+
+  @protected
   List<StakeEntry> dco_decode_list_stake_entry(dynamic raw);
 
   @protected
@@ -329,6 +333,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SignedMessage dco_decode_signed_message(dynamic raw);
+
+  @protected
+  SiteNetwork dco_decode_site_network(dynamic raw);
+
+  @protected
+  SiteUtxo dco_decode_site_utxo(dynamic raw);
 
   @protected
   StakeCoin dco_decode_stake_coin(dynamic raw);
@@ -621,6 +631,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<Recipient> sse_decode_list_recipient(SseDeserializer deserializer);
 
   @protected
+  List<SiteUtxo> sse_decode_list_site_utxo(SseDeserializer deserializer);
+
+  @protected
   List<StakeEntry> sse_decode_list_stake_entry(SseDeserializer deserializer);
 
   @protected
@@ -710,6 +723,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SignedMessage sse_decode_signed_message(SseDeserializer deserializer);
+
+  @protected
+  SiteNetwork sse_decode_site_network(SseDeserializer deserializer);
+
+  @protected
+  SiteUtxo sse_decode_site_utxo(SseDeserializer deserializer);
 
   @protected
   StakeCoin sse_decode_stake_coin(SseDeserializer deserializer);
@@ -1076,6 +1095,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_site_utxo(List<SiteUtxo> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_stake_entry(
     List<StakeEntry> self,
     SseSerializer serializer,
@@ -1185,6 +1207,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_signed_message(SignedMessage self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_site_network(SiteNetwork self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_site_utxo(SiteUtxo self, SseSerializer serializer);
 
   @protected
   void sse_encode_stake_coin(StakeCoin self, SseSerializer serializer);

@@ -1,5 +1,6 @@
 /// Connect to a site: scan its code or paste its link, approve the pairing, see the sites
-/// connected and forget one. A connected site's trades are approved in [showSiteApproval]'s sheet.
+/// connected and forget one. A connected site's trades and transactions are approved in
+/// [showSiteApproval]'s sheet.
 /// Every word is a [SiteLinkWords] entry (none of default mode's forbidden words).
 library;
 
@@ -123,13 +124,19 @@ Future<bool> openPairing(BuildContext context, String text) async {
 }
 
 /// The approval sheet: what is asked, the rows, Approve or Decline. Closing it declines, and so
-/// does leaving it [kSiteWindow]: the sheet closes by itself then.
+/// does leaving it [kSiteWindow]: the sheet closes by itself then. A request that ends while its
+/// sheet shows (the wallet locked or switched, the site gone: [SiteApproval.withdrawn]) closes it
+/// too, declined.
 Future<bool> showSiteApproval(BuildContext context, SiteApproval a) async {
+  if (a.withdrawn?.aborted ?? false) return false;
   BuildContext? sheet;
-  final lapse = Timer(kSiteWindow, () {
+  void close() {
     final c = sheet;
     if (c != null && c.mounted) Navigator.of(c).pop(false);
-  });
+  }
+
+  final lapse = Timer(kSiteWindow, close);
+  a.withdrawn?.listen(close);
   final r = await showModalBottomSheet<bool>(
     context: context,
     isScrollControlled: true,
@@ -139,6 +146,8 @@ Future<bool> showSiteApproval(BuildContext context, SiteApproval a) async {
     shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(AmbraRadii.card))),
     builder: (ctx) {
       sheet = ctx;
+      // Withdrawn before the sheet was up: it closes as soon as it is.
+      if (a.withdrawn?.aborted ?? false) WidgetsBinding.instance.addPostFrameCallback((_) => close());
       return SafeArea(
         child: SingleChildScrollView(
           child: Padding(
@@ -186,5 +195,6 @@ Future<bool> showSiteApproval(BuildContext context, SiteApproval a) async {
   );
   sheet = null;
   lapse.cancel();
-  return r == true;
+  a.withdrawn?.unlisten(close);
+  return r == true && !(a.withdrawn?.aborted ?? false);
 }
