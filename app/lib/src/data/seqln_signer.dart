@@ -122,8 +122,11 @@ class SeqlnSigner {
 
   WebSocket? _ws;
   Socket? _socket;
-  StreamSubscription<void>? _sub;
+  _ByteStreamReader? _reader;
   Future<void>? _serveLoop;
+
+  /// How long closing a transport may take before it is left to finish on its own.
+  static const _closeWait = Duration(seconds: 2);
 
   /// The device node id: known from the mnemonic immediately, and re-confirmed
   /// against the hosted node's INIT reply once the link is up.
@@ -179,6 +182,7 @@ class SeqlnSigner {
     required List<int> deviceStaticPrivkey,
     Duration openTimeout = const Duration(seconds: 15),
   }) async {
+    if (_disconnected) throw StateError('disconnected');
     if (_ws != null || _socket != null) {
       throw StateError('already connected');
     }
@@ -190,12 +194,16 @@ class SeqlnSigner {
       _status('error', 'websocket connect failed: $e');
       rethrow;
     }
+    if (_disconnected) {
+      try { await ws.close().timeout(_closeWait); } catch (_) {}
+      throw StateError('disconnected');
+    }
     _ws = ws;
     // Binary frames arrive as List<int>; coerce (text is unexpected on this link).
     final reader = _ByteStreamReader(
       ws.map<List<int>>((d) => d is String ? d.codeUnits : (d as List<int>)),
     );
-    await _handshakeAndServe(reader, ws.add, hostStaticPubkey, deviceStaticPrivkey);
+    await _handshakeAndServe(reader, ws.add, hostStaticPubkey, deviceStaticPrivkey, handshakeTimeout: openTimeout);
   }
 
   /// The raw-TCP variant (the laptop harness / a proxy in SEQLN_SIGNER_LISTEN
@@ -207,6 +215,7 @@ class SeqlnSigner {
     required List<int> deviceStaticPrivkey,
     Duration openTimeout = const Duration(seconds: 15),
   }) async {
+    if (_disconnected) throw StateError('disconnected');
     if (_ws != null || _socket != null) {
       throw StateError('already connected');
     }
@@ -218,19 +227,29 @@ class SeqlnSigner {
       _status('error', 'tcp connect failed: $e');
       rethrow;
     }
+    if (_disconnected) {
+      try { await sock.close().timeout(_closeWait); } catch (_) {}
+      sock.destroy();
+      throw StateError('disconnected');
+    }
     sock.setOption(SocketOption.tcpNoDelay, true);
     _socket = sock;
     final reader = _ByteStreamReader(sock);
-    await _handshakeAndServe(reader, sock.add, hostStaticPubkey, deviceStaticPrivkey);
+    await _handshakeAndServe(reader, sock.add, hostStaticPubkey, deviceStaticPrivkey, handshakeTimeout: openTimeout);
   }
 
   Future<void> _handshakeAndServe(
     _ByteStreamReader reader,
     void Function(List<int>) send,
     List<int> hostStaticPubkey,
-    List<int> deviceStaticPrivkey,
-  ) async {
-    _sub = reader.subscription;
+    List<int> deviceStaticPrivkey, {
+    Duration handshakeTimeout = const Duration(seconds: 15),
+  }) async {
+    if (_disconnected) {
+      await _closeTransport();
+      throw StateError('disconnected');
+    }
+    _reader = reader;
     _devicePub = ffi.devicePubkey(staticPrivkey: deviceStaticPrivkey);
 
     // --- BOLT-8 Noise_XK handshake as INITIATOR ---
@@ -244,11 +263,15 @@ class SeqlnSigner {
     send(noise.writeActOne()); // 50 bytes
     final Uint8List act2;
     try {
-      act2 = await reader.readExact(50);
+      act2 = await reader.readExact(50).timeout(handshakeTimeout);
     } catch (e) {
       _status('error', 'no act two (handshake rejected: wrong host key or unreachable)');
       await _closeTransport();
       throw StateError('handshake failed before act two: $e');
+    }
+    if (_disconnected) {
+      await _closeTransport();
+      throw StateError('disconnected');
     }
     final Uint8List act3;
     try {
@@ -337,11 +360,14 @@ class SeqlnSigner {
     return _nodeId!;
   }
 
+  bool _disconnected = false;
+
   /// Close the link and stop serving.
   Future<void> disconnect() async {
+    _disconnected = true;
     _status('closed', 'disconnect()');
     await _closeTransport();
-    // Let the serve loop unwind (its readExact throws once the stream is done).
+    // Let the serve loop unwind (closing the reader failed its pending readExact).
     try {
       await _serveLoop;
     } catch (_) {}
@@ -349,17 +375,21 @@ class SeqlnSigner {
   }
 
   Future<void> _closeTransport() async {
-    await _sub?.cancel();
-    _sub = null;
-    try {
-      await _ws?.close();
-    } catch (_) {}
-    try {
-      await _socket?.close();
-    } catch (_) {}
-    _socket?.destroy();
+    final reader = _reader, ws = _ws, socket = _socket;
+    _reader = null;
     _ws = null;
     _socket = null;
+    // First: a cancelled subscription delivers no onDone, so a pending read is failed here.
+    try {
+      await reader?.close().timeout(_closeWait);
+    } catch (_) {}
+    try {
+      await ws?.close().timeout(_closeWait);
+    } catch (_) {}
+    try {
+      await socket?.close().timeout(_closeWait);
+    } catch (_) {}
+    socket?.destroy();
   }
 }
 
@@ -371,7 +401,7 @@ class SeqlnSigner {
 /// faithful in-order byte reader is all that is required.
 class _ByteStreamReader {
   _ByteStreamReader(Stream<List<int>> stream) {
-    subscription = stream.listen(
+    _subscription = stream.listen(
       _onData,
       onError: (Object e) {
         _error = e;
@@ -385,13 +415,23 @@ class _ByteStreamReader {
     );
   }
 
-  late final StreamSubscription<void> subscription;
+  late final StreamSubscription<void> _subscription;
   Uint8List _buf = Uint8List(0);
   Completer<void>? _waiter;
   bool _closed = false;
   Object? _error;
 
+  /// Ends the stream here: what is buffered is dropped, and a [readExact] under way or made
+  /// later fails.
+  Future<void> close() {
+    _closed = true;
+    _buf = Uint8List(0);
+    _wake();
+    return _subscription.cancel();
+  }
+
   void _onData(List<int> chunk) {
+    if (_closed) return;
     final next = Uint8List(_buf.length + chunk.length);
     next.setRange(0, _buf.length, _buf);
     next.setRange(_buf.length, next.length, chunk);

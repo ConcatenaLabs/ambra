@@ -527,12 +527,20 @@ class ArkBtcService extends ChangeNotifier {
       _wanted = wanted > amount ? wanted - amount : BigInt.zero;
       boardsMade++;
       // A sync first, so the figure counts the board at once; and the address read again, so
-      // the coin the board spent is not counted on the chain as well meanwhile.
-      await ark.arkSync();
+      // the coin the board spent is not counted on the chain as well meanwhile, and so the receive
+      // index passes the address that was paid. The board is made: a sync that fails here
+      // neither refuses it nor keeps the address from being read.
+      try {
+        await ark.arkSync();
+      } catch (e) {
+        debugPrint('[ambra-ark] sync after the board: $e');
+      }
       if (gone()) return;
       try {
-        final chain = await core.btcSync(mnemonic: m, t4Api: Backend.testnet4);
-        if (!gone()) BtcState.instance.observe(btc: chain);
+        await BtcState.instance.rescan(() async {
+          final chain = await core.btcSync(mnemonic: m, t4Api: Backend.testnet4);
+          return gone() ? null : chain;
+        });
       } catch (_) {}
       if (gone()) return;
       await refresh();
@@ -782,11 +790,14 @@ class ArkBtcService extends ChangeNotifier {
       await Future.delayed(watchEvery);
       if (!open || _watching != hash) return;
       try {
+        final gen = _gen;
         final st = jsonDecode(await ark.arkReceiveStatus(hash: hash, claim: true)) as Map;
+        if (gen != _gen) return;
         if (st['state'] == 'paid') {
+          final movements = await history();
+          if (gen != _gen || !open || _watching != hash) return;
           _watching = null;
-          // What arrived: the invoice's amount less the server's fee for receiving it.
-          received = (hash: hash, sats: BigInt.tryParse('${st['net'] ?? st['amount']}') ?? sats);
+          received = (hash: hash, sats: creditedSats(st, movements, hash, sats));
           debugPrint('[ambra-ark] invoice paid and claimed: $hash');
           await refresh();
           return;
@@ -796,6 +807,28 @@ class ArkBtcService extends ChangeNotifier {
         debugPrint('[ambra-ark] invoice watch: $e');
       }
     }
+  }
+
+  /// What a paid invoice of [invoiced] sats put into the ark: what Bark's own movement for the
+  /// payment [hash] credited (the web wallet's `invoiceStatus`), else the `net` the receive status
+  /// [status] estimates, else its amount.
+  static BigInt creditedSats(Map status, List<Map> movements, String hash, BigInt invoiced) {
+    BigInt? figure(String key) {
+      final v = BigInt.tryParse('${status[key]}');
+      return v != null && v >= BigInt.zero ? v : null;
+    }
+
+    final amount = figure('amount') ?? invoiced;
+    for (final m in movements) {
+      if (m['status'] != 'successful' ||
+          (m['subsystem'] as Map?)?['name'] != 'bark.lightning_receive' ||
+          '${(m['metadata'] as Map?)?['payment_hash']}'.toLowerCase() != hash.toLowerCase()) {
+        continue;
+      }
+      final credited = BigInt.tryParse('${m['effective_balance']}');
+      if (credited != null && credited > BigInt.zero && credited <= amount) return credited;
+    }
+    return figure('net') ?? amount;
   }
 
   /// The ark's movements, newest first (Bark's history), or none while it is not open.

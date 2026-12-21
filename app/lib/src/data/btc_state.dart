@@ -21,10 +21,35 @@ class BtcState extends ChangeNotifier {
   DateTime? btcScanAt;
   DateTime? seqScanAt;
 
+  int _generation = 0;
+
+  /// Counts [reset]s: read before a chain scan and handed to [observe] with what it found.
+  int get generation => _generation;
+
+  /// The open wallet is going: its figures and its index are not the next one's, and a scan begun
+  /// for it is dropped.
+  void reset() {
+    _generation++;
+    last = null;
+    _unifiedNext = 0;
+    btcScanAt = null;
+    seqScanAt = null;
+    notifyListeners();
+  }
+
+  /// Reads the Bitcoin chain with [scan] and records it, unless the wallet was [reset] meanwhile.
+  Future<void> rescan(Future<core.BtcBalance?> Function() scan) async {
+    final generation = _generation;
+    final btc = await scan();
+    if (btc != null) observe(btc: btc, generation: generation);
+  }
+
   /// Record a fresh scan and advance the unified index from both chains:
   /// [btc] (this scan's Bitcoin external next) and [seqNext] (the Sequentia
-  /// wallet's next-unused index from `WalletSync.nextIndex`).
-  void observe({core.BtcBalance? btc, int? seqNext}) {
+  /// wallet's next-unused index from `WalletSync.nextIndex`). [generation] is the
+  /// [BtcState.generation] read before the scan began: a scan from before a [reset] is ignored.
+  void observe({core.BtcBalance? btc, int? seqNext, required int generation}) {
+    if (generation != _generation) return;
     if (btc != null) {
       last = btc;
       btcScanAt = DateTime.now();
