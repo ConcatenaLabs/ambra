@@ -142,8 +142,10 @@ class DefaultWords {
   static const goesThroughLate = 'Taking longer than usual: this goes ahead by itself, or nothing is sent';
   static const settleGaveUp = 'This payment could not go through yet: nothing was sent, and your money stays in your wallet.';
 
-  /// Money held on the chain moved in first, then sent or traded in one step: when it goes through
-  /// ([n] minutes at most), past that, or refused by the network.
+  /// The maximum fee or total, with its optional converted value.
+  static String feeAtMost(String amount, String ticker, String value) => 'At most $amount $ticker${value.isEmpty ? '' : ' ($value)'}';
+  static String bringFees(String amount, String ticker) => '${feeAtMost(amount, ticker, '')} fees';
+  static String bringTotal(String amount, String ticker) => '${feeAtMost(amount, ticker, '')} total';
   static String bringIn(int n) => goesThrough(n);
   static const bringLate = 'This is taking longer than usual. Nothing was sent, and your money is still yours.';
   static const bringRefused = 'Nothing was sent, and your money is still yours. It can go to an address: ask for one, or paste one.';
@@ -295,7 +297,7 @@ class DefaultWords {
         cannotMoveNow('1.00004 USDX'), notEnough('1', 'USDX'), notMoved, notReady, arrivesIn(null), arrivesIn(1), arrivesIn(12), sentThen('5', 'USDX', arrivesIn(1)), sentAlready('5', 'USDX', arrivesIn(5)), keepOpen,
         fee('5', 'USDX'), arriving('5', 'USDX'), arrivingIn('5', 'USDX'), arrivingFigure, rowArriving, rowComingBack,
         arrivingSoon, boardWhen(5), comingBackWhen, comingBackWithin(1), comingBackWithin(3), takingLonger, waitRound(arrivingSoon),
-        goesThrough(1), goesThrough(6), goesThroughLate, settleGaveUp, bringIn(10), bringLate, bringRefused, feeMoved,
+        goesThrough(1), goesThrough(6), goesThroughLate, settleGaveUp, bringIn(10), feeAtMost('1', 'X', ''), bringLate, bringRefused, feeMoved, bringFees('1', 'X'), bringTotal('1', 'X'),
         finding, findingSlow, findingLong, findingLongPay, findingTip, findingStalled, findingStalledPay, waitOpening, stillOpening,
         rowSending, pendingNotSent('5', 'USDX'), pendingMaybeSent('5', 'USDX'), sameOnItsWay,
         redoing('5', 'USDX'), keptSafe('5', 'USDX'), received('5', 'USDX'), btcFee, feeIn('USDX'),

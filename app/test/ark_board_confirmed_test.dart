@@ -9,6 +9,7 @@ import 'dart:convert';
 import 'package:ambra/src/data/app_store.dart';
 import 'package:ambra/src/data/ark_btc_service.dart';
 import 'package:ambra/src/data/ark_limits.dart';
+import 'package:ambra/src/data/user_onchain.dart';
 import 'package:ambra/src/data/btc_state.dart';
 import 'package:ambra/src/rust/api.dart' as core;
 import 'package:ambra/src/rust/frb_generated.dart';
@@ -188,6 +189,48 @@ void main() {
     service.balance = Map<String, dynamic>.from(_other);
     BtcState.instance.last = core.BtcBalance(balanceSats: '777', externalNext: 0, changeNext: 0);
   }
+
+  test('explicit bring-in reads confirmed funds and checkpoints its bounded fee before broadcast', () async {
+    final service = ArkBtcService.instance;
+    mock.coins = [(100000, true), (900000, false)];
+    final plan = await service.chainMoney();
+    expect(plan!.atoms, BigInt.from(100000));
+    expect(mock.boardedTx, isEmpty);
+    var saved = false;
+    final fee = await service.bringIn(BigInt.from(50000), plan.margin, (fee) async {
+      expect(mock.boardedTx, isEmpty);
+      expect(fee <= plan.margin, true);
+      saved = true;
+    });
+    expect(saved, true);
+    expect(fee > BigInt.zero, true);
+    expect(mock.boardedTx, hasLength(1));
+  });
+
+  for (final field in ['boards_in_progress', 'pending_board', 'pending_in_round', 'claimable_lightning_receive']) {
+    test('funding unavailable while $field is positive', () async {
+      final service = ArkBtcService.instance;
+      service.balance = {...?service.balance, field: field == 'boards_in_progress' ? 1 : '1'};
+      expect(await service.chainMoney(), isNull);
+      expect(mock.calls, isEmpty);
+    });
+  }
+
+  test('explicit bring-in refuses a fee above review without broadcasting', () async {
+    final service = ArkBtcService.instance;
+    mock.coins = [(100000, true)];
+    await expectLater(service.bringIn(BigInt.from(50000), BigInt.one, (_) async => fail('not prepared')),
+      throwsA(isA<BringRefusal>()));
+    expect(mock.boardedTx, isEmpty);
+  });
+
+  test('explicit bring-in wallet switch during checkpoint never broadcasts', () async {
+    final service = ArkBtcService.instance;
+    mock.coins = [(100000, true)];
+    await expectLater(service.bringIn(BigInt.from(50000), BigInt.from(2000), (_) async => switchWallet()),
+      throwsA(isA<BringRefusal>()));
+    expect(mock.boardedTx, isEmpty);
+  });
 
   test('a payment still in the mempool is not boarded; once confirmed it is, at once', () async {
     final service = ArkBtcService.instance;

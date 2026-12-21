@@ -2142,9 +2142,11 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
   // User mode's Swap tab: the user composer (user_composer.dart), three inputs and one button.
   UserTradeEngine? _userEngine;
   String? _userTag;
+  int? _userGeneration;
   Widget _userComposer() {
     final tag = DevMode.instance.tag ?? 'default';
-    if (_userEngine == null || _userTag != tag) {
+    if (_userEngine == null || _userTag != tag || _userGeneration != LeafService.instance.walletGeneration) {
+      _userGeneration = LeafService.instance.walletGeneration;
       _userEngine = appTradeEngine(walletTag: tag);
       _userTag = tag;
     }

@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import '../rust/api.dart' as core;
 import '../rust/api/ark_btc.dart' as ark;
 import 'ark_limits.dart';
+import 'user_onchain.dart';
 import 'move_backoff.dart';
 import 'btc_state.dart';
 import 'default_words.dart';
@@ -294,6 +295,7 @@ class ArkBtcService extends ChangeNotifier {
   /// exchanged for another meanwhile knows, after each step it waited for, that what it holds is
   /// not the open wallet's ([autoBoard], [refresh]).
   int _gen = 0;
+  int get walletGeneration => _gen;
 
   void stop() {
     _gen++;
@@ -392,6 +394,56 @@ class ArkBtcService extends ChangeNotifier {
     _plan(tick);
   }
 
+  /// Read-only confirmed-chain funding available to a reviewed default-mode action.
+  Future<ChainMoney?> chainMoney() async {
+    final gen = _gen;
+    bool unavailable() => !open || DevMode.instance.on || exitHolds || _boarding ||
+        ((balance?['boards_in_progress'] as num?) ?? 0) > 0 || arriving > BigInt.zero;
+    if (unavailable()) {
+      return null;
+    }
+    void check() { if (gen != _gen || !open) throw const BringRefusal('wallet-changed'); }
+    final mnemonic = await WalletRepository.instance.readMnemonic();
+    check();
+    if (mnemonic == null) return null;
+    final coins = await core.btcConfirmed(mnemonic: mnemonic, t4Api: Backend.testnet4);
+    check();
+    final have = BigInt.parse(coins.confirmedSats);
+    if (have <= BigInt.zero) return null;
+    final where = jsonDecode(await ark.arkBoardAddress()) as Map;
+    check();
+    final fee = BigInt.parse(core.btcDrainFee(address: '${where['address']}', inputs: coins.confirmedCoins, feeRate: boardFeeRate));
+    final min = minBoard, max = maxBoard;
+    if (min == null) return null;
+    final movable = max != null && have > max + fee ? max + fee : have;
+    if (unavailable()) return null;
+    return ChainMoney(atoms: have, movable: movable, minimum: min, margin: fee + BigInt.from(boardMargin),
+      minutes: boardConfirmations * 20 + 10, blocks: boardConfirmations,
+      stays: have - fee < min ? 'dust' : null);
+  }
+
+  /// Explicit funding submits at most one bounded move; ordinary upkeep remains unchanged.
+  Future<BigInt> bringIn(BigInt want, BigInt bound, Future<void> Function(BigInt) prepared) async {
+    final gen = _gen;
+    if (!open || _boarding || exitHolds || DevMode.instance.on) throw const BringRefusal('busy');
+    BigInt? movedFee;
+    _wanted = want;
+    _boardRefusedAt = null;
+    try {
+      await autoBoard(asked: true, feeBound: bound, prepared: (fee) async {
+        if (gen != _gen) throw const BringRefusal('wallet-changed');
+        await prepared(fee);
+        if (gen != _gen) throw const BringRefusal('wallet-changed');
+        movedFee = fee;
+      });
+      if (gen != _gen) throw const BringRefusal('wallet-changed');
+      if (movedFee == null) throw const BringRefusal('not-ready');
+      return movedFee!;
+    } finally {
+      if (gen == _gen) _wanted = BigInt.zero;
+    }
+  }
+
   /// Moves the confirmed BTC at the shared address into the ark: the kit pays all of
   /// it, less the fee, to a new board's funding address from confirmed coins alone, and the ark
   /// wallet boards that transaction. Never while something a person asked for runs or within a
@@ -405,7 +457,7 @@ class ArkBtcService extends ChangeNotifier {
   /// never both build from the same coins. A pass belongs to the wallet it began on: once that is
   /// stopped or exchanged for another ([stop]), it stops at its next step, and nothing of the old
   /// wallet's is boarded, counted, refused or read into the new one.
-  Future<void> autoBoard({bool asked = false}) async {
+  Future<void> autoBoard({bool asked = false, BigInt? feeBound, Future<void> Function(BigInt)? prepared}) async {
     if (!open || _boarding || exitHolds || DevMode.instance.on || (!asked && LeafService.instance.personBusy)) return;
     final refused = _boardRefusedAt;
     if (refused != null && DateTime.now().difference(refused) < const Duration(minutes: 10)) return;
@@ -457,6 +509,10 @@ class ArkBtcService extends ChangeNotifier {
           feeRate: boardFeeRate);
       // Built for the wallet the pass began on: never handed to another.
       if (gone()) return;
+      final actualFee = BigInt.parse(tx.feeSats);
+      if (feeBound != null && actualFee > feeBound) throw const BringRefusal('fee-moved');
+      if (prepared != null) await prepared(actualFee);
+      if (gone()) return;
       // A board registered counts as in progress at once, whatever its broadcast does, so the
       // next tick never boards the same coins again.
       balance = {...?balance, 'boards_in_progress': 1};
@@ -486,6 +542,7 @@ class ArkBtcService extends ChangeNotifier {
       boardError = e;
       debugPrint('[ambra-ark] board refused: $e');
       _boardRefusedAt = DateTime.now();
+      if (feeBound != null) rethrow;
     } finally {
       _boarding = false;
       notifyListeners();

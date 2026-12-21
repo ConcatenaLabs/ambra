@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../data/user_onchain.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -91,6 +92,38 @@ class _SendTabState extends State<SendTab> {
   Future<void> _max() async {
     final addr = _addr.text.trim();
     if (addr.isEmpty) return _snack(DefaultWords.maxNeedsAddress);
+    if (!DevMode.instance.on && !_isRestricted && LeafService.instance.paysInTree(_to)) {
+      final service = LeafService.instance;
+      final asset = _assetId, destination = _to;
+      final generation = service.walletGeneration, wallet = _walletGeneration;
+      bool current() => mounted && generation == service.walletGeneration && wallet == _walletGeneration && asset == _assetId && destination == _to;
+      try {
+        final tree = _leafAtoms(asset) - service.frozenAtoms(asset);
+        final money = await service.chainMoney(asset);
+        if (!current()) return;
+        var most = codeMost(tree: tree, chain: money?.atoms ?? BigInt.zero, minimum: money?.minimum,
+          movable: money?.stays == null ? money?.movable ?? BigInt.zero : BigInt.zero,
+          margin: money?.margin ?? BigInt.zero);
+        if (most <= tree) {
+          var fits = most <= BigInt.zero;
+          for (var i = 0; i < 4 && most > BigInt.zero; i++) {
+            final q = await service.run('send_quote', {'request': destination, 'asset': asset, 'amount': '$most'});
+            if (!current()) return;
+            final fee = q is Map ? BigInt.tryParse('${q['fee']}') : null;
+            if (fee == null || fee < BigInt.zero) throw const BringRefusal('fee');
+            if (most + fee <= tree) { fits = true; break; }
+            most = tree - fee;
+          }
+          if (!fits && most > BigInt.zero) throw const BringRefusal('fee');
+        }
+        if (!current()) return;
+        setState(() {
+          _amount.text = formatAtoms((most > BigInt.zero ? most : BigInt.zero).toString(), SeqAssets.labelFor(asset).precision);
+          _maxFor = null;
+        });
+      } catch (_) { if (current()) _snack(DefaultWords.bringRefused); }
+      return;
+    }
     if (isConfidentialAddress(addr)) return _snack(DefaultWords.maxInTheClear);
     final rate = _rateFor(SeqAssets.policy);
     if (rate == null) return _snack(DefaultWords.maxNoFee);
@@ -134,7 +167,7 @@ class _SendTabState extends State<SendTab> {
   /// asset to its receive request when this wallet's instant part holds it; BTC to its ark
   /// address when the ark holds the amount, else to its invoice when the ark or Lightning
   /// pays it; anything else to its address ([_byAddress] then says so in plain words).
-  String? _routeOf(PayCode code) {
+  Future<String?> _routeOf(PayCode code) async {
     _byAddress = false;
     _why = null;
     if (_isBtc) {
@@ -174,6 +207,16 @@ class _SendTabState extends State<SendTab> {
       final atoms = parseAtoms(_amount.text, label.precision);
       // Paid from the instant part when it holds the amount; the review says so otherwise.
       if (atoms == null || atoms <= LeafService.instance.spendableAtoms(_assetId) || code.address == null) return paid;
+      if (!DevMode.instance.on) {
+        try {
+          final chain = await LeafService.instance.chainMoney(_assetId);
+          if (chain != null && codeRoute(amount: atoms,
+              tree: LeafService.instance.spendableAtoms(_assetId), chain: chain.atoms,
+              movable: chain.movable, margin: chain.margin, minimum: chain.minimum, address: true) == 'bring-in') {
+            return paid;
+          }
+        } catch (_) { /* The address remains available when funding cannot be read. */ }
+      }
     }
     _byAddress = code.address != null;
     return code.address;
@@ -683,7 +726,8 @@ class _SendTabState extends State<SendTab> {
     try {
       final code = PayCode.read(input);
       if (code != null) {
-        _route = _routeOf(code);
+        _route = await _routeOf(code);
+        if (!mounted || !current()) return;
         if (_route == null) return _snack(DefaultWords.codeTakesAssets);
         final way = _route == code.ark
             ? 'ark'
@@ -1176,6 +1220,8 @@ class _SendTabState extends State<SendTab> {
         unawaited(_followOffboard(messenger, id, address, amountStr, label.ticker));
       }
       await LeafService.instance.refresh();
+    } on BringRefusal catch (e) {
+      if (mounted) _snack(bringRefusalText(e));
     } catch (e) {
       if (mounted) _snack(LeafRefusal.of(e).message);
     } finally {
@@ -1219,6 +1265,8 @@ class _SendTabState extends State<SendTab> {
   /// amount; answers whether it took the payment (or refused it in plain words).
   Future<bool> _maybeArkBtc() async {
     final ark = ArkBtcService.instance;
+    final generation = ark.walletGeneration, wallet = _walletGeneration;
+    bool current() => mounted && generation == ark.walletGeneration && wallet == _walletGeneration;
     final raw = _to;
     final inv = bolt11Of(raw);
     final dest = inv ?? raw;
@@ -1253,6 +1301,7 @@ class _SendTabState extends State<SendTab> {
     }
     final amountStr = formatAtoms(sats.toString(), 8);
     final fast = kind != 'onchain';
+    if (!mounted) return true;
     final ok = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
@@ -1276,11 +1325,12 @@ class _SendTabState extends State<SendTab> {
         ],
       ),
     );
-    if (ok != true || !mounted) return true;
+    if (ok != true || !mounted || !current()) return true;
     setState(() => _sendingInTree = true);
     final started = DateTime.now();
     final messenger = ScaffoldMessenger.of(context);
     try {
+      if (!current()) return true;
       final r = await ark.send(dest, kind == 'lightning' ? null : sats);
       final secs = DateTime.now().difference(started).inMilliseconds / 1000;
       // An invoice whose payee holds the payment is not paid until they take it: "On its way"
@@ -1322,7 +1372,7 @@ class _SendTabState extends State<SendTab> {
 
   /// A payment to a receive code ([LeafService.paysInTree]): off the chain, from this
   /// wallet's leaves, as the library's `send`. User mode says a refusal in its plain words.
-  Future<void> _reviewInTree(String assetId, int walletGeneration) async {
+  Future<void> _reviewInTree(String assetId, int walletGeneration, {BigInt? quotedFee}) async {
     final destination = _to;
     final mnemonic = await WalletRepository.instance.readMnemonic();
     if (!mounted || _assetId != assetId || walletGeneration != _walletGeneration) return;
@@ -1332,15 +1382,27 @@ class _SendTabState extends State<SendTab> {
     if (atoms >= (BigInt.one << 64)) return _snack('Amount is too large.');
     final notVested = _notVested(atoms);
     if (notVested != null) return _snack(notVested);
-    final instant = _leafAtoms(assetId) - LeafService.instance.frozenAtoms(assetId);
+    final service = LeafService.instance;
+    final generation = service.walletGeneration;
+    bool current() => mounted && walletGeneration == _walletGeneration && generation == service.walletGeneration;
+    final instant = _leafAtoms(assetId) - service.frozenAtoms(assetId);
+    BringPlan? move;
+    if (!DevMode.instance.on && atoms > instant) {
+      try {
+        final chain = await service.chainMoney(assetId);
+        if (!current()) return;
+        if (chain != null) move = bringPlan(amount: atoms, tree: instant, chain: chain);
+      } catch (_) { if (current()) _snack(DefaultWords.bringRefused); return; }
+    }
     final amountStr = formatAtoms(atoms.toString(), label.precision);
-    if (atoms > instant) {
+    if (atoms > instant && move == null) {
       final arriving = LeafService.instance.arrivingAtoms()[assetId] ?? BigInt.zero;
       if (atoms <= instant + arriving) {
         return _snack(DefaultWords.stillArriving(label.ticker));
       }
       return _snack('Amount exceeds your ${label.ticker} balance');
     }
+    if (!mounted) return;
     // The channel reads hold while the person reviews, so the payment never waits behind one.
     LeafService.instance.holdReads(const Duration(minutes: 5));
     final ok = await showDialog<bool>(
@@ -1348,7 +1410,8 @@ class _SendTabState extends State<SendTab> {
       builder: (_) => AlertDialog(
         backgroundColor: AmbraColors.panel,
         title: Text(DefaultWords.review(amountStr, label.ticker), style: AmbraText.title),
-        content: const Text(DefaultWords.reviewLine, style: AmbraText.muted),
+        content: Text(move == null ? (quotedFee == null ? DefaultWords.reviewLine : '${DefaultWords.reviewLine}\n${DefaultWords.fee(formatAtoms(quotedFee.toString(), label.precision), label.ticker)}') :
+          '${DefaultWords.bringIn(move.minutes)}\n${DefaultWords.bringFees(formatAtoms(move.margin.toString(), label.precision), label.ticker)}\n${DefaultWords.bringTotal(formatAtoms((atoms + move.margin).toString(), label.precision), label.ticker)}', style: AmbraText.muted),
         actions: [
           GhostButton(label: 'Cancel', onPressed: () => Navigator.pop(context, false)),
           TextButton(key: const Key('send-code-confirm'), onPressed: () => Navigator.pop(context, true), child: const Text('Send')),
@@ -1363,12 +1426,13 @@ class _SendTabState extends State<SendTab> {
     final started = DateTime.now();
     try {
       final args = {'request': destination, 'amount': atoms.toString(), 'asset': assetId};
+      if (!current()) return;
       if (DevMode.instance.on) {
         await LeafService.instance.pay('send', args, false);
       } else {
         // Written down while it waits for a round: an app closed meanwhile makes it once on reopening.
         await LeafService.instance.payPending('send', args,
-            kind: 'code', asset: assetId, atoms: atoms, to: destination, ticker: label.ticker, precision: label.precision);
+            kind: 'code', asset: assetId, atoms: atoms, to: destination, ticker: label.ticker, precision: label.precision, bring: move);
       }
       final secs = DateTime.now().difference(started).inMilliseconds / 1000;
       unawaited(_logSent(label.ticker, atoms, label.precision, 'tree'));
@@ -1379,7 +1443,13 @@ class _SendTabState extends State<SendTab> {
           .showSnackBar(ambraSnack(DefaultWords.sent(amountStr, label.ticker, secs)));
       await LeafService.instance.refresh();
     } catch (e) {
-      if (mounted) _snack(LeafRefusal.of(e).message);
+      if (e is BringFeeMoved && current()) {
+        setState(() => _sendingInTree = false);
+        _snack(DefaultWords.feeMoved);
+        await _reviewInTree(assetId, walletGeneration, quotedFee: e.fee);
+      } else if (mounted) {
+        _snack(e is BringRefusal ? bringRefusalText(e) : LeafRefusal.of(e).message);
+      }
     } finally {
       if (mounted) setState(() => _sendingInTree = false);
     }
@@ -1547,6 +1617,8 @@ class _SendTabState extends State<SendTab> {
               ),
               const SizedBox(height: 18),
               AmbraField(label: 'Amount (${_isBtc ? 'BTC' : label.ticker})', controller: _amount, hint: '0.0'),
+              if (!DevMode.instance.on && !_isRestricted && LeafService.instance.paysInTree(_to))
+                TextButton(key: const Key('send-max'), onPressed: _max, child: const Text(DefaultWords.max)),
               if (_isFeeAsset && _ready != null) ...[
                 const SizedBox(height: 6),
                 Row(children: [
@@ -1561,7 +1633,8 @@ class _SendTabState extends State<SendTab> {
                       style: AmbraText.sub,
                     ),
                   ),
-                  TextButton(key: const Key('send-max'), onPressed: _max, child: const Text(DefaultWords.max)),
+                  if (DevMode.instance.on || !LeafService.instance.paysInTree(_to))
+                    TextButton(key: const Key('send-max'), onPressed: _max, child: const Text(DefaultWords.max)),
                 ]),
               ],
               const SizedBox(height: 18),
@@ -2294,3 +2367,7 @@ String _pretty(Object e, {bool heldStep = false}) {
   final p = plainErr(s);
   return p.length > 200 ? '${p.substring(0, 200)}…' : p;
 }
+
+String bringRefusalText(BringRefusal refusal) => refusal is BringFeeMoved
+    ? DefaultWords.feeMoved
+    : refusal is BringLate ? DefaultWords.bringLate : DefaultWords.bringRefused;
