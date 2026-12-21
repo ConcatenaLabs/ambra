@@ -180,6 +180,9 @@ class BtcTerms {
   final String? rail;
 }
 
+/// One level of a maker's BTC desk, as its quotes state it now.
+typedef BtcLevel = ({BigInt rateNum, BigInt rateDen, BigInt minReceive, BigInt maxReceive});
+
 class BtcTrades {
   BtcTrades({
     required this.run,
@@ -240,7 +243,10 @@ class BtcTrades {
   }
 
   /// Firm terms of one entry for `pay` of the pay asset: the entry's maker, rate and minimum, and
-  /// the first size to ask for (`first`, what the entry gives at its price).
+  /// the first size to ask for (`first`, what the entry gives at its price). `refresh`, when given,
+  /// reads the desk's levels again (null when it is not to be read): asked at most once, when a
+  /// firm offer is over the level's price and nothing else is wrong with it, since the desk's price
+  /// may have moved since its quotes were read.
   Future<BtcTerms?> firm({
     required String? maker,
     required BigInt rateNum,
@@ -251,12 +257,36 @@ class BtcTrades {
     required BigInt pay,
     required BigInt have,
     required BigInt first,
+    Future<List<BtcLevel>?> Function()? refresh,
   }) async {
     // The rail and its wallet read once: every step of these terms is on the same one.
     final rail = railNow?.call();
     final b = btc();
     if (b == null) return null;
     final limit = pay < have ? pay : have;
+    var refreshed = false;
+    // Whether the desk's levels, read again, price `want` of the pay asset for `size` of the other:
+    // then that level is the one held to from here on. A firm offer is never its own price.
+    Future<bool> repriced(BigInt size, BigInt want) async {
+      if (refresh == null || refreshed) return false;
+      refreshed = true;
+      List<BtcLevel>? levels;
+      try {
+        levels = await refresh();
+      } catch (e) {
+        log('[user trade] btc quotes refresh: $e');
+      }
+      for (final l in levels ?? const <BtcLevel>[]) {
+        if (size >= l.minReceive && size <= l.maxReceive && want <= _ceilDiv(size * l.rateNum, l.rateDen)) {
+          rateNum = l.rateNum;
+          rateDen = l.rateDen;
+          minReceive = l.minReceive;
+          return true;
+        }
+      }
+      return false;
+    }
+
     if (receiveAsset == 'BTC') {
       // Selling an asset for BTC: the wallet's invoice first, so the maker's receive is under the
       // wallet's hash.
@@ -289,9 +319,19 @@ class BtcTrades {
           return null;
         }
         // The maker's invoice is under the wallet's own hash, for the asset paid, at the price quoted.
+        final hashBad = q['payment_hash'] != inv['payment_hash'];
+        final assetBad = q['asset'] != payAsset;
+        final amountBad = _big(q['amount']) != _big(o['want']);
+        if (hashBad) log('[user trade] btc invoice hash: not the wallet\'s');
+        if (assetBad) log('[user trade] btc invoice asset: invoice=${q['asset']} paid=$payAsset');
+        if (amountBad) log('[user trade] btc invoice amount: invoice=${q['amount']} want=${o['want']}');
         final fair = _ceilDiv(sats * rateNum, rateDen);
-        if (q['payment_hash'] != inv['payment_hash'] || q['asset'] != payAsset || _big(q['amount']) != _big(o['want']) || _big(o['want']) > fair) {
-          log('[user trade] the maker\'s btc terms are not the quote\'s');
+        var priceBad = _big(o['want']) > fair;
+        if (priceBad) {
+          log('[user trade] btc invoice price: want=${o['want']} book=$fair');
+          if (!hashBad && !assetBad && !amountBad) priceBad = !await repriced(sats, _big(o['want']));
+        }
+        if (hashBad || assetBad || amountBad || priceBad) {
           drop();
           return null;
         }
@@ -348,12 +388,18 @@ class BtcTrades {
         release(maker, '${o['swap']}');
         return null;
       }
+      const needed = kInvoiceLeftSeconds + 1800;
+      final amountBad = _big(d['sats']) != _big(o['want']);
+      final expiryBad = (d['expires_at'] as num) * 1000 - now() < needed * 1000;
+      if (amountBad) log('[user trade] btc invoice amount: invoice=${d['sats']} want=${o['want']}');
+      if (expiryBad) log('[user trade] btc invoice expiry: left=${(d['expires_at'] as num) - now() ~/ 1000} required=$needed');
       final fair = _ceilDiv(give * rateNum, rateDen);
-      if (_big(d['sats']) != _big(o['want']) ||
-          _big(d['sats']) > fair ||
-          (d['expires_at'] as num) * 1000 - now() < (kInvoiceLeftSeconds + 1800) * 1000) {
-        log('[user trade] the maker\'s btc invoice is not the quote\'s: ${d['sats']} sat for $give, the quote\'s $fair at most, '
-            'its offer ${o['want']}, ${(d['expires_at'] as num) - now() ~/ 1000} s left');
+      var priceBad = _big(o['want']) > fair;
+      if (priceBad) {
+        log('[user trade] btc invoice price: want=${o['want']} book=$fair');
+        if (!amountBad && !expiryBad) priceBad = !await repriced(give, _big(o['want']));
+      }
+      if (amountBad || expiryBad || priceBad) {
         release(maker, '${o['swap']}');
         return null;
       }

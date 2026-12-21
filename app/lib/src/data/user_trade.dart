@@ -1604,7 +1604,9 @@ class UserTradeEngine {
   /// change), by the asset paid.
   final _marginsSeen = <String, BigInt>{};
 
-  Future<Candidate?> _firm(BookEntry e, String pay, String receive, BigInt amount, BigInt have, {int? until, int? hard}) async {
+  /// [refreshedDesks]: the BTC desks whose quotes this price has already read again.
+  Future<Candidate?> _firm(BookEntry e, String pay, String receive, BigInt amount, BigInt have,
+      {int? until, int? hard, Set<String>? refreshedDesks}) async {
     final size = sizeEntry(e, amount < have ? amount : have);
     if (size == null) return null;
     final limit = amount < have ? amount : have;
@@ -1682,6 +1684,18 @@ class UserTradeEngine {
         pay: amount,
         have: have,
         first: size.receive,
+        // The desk's quotes read again, once for each desk in a price and only within its time.
+        refresh: () async {
+          bool late() => until != null && DateTime.now().millisecondsSinceEpoch >= until;
+          final maker = e.maker;
+          if (maker == null || late() || !(refreshedDesks?.add(maker) ?? true)) return null;
+          final q = await d.fetchJson('$maker/v1/quotes');
+          if (late()) return null;
+          return [
+            for (final x in makerEntries(maker, (q['quotes'] as List?) ?? const [], pay: pay, receive: receive))
+              (rateNum: x.rateNum, rateDen: x.rateDen, minReceive: x.minReceive, maxReceive: x.maxReceive),
+          ];
+        },
       );
       if (t == null) return null;
       return Candidate(source: e.source, id: e.id, entry: e, receive: t.receive, give: t.give, fees: t.fees, offer: t.offer, btc: t);
@@ -2519,6 +2533,7 @@ class UserTradeEngine {
     final int until = DateTime.now().millisecondsSinceEpoch + w;
     final int readMs = d.quoteReadMs ?? kQuoteReadMs;
     final cands = <Candidate>[];
+    final refreshedDesks = <String>{};
     for (var round = 0; round < 2 && cands.isEmpty; round++) {
       final next = ranked.skip(round * kFirmAtOnce).take(kFirmAtOnce).toList();
       final worth = next.isNotEmpty ? next : ranked.take(kFirmAtOnce).toList();
@@ -2527,7 +2542,7 @@ class UserTradeEngine {
         if (left < math.min(kFirmRetryMs + 2000, w ~/ 2)) break;
         if (next.isEmpty) await d.sleep(kFirmRetryMs);
       }
-      final got = await _firmsBy([for (final x in worth) _firm(x.e, pay, receive, amount, have, until: until, hard: until + readMs)], until, until + readMs);
+      final got = await _firmsBy([for (final x in worth) _firm(x.e, pay, receive, amount, have, until: until, hard: until + readMs, refreshedDesks: refreshedDesks)], until, until + readMs);
       for (final c in got) {
         if (c != null) cands.add(c);
       }
