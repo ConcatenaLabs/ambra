@@ -1069,6 +1069,10 @@ class LapsedError implements Exception {
   String toString() => 'the price is no longer held';
 }
 
+/// The terms lapsed before anything was signed, but the store refused to take back the record
+/// written for them: it is still there, so this is no [LapsedError].
+class TakeBackError extends StorageFullError {}
+
 /// What the engine needs from the app.
 class UserTradeDeps {
   UserTradeDeps({
@@ -1308,6 +1312,20 @@ class UserTradeEngine {
 
   Future<void>? _writes;
 
+  /// How many times this engine changed each record: a read that a change overtook is made again.
+  final _rev = <String, int>{};
+  void _changed(Object? id) => _rev.update('$id', (n) => n + 1, ifAbsent: () => 1);
+
+  /// Hands [go] the record [id] as the store holds it (null: none), never a copy that a write or a
+  /// take-back overtook while it was being read. [go] starts in the same turn as that is checked.
+  Future<T> _asStored<T>(String id, FutureOr<T> Function(Map<String, dynamic>? stored) go) async {
+    while (true) {
+      final rev = _rev[id];
+      final stored = (await records()).where((r) => '${r['id']}' == id).firstOrNull;
+      if (_rev[id] == rev) return go(stored);
+    }
+  }
+
   Future<Map<String, dynamic>> _putNow(Map<String, dynamic> rec) async {
     if (kEndedStates.contains(rec['state']) && rec['endedAt'] == null) rec['endedAt'] = d.now();
     final l = await records();
@@ -1322,27 +1340,31 @@ class UserTradeEngine {
     } else {
       l.add(rec);
     }
+    await _writeList(l);
+    _changed(rec['id']);
+    _changes.add(null);
+    return rec;
+  }
+
+  /// Writes the list, with fewer ended trades kept if the store refuses it ([StorageFullError]).
+  Future<void> _writeList(List<Map<String, dynamic>> l) async {
     final keep = d.keepEnded ?? kKeepEnded, bytes = d.keepBytes ?? kKeepBytes;
     Object? refused;
     for (final (k, b) in [(keep, bytes), (keep ~/ 4, bytes ~/ 4), (0, 0)]) {
       try {
         await d.write(jsonEncode(boundedRecords(l, k, b)));
-        refused = null;
-        break;
+        return;
       } catch (e) {
         refused = e;
       }
     }
-    if (refused != null) {
-      d.log('[user trade] the trade records could not be written: $refused');
-      throw StorageFullError();
-    }
-    _changes.add(null);
-    return rec;
+    d.log('[user trade] the trade records could not be written: $refused');
+    throw StorageFullError();
   }
 
   /// Takes back what a confirm wrote under [id] when it lapsed before anything was signed: nothing
   /// was attempted, so the store holds what it held before ([before]), or no record at all.
+  /// [TakeBackError]: the store refused, and still holds the confirm's record.
   Future<void> _takeBack(String id, Map<String, dynamic>? before) async {
     try {
       if (before != null) {
@@ -1351,12 +1373,14 @@ class UserTradeEngine {
         await _inTurn(() async {
           final l = await records();
           l.removeWhere((r) => r['id'] == id);
-          await d.write(jsonEncode(l));
+          await _writeList(l);
+          _changed(id);
           _changes.add(null);
         });
       }
     } catch (e) {
       d.log('[user trade] a lapsed trade\'s record could not be taken back: $e');
+      throw TakeBackError();
     }
   }
 
@@ -2599,7 +2623,7 @@ class UserTradeEngine {
   /// [LapsedError]: the terms no longer hold and nothing was signed. No trade came of it: the store
   /// holds no record of it, and [prior] stays as it was. An offer already run out is refused before
   /// anything is written, and [started] is not called; terms found changed at the step itself take
-  /// back the record written for it.
+  /// back the record written for it. [TakeBackError] when the store refuses that.
   Future<Map<String, dynamic>> confirm(Candidate c, Ticket t, {void Function(String id)? started, Map<String, dynamic>? prior, Map<String, dynamic>? extra}) async {
     // What the wallet can pay changes with this trade: the next quote reads it afresh.
     if (d.current?.call() == false) throw const BringRefusal('wallet-changed');
@@ -2896,20 +2920,19 @@ class UserTradeEngine {
   Future<Map<String, dynamic>> advance(Map<String, dynamic> rec) {
     final id = '${rec['id']}';
     // The callback returns nothing: returning the removed future would wait on itself.
-    return _advancing[id] ??= () async {
-      final stored = (await records()).where((r) => '${r['id']}' == id).firstOrNull;
+    return _advancing[id] ??= _asStored(id, (stored) async {
       // A record being confirmed is always stored: one that is gone was taken back (its confirm
       // lapsed), and a copy read before that is never written back.
       if (stored == null && rec['state'] == 'confirming') return rec;
       final cur = stored ?? rec;
       if (cur['source'] == 'composed') {
-        return await claimComposed(id, () async {
-          final fresh = (await records()).where((r) => r['id'] == id).firstOrNull ?? cur;
-          return _advance(fresh);
-        }) ?? cur;
+        return await claimComposed(id, () => _asStored(id, (fresh) async {
+          if (fresh == null && cur['state'] == 'confirming') return cur;
+          return _advance(fresh ?? cur);
+        })) ?? cur;
       }
       return _advance(cur);
-    }().whenComplete(() {
+    }).whenComplete(() {
       _advancing.remove(id);
     });
   }
@@ -3313,6 +3336,8 @@ class UserTradeEngine {
       return await confirm(q.choice!, q.ticket!, prior: stored);
     } catch (e) {
       d.log('[user trade] going ahead again: $e');
+      // The trade's record could not be put back as it was: not a trade standing as before.
+      if (e is TakeBackError) rethrow;
       final now = (await records()).where((r) => r['id'] == rec['id']).firstOrNull;
       // The terms lapsed before anything was signed: the trade stands as it was and is priced again
       // at the next advance, within the same time.

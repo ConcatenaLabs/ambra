@@ -481,7 +481,14 @@ class BtcTrades {
     final r =
         (await run('lightning_receive', {'asset': rec['receiveAsset'], 'amount': t.receiveQuote!['amount'], 'hash': rec['hash'], 'max_fee_ppm': maxFeePpm}))
             as Map;
-    if (r['fee'] != t.receiveQuote!['fee'] || r['value'] != t.receiveQuote!['value']) throw Exception('the receive changed since it was shown');
+    // A receive on other terms than the ticket's: the maker is never asked to lock for it and no BTC
+    // is paid, so the price is asked again and shown.
+    if (r['fee'] != t.receiveQuote!['fee'] || r['value'] != t.receiveQuote!['value']) {
+      log('[user trade] the receive changed since it was shown');
+      release(maker, '${o['swap']}');
+      if (t.invoice != null) _cancel(_forTerms(t), '${t.invoice!['payment_hash']}');
+      throw const BtcLapsed();
+    }
     rec['invoiceX'] = r['invoice'];
     // Nothing of the wallet's is locked until it pays the BTC, which waits for its leaf. From here
     // the trade is under way whatever the maker answers now: a lock it refused is asked for again

@@ -1,8 +1,10 @@
 // A ticket whose terms no longer hold at confirm (data/user_trade.dart, data/user_trade_btc.dart):
 // nothing was attempted or signed, so no trade row is left of it, and a trade being priced again
 // stays as it was.
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:ambra/src/data/dev_mode.dart';
 import 'package:ambra/src/data/user_trade.dart';
 import 'package:ambra/src/screens/user_composer.dart';
 import 'package:flutter/material.dart';
@@ -32,6 +34,135 @@ class MovedCoins extends btc.StandIn {
     return super.run(cmd, a);
   }
 }
+
+/// A wallet that makes the receive on other terms than the ticket's.
+class OtherReceive extends btc.StandIn {
+  OtherReceive(this.field);
+  final String field;
+  @override
+  Future<dynamic> run(String cmd, Map<String, dynamic> a) async {
+    final r = await super.run(cmd, a);
+    if (cmd == 'lightning_receive') (r as Map)[field] = '1';
+    return r;
+  }
+}
+
+/// The engine's deps [d] with some of them replaced.
+UserTradeEngine over(
+  UserTradeDeps d, {
+  Future<dynamic> Function(String, Map<String, dynamic>)? run,
+  Future<String?> Function()? read,
+  Future<void> Function(String)? write,
+  int Function()? now,
+}) =>
+    UserTradeEngine(UserTradeDeps(
+      run: run ?? d.run,
+      fetchJson: d.fetchJson,
+      makers: d.makers,
+      relayBook: d.relayBook,
+      admitted: d.admitted,
+      read: read ?? d.read,
+      write: write ?? d.write,
+      sleep: d.sleep,
+      btc: d.btc,
+      restricted: d.restricted,
+      now: now,
+    ));
+
+/// Holds back the answers of the store reads made while [armed], each as the store was when asked.
+class Gate {
+  var armed = false;
+  final open = Completer<void>();
+  Future<String?> read(Future<String?> Function() real) async {
+    final hold = armed;
+    final v = await real();
+    if (hold) await open.future;
+    return v;
+  }
+}
+
+/// Stops the command [at] until [go], telling [reached].
+class Stop {
+  Stop(this.at);
+  final String at;
+  final reached = Completer<void>(), go = Completer<void>();
+  Future<void> call(String cmd) async {
+    if (cmd != at || reached.isCompleted) return;
+    reached.complete();
+    await go.future;
+  }
+}
+
+/// A composed purchase (BTC to a restricted bond) over [s].
+Future<(UserTradeEngine, QuoteResult)> composedTicket(
+  btc.StandIn s, {
+  Future<void> Function(String cmd)? before,
+  Future<String?> Function(Future<String?> Function() real)? read,
+  Future<void> Function(List<dynamic> list, Future<void> Function() real)? write,
+}) async {
+  s
+    ..makerSats = BigInt.from(50000)
+    ..claimed = '99384';
+  final first = btc.engine(s, 'BTC', btc.x).d;
+  final e = UserTradeEngine(UserTradeDeps(
+    restricted: BtcRestrictedHost(),
+    makers: first.makers,
+    fetchJson: first.fetchJson,
+    relayBook: first.relayBook,
+    admitted: first.admitted,
+    read: read == null ? first.read : () => read(first.read),
+    write: write == null ? first.write : (v) => write(jsonDecode(v) as List, () => first.write(v)),
+    btc: first.btc,
+    run: (cmd, a) async {
+      await before?.call(cmd);
+      return cmd == 'offboard_quote' ? {'amount': '99371', 'fee': {'amount': '10'}} : s.run(cmd, a);
+    },
+  ));
+  final q = await e.quote(pay: 'BTC', receive: BtcRestrictedHost.bond, amount: BigInt.from(50000));
+  expect(q.ok, isTrue, reason: q.why);
+  expect(q.ticket!.source, 'composed');
+  return (e, q);
+}
+
+/// The composer over [engine], reviewed and confirmed, the screen free and the step still out.
+Widget composer(UserTradeEngine engine, {Key? key}) => MaterialApp(
+      home: Scaffold(
+        body: UserComposer(
+          key: key,
+          engine: engine,
+          assets: () => [resting.x, received],
+          known: () => [resting.x, received],
+          held: (a) => a == resting.x ? BigInt.from(2000000) : BigInt.zero,
+          ticker: (a) => a == resting.x ? 'XT' : 'YT',
+          precision: (_) => 0,
+          admittedReceives: (_) async => [received],
+          relay: () => 'http://relay',
+          marketGet: (_) async => null,
+        ),
+      ),
+    );
+
+Future<void> confirmAndFree(WidgetTester tester, UserTradeEngine engine) async {
+  SharedPreferences.setMockInitialValues({});
+  tester.view.physicalSize = const Size(1080, 2400);
+  tester.view.devicePixelRatio = 2.5;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(composer(engine));
+  await tester.pumpAndSettle();
+  await tester.enterText(find.byKey(const ValueKey('ucAmount')), '400503');
+  await tester.pump(const Duration(milliseconds: 400));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(const ValueKey('ucReview')));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(const ValueKey('ucConfirm')));
+  await tester.pump(kConfirmShownFor);
+  await tester.pump();
+}
+
+String typed(WidgetTester tester) => tester
+    .widget<EditableText>(find.descendant(of: find.byKey(const ValueKey('ucAmount')), matching: find.byType(EditableText)))
+    .controller
+    .text;
 
 List<String> released(btc.StandIn s) => [
       for (final post in s.posts)
@@ -243,42 +374,254 @@ void main() {
   }
 
   testWidgets('a lapse after the screen was freed: priced again and said, with no row', (tester) async {
-    SharedPreferences.setMockInitialValues({});
-    tester.view.physicalSize = const Size(1080, 2400);
-    tester.view.devicePixelRatio = 2.5;
-    addTearDown(tester.view.reset);
-    final s = SlowDearerFee();
-    final engine = s.engine();
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
-        body: UserComposer(
-          engine: engine,
-          assets: () => [resting.x, received],
-          known: () => [resting.x, received],
-          held: (a) => a == resting.x ? BigInt.from(2000000) : BigInt.zero,
-          ticker: (a) => a == resting.x ? 'XT' : 'YT',
-          precision: (_) => 0,
-          admittedReceives: (_) async => [received],
-          relay: () => 'http://relay',
-          marketGet: (_) async => null,
-        ),
-      ),
-    ));
-    await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(const ValueKey('ucAmount')), '400503');
-    await tester.pump(const Duration(milliseconds: 400));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('ucReview')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('ucConfirm')));
-    await tester.pump(kConfirmShownFor);
-    await tester.pump();
+    final engine = SlowDearerFee().engine();
+    await confirmAndFree(tester, engine);
     await tester.pump(SlowDearerFee.wait);
     await tester.pumpAndSettle();
     expect(find.text(UserWords.priceMoved), findsOneWidget);
     expect(find.byKey(const ValueKey('ucConfirm')), findsOneWidget);
     expect(await engine.records(), isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a lapse after the wallet changed: nothing is priced on the screen left behind', (tester) async {
+    final s = SlowDearerFee();
+    final engine = s.engine();
+    await confirmAndFree(tester, engine);
+    await DevMode.instance.loadFor('another wallet');
+    await tester.pump(SlowDearerFee.wait);
+    await tester.pumpAndSettle();
+    expect(typed(tester), isEmpty);
+    expect(find.text(UserWords.priceMoved), findsNothing);
+    expect(find.byKey(const ValueKey('ucConfirm')), findsNothing);
+    expect(await engine.records(), isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a lapse after another wallet\'s screen took its place: that screen is left alone', (tester) async {
+    final s = SlowDearerFee();
+    final engine = s.engine();
+    await confirmAndFree(tester, engine);
+    final other = resting.Resting();
+    await tester.pumpWidget(composer(other.engine(), key: const ValueKey('other')));
+    await tester.pump();
+    await tester.enterText(find.byKey(const ValueKey('ucAmount')), '123456');
+    await tester.pump(SlowDearerFee.wait);
+    await tester.pumpAndSettle();
+    expect(typed(tester), '123456');
+    expect(find.text(UserWords.priceMoved), findsNothing);
+    expect(find.byKey(const ValueKey('ucConfirm')), findsNothing);
+    expect(await engine.records(), isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a lapse after the form was edited: what was typed stays', (tester) async {
+    final s = SlowDearerFee();
+    final engine = s.engine();
+    await confirmAndFree(tester, engine);
+    await tester.enterText(find.byKey(const ValueKey('ucAmount')), '123456');
+    await tester.pump(SlowDearerFee.wait);
+    await tester.pumpAndSettle();
+    expect(typed(tester), '123456');
+    expect(find.text(UserWords.priceMoved), findsNothing);
+    expect(find.byKey(const ValueKey('ucConfirm')), findsNothing);
+    expect(await engine.records(), isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final state in [null, 'settling', 'repricing']) {
+    test('a follow that read a ${state ?? 'new'} trade\'s record before it was taken back writes nothing', () async {
+      final s = DearerFee();
+      final (seed, q) = await restingTicket(s);
+      final prior = state == null ? null : waiting(state, q.ticket!);
+      if (prior != null) s.stored = jsonEncode([prior]);
+      final gate = Gate(), stop = Stop('order_fill_resting');
+      final d = DearerFee.of(s).d;
+      final e = over(d, read: () => gate.read(d.read), run: (cmd, a) async {
+        await stop(cmd);
+        if (cmd == 'settle_first') return {'ready': false};
+        return d.run(cmd, a);
+      });
+      String? id;
+      final confirmed = expectLater(e.confirm(q.choice!, q.ticket!, prior: prior, started: (i) => id = i), throwsA(isA<LapsedError>()));
+      await stop.reached.future;
+      final snapshot = (await seed.records()).single;
+      expect(snapshot['state'], 'confirming');
+      gate.armed = true;
+      final followed = e.advance(snapshot);
+      gate.armed = false;
+      stop.go.complete();
+      await confirmed;
+      expect(e.confirmingNow(id), isFalse);
+      // The follow reads again and moves on from what is stored now: the order is still dearer.
+      s
+        ..moved = true
+        ..atCoin = 'coin-1';
+      gate.open.complete();
+      await followed;
+      expect(await e.records(), [?prior]);
+    });
+  }
+
+  test('a follow that read a composed trade\'s records before they were taken back writes nothing', () async {
+    final s = OtherReceive('fee');
+    final gate = Gate(), stop = Stop('lightning_receive');
+    final (e, q) = await composedTicket(s, before: stop.call, read: gate.read);
+    final confirmed = expectLater(e.confirm(q.choice!, q.ticket!), throwsA(isA<LapsedError>()));
+    await stop.reached.future;
+    final snapshot = await e.records();
+    expect(snapshot.map((r) => r['state']), ['confirming', 'confirming']);
+    gate.armed = true;
+    final followed = [for (final r in snapshot) e.advance(r)];
+    gate.armed = false;
+    stop.go.complete();
+    await confirmed;
+    gate.open.complete();
+    await Future.wait(followed);
+    expect(await e.records(), isEmpty);
+  });
+
+  for (final state in ['settling', 'repricing']) {
+    test('a $state trade lapsing with fees already paid keeps every figure of its record', () async {
+      final s = DearerFee();
+      final (_, q) = await restingTicket(s);
+      final prior = {
+        ...waiting(state, q.ticket!),
+        'settleMost': 1234567,
+        'settledFirst': true,
+        'gave': [
+          {'order': 'o', 'why': 'gone', 'whose': 'taker'},
+        ],
+        'cancelFees': '7',
+        'bringFee': '11',
+      };
+      s.stored = jsonEncode([prior]);
+      expect(paidAlready(prior), BigInt.from(18));
+      final d = DearerFee.of(s).d;
+      final written = <Map<String, dynamic>>[];
+      final e = over(d, write: (v) {
+        written.addAll([for (final r in jsonDecode(v) as List) Map<String, dynamic>.from(r as Map)]);
+        return d.write(v);
+      });
+      for (var i = 0; i < 2; i++) {
+        s
+          ..moved = true
+          ..atCoin = 'coin-1';
+        await expectLater(e.confirm(q.choice!, q.ticket!, prior: (await e.records()).single), throwsA(isA<LapsedError>()));
+        expect(await e.records(), [prior]);
+      }
+      final transient = written.firstWhere((r) => r['state'] == 'confirming');
+      expect(transient['cancelFees'], '7');
+      expect(transient['bringFee'], '11');
+      expect(BigInt.parse('${(transient['ticket'] as Map)['amountIn']}'), q.ticket!.amountIn + BigInt.from(18));
+    });
+  }
+
+  for (final (state, since, most) in [
+    ('repricing', 'repriceSince', kRepriceMostMs),
+    ('settling', 'settleSince', kSettleMostMs),
+    ('settling', 'settleSince', 1234567),
+  ]) {
+    test('a $state trade lapsing over and over is held to its first $since ($most ms), then returned', () async {
+      const start = 1000000000;
+      var clock = start;
+      final s = DearerFee();
+      final (_, q) = await restingTicket(s);
+      final prior = {...waiting(state, q.ticket!, since: start), if (most == 1234567) 'settleMost': most};
+      s.stored = jsonEncode([prior]);
+      final d = DearerFee.of(s).d;
+      var fills = 0;
+      final e = over(d, now: () => clock, run: (cmd, a) async {
+        if (cmd == 'settle_first') return {'ready': true};
+        if (cmd == 'order_fill_resting') fills++;
+        return d.run(cmd, a);
+      });
+      Future<Map<String, dynamic>> pass() async {
+        s
+          ..moved = true
+          ..atCoin = 'coin-1';
+        return e.advance((await e.records()).single);
+      }
+
+      for (final at in [1, most ~/ 3, most ~/ 2, most]) {
+        clock = start + at;
+        final r = await pass();
+        expect(r['state'], state, reason: 'at $at ms');
+        expect(await e.records(), [prior], reason: 'at $at ms');
+      }
+      expect(fills, 4, reason: 'each pass reached the step');
+      clock = start + most + 1;
+      final r = await pass();
+      expect(r['state'], 'returned');
+      expect(r['whyKind'], 'moved');
+      expect(r[since], start);
+    });
+  }
+
+  for (final field in ['fee', 'value']) {
+    test('BTC purchase whose receive\'s $field changed since it was shown: no record, the offer let go', () async {
+      final s = OtherReceive(field)..makerSats = BigInt.from(50000);
+      final e = btc.engine(s, 'BTC', btc.x);
+      final q = await e.quote(pay: 'BTC', receive: btc.x, amount: BigInt.from(50000));
+      expect(q.ok, isTrue, reason: q.why);
+      await settle();
+      s.posts.clear();
+      await expectLater(e.confirm(q.choice!, q.ticket!), throwsA(isA<LapsedError>()));
+      await settle();
+      expect(await e.records(), isEmpty);
+      expect(released(s), ['s2']);
+      expect(s.locks, 0);
+      expect(s.btcPaid, isEmpty);
+    });
+  }
+
+  test('BTC purchase priced again whose receive changed: its record stays as it was', () async {
+    final s = OtherReceive('fee')..makerSats = BigInt.from(50000);
+    final e = btc.engine(s, 'BTC', btc.x);
+    final q = await e.quote(pay: 'BTC', receive: btc.x, amount: BigInt.from(50000));
+    final prior = {...waiting('repricing', q.ticket!), 'source': 'btc-gateway'};
+    s.stored = jsonEncode([prior]);
+    await expectLater(e.confirm(q.choice!, q.ticket!, prior: prior), throwsA(isA<LapsedError>()));
+    expect(await e.records(), [prior]);
+  });
+
+  final notTakenBack = throwsA(allOf(isA<StorageFullError>(), isNot(isA<LapsedError>())));
+
+  for (final state in [null, 'repricing']) {
+    for (final followed in [false, if (state != null) true]) {
+      test('a ${state ?? 'new'} trade\'s record the store will not take back${followed ? ', followed' : ''}: a storage error, no lapse', () async {
+        final s = DearerFee();
+        final (_, q) = await restingTicket(s);
+        final prior = state == null ? null : waiting(state, q.ticket!);
+        if (prior != null) s.stored = jsonEncode([prior]);
+        final d = DearerFee.of(s).d;
+        var full = false;
+        final e = over(d, run: (cmd, a) async {
+          if (cmd == 'order_fill_resting') full = true;
+          return d.run(cmd, a);
+        }, write: (v) async {
+          if (full) throw Exception('no space left');
+          await d.write(v);
+        });
+        await expectLater(followed ? e.advance(prior!) : e.confirm(q.choice!, q.ticket!, prior: prior), notTakenBack);
+        final left = (await e.records()).single;
+        expect(left['state'], 'confirming');
+        expect(e.confirmingNow(left['id']), isFalse);
+      });
+    }
+  }
+
+  test('a composed trade\'s records the store will not take back: a storage error, no lapse', () async {
+    final s = OtherReceive('fee');
+    var full = false;
+    final (e, q) = await composedTicket(s, before: (cmd) async {
+      if (cmd == 'lightning_receive') full = true;
+    }, write: (list, real) async {
+      if (full) throw Exception('no space left');
+      await real();
+    });
+    await expectLater(e.confirm(q.choice!, q.ticket!), notTakenBack);
+    expect(await e.records(), hasLength(2));
   });
 }
 

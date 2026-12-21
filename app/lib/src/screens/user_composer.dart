@@ -871,7 +871,7 @@ class _UserComposerState extends State<UserComposer> {
         if (mounted) await _loadTrades();
         // Lapsed after the screen was freed: no trade came of it, so the price is asked again,
         // unless the person has moved on to something else.
-        if (r is LapsedError && mounted && !_busy && _ticket == null && _pay == pay && _get == get && _amount.text.isEmpty && _receive.text.isEmpty) {
+        if (r is LapsedError && _currentWallet && !_busy && _ticket == null && _pay == pay && _get == get && _amount.text.isEmpty && _receive.text.isEmpty) {
           _amount.text = asked;
           await _priceAgain();
         }
