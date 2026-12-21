@@ -34,11 +34,15 @@ class StandIn {
   /// Commands that answer only after this long (ms): the wallet's library busy with something else.
   final slowCommands = <String, int>{};
 
+  /// The library's commands that have answered, in order.
+  final answered = <String>[];
+
   int syncs = 0;
   Future<dynamic> run(String cmd, Map<String, dynamic> a) async {
     if (cmd == 'sync') syncs++;
     final wait = slowCommands[cmd];
     if (wait != null) await Future<void>.delayed(Duration(milliseconds: wait));
+    answered.add(cmd);
     switch (cmd) {
       case 'coins':
         return [for (final c in coins) Map<String, dynamic>.from(c)];
@@ -88,6 +92,13 @@ class StandIn {
   int slowMs = 1500;
   final slowReleased = <String>[];
 
+  /// How long the maker takes to let go of an offer it was asked to release (ms).
+  int releaseMs = 20;
+
+  /// When set, the maker answers a firm offer asked again (any after the first) only after this
+  /// long (ms).
+  int? againMs;
+
   Future<Map<String, dynamic>> fetchJson(String url, {Map<String, dynamic>? post}) async {
     if (url.endsWith('/v1/quotes')) {
       return {
@@ -118,12 +129,14 @@ class StandIn {
       }
     }
     if (url.endsWith('/v1/release')) {
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await Future<void>.delayed(Duration(milliseconds: releaseMs));
       held = false;
       return {};
     }
     if (url.endsWith('/v1/firm')) {
       firmGives.add('${post!['give']}');
+      final again = againMs;
+      if (again != null && firmGives.length > 1) await Future<void>.delayed(Duration(milliseconds: again));
       if (held) throw Exception('the maker does not hold that much now');
       held = true;
       final give = BigInt.parse('${post['give']}');
@@ -234,6 +247,60 @@ void main() {
     expect(DateTime.now().difference(t0).inMilliseconds, lessThan(1500));
     expect(forbiddenIn(UserWords.noFirmOffer), isEmpty);
   });
+
+  // ambra#129: the maker answered in time, but the wallet's library, held by its own syncs, had not
+  // read the offer when the quote's time ran out: the wallet was busy, nobody refused a price.
+  test('quote: a maker answered while the wallet\'s library was held: the wallet was busy, never "nobody could confirm"', () async {
+    final s = StandIn()..slowCommands['swap_read'] = 1500;
+    final eng = s.engine(now: () => DateTime.now().millisecondsSinceEpoch, quoteFirmMs: 100, quoteReadMs: 200);
+    final t0 = DateTime.now();
+    final q = await eng.quote(pay: x, receive: y, amount: BigInt.from(400000));
+    expect(q.why, 'wallet-busy');
+    expect(DateTime.now().difference(t0).inMilliseconds, lessThan(1200), reason: 'the quote kept its own time');
+    expect(s.posts, contains('firm'), reason: 'the maker was asked, and answered');
+    expect(forbiddenIn(UserWords.walletBusy), isEmpty);
+    expect(UserWords.walletBusy, isNot(UserWords.noFirmOffer));
+    // The reading that came after the quote is let go of, so the maker's coins are free again.
+    expect(s.held, isTrue);
+    s.slowCommands.remove('swap_read');
+    for (var i = 0; i < 60 && s.held; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect(s.held, isFalse);
+    // Once the library answers in time, the same quote is priced.
+    final again = await eng.quote(pay: x, receive: y, amount: BigInt.from(400000));
+    expect(again.ok, isTrue, reason: again.why);
+  });
+
+  // ambra#129: only the library's own reading of an offer is the wallet's. The library read the
+  // maker's offer in time; what ran past the quote's time was the network after it (the offer let
+  // go of so a smaller one is asked, or the maker asked again): the wallet was never busy.
+  for (final stalled in ['the offer\'s release', 'the maker asked again']) {
+    test('quote: the library read the offer in time and $stalled stalls past the quote\'s time: never "the wallet was busy"', () async {
+      final s = StandIn();
+      // Either is well past the quote's whole time (300 ms here).
+      if (stalled == 'the offer\'s release') {
+        s.releaseMs = 800;
+      } else {
+        s.againMs = 1500;
+      }
+      final eng = s.engine(now: () => DateTime.now().millisecondsSinceEpoch, quoteFirmMs: 100, quoteReadMs: 200);
+      final t0 = DateTime.now();
+      final q = await eng.quote(pay: x, receive: y, amount: BigInt.from(400000));
+      expect(DateTime.now().difference(t0).inMilliseconds, lessThan(1200), reason: 'the quote kept its own time');
+      expect(s.answered, contains('swap_read'), reason: 'the library read the maker\'s offer, and answered, in time');
+      expect(s.posts.where((p) => p == 'firm'), isNotEmpty, reason: 'the maker answered');
+      expect(s.posts, contains('release'), reason: 'the offer read was let go of, to ask for a smaller one');
+      if (stalled == 'the maker asked again') expect(s.firmGives, hasLength(2), reason: 'the maker was asked again');
+      expect(q.why, isNot('wallet-busy'), reason: 'the library read nothing when the quote ended');
+      expect(q.why, 'no-firm-offer');
+      // What the maker held for the quote is let go of once the network answers.
+      for (var i = 0; i < 60 && s.held; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      expect(s.held, isFalse);
+    });
+  }
 
   // TR1: the wallet's library answers one command at a time, and a quote's steps on it (what it can
   // pay, its check of an offer) waited behind a sync and ate the makers' window (ambra#227).

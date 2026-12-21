@@ -128,7 +128,8 @@ void main() {
     final src = File('lib/src/data/leaf_service.dart').readAsStringSync();
     final i = src.indexOf('Future<String?> receiveCode()');
     final body = src.substring(i, src.indexOf('\n  }\n', i));
-    expect(body, contains("run('receive', receiveArgs(DevMode.instance.on))"),
+    // A person waits for the code, so it is asked as their command (LeafPriority.user).
+    expect(body, contains("run('receive', receiveArgs(DevMode.instance.on), LeafPriority.user)"),
         reason: 'receiveCode asks the library for a code naming no channel in default mode');
     final stock = File('lib/src/data/payment_name_service.dart').readAsStringSync();
     final j = stock.indexOf('Future<String?> _stockCode(');

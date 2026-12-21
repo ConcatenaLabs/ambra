@@ -2661,14 +2661,14 @@ class _ReceiveTabState extends State<ReceiveTab> with WidgetsBindingObserver {
       if (!mounted || mine != _invWatch) return;
       Object? all;
       try {
-        all = await LeafService.instance.run('lightning_receives');
+        all = await LeafService.instance.run('lightning_receives', const {}, LeafPriority.waiting);
       } catch (_) {}
       if (!mounted || mine != _invWatch) return;
       final st = all is Map ? receiveState(all[hash], DateTime.now().millisecondsSinceEpoch ~/ 1000) : 'open';
       if (st == 'open') continue;
       if (st == 'paid') {
         try {
-          await LeafService.instance.syncNow(by: 'receive');
+          await LeafService.instance.syncNow(by: 'receive', priority: LeafPriority.waiting);
         } catch (_) {}
       }
       break;
@@ -2848,7 +2848,7 @@ class _ReceiveTabState extends State<ReceiveTab> with WidgetsBindingObserver {
               _recvChoices().contains(asset) && LeafService.instance.lnFitsNow(asset, 'in', atoms)) {
             try {
               final inv = await LeafService.instance
-                  .run('lightning_receive', {'asset': asset, 'amount': '$atoms', 'description': 'Receive'}) as Map;
+                  .run('lightning_receive', {'asset': asset, 'amount': '$atoms', 'description': 'Receive'}, LeafPriority.user) as Map;
               _codeInvoice = '${inv['invoice']}';
               _codeInvoiceHash = '${inv['payment_hash']}';
               unawaited(_watchAssetInvoice(_codeInvoiceHash!, (inv['expires_at'] as num?)?.toInt()));

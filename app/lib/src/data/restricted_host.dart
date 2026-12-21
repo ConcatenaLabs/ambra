@@ -363,7 +363,7 @@ class AppRestrictedHost extends RestrictedHost {
   Future<bool> moving() async =>
       (await (readMoves != null
                   ? readMoves!()
-                  : LeafService.instance.run('offboards'))
+                  : LeafService.instance.run('offboards', const {}, LeafPriority.waiting))
               as List)
           .whereType<Map>()
           .any((o) => kMoveUnderWay.contains(o['state']));
@@ -373,7 +373,7 @@ class AppRestrictedHost extends RestrictedHost {
     final assets = rec['moveAssets'] as List? ?? [];
     return (await (readMoves != null
                 ? readMoves!()
-                : LeafService.instance.run('offboards'))
+                : LeafService.instance.run('offboards', const {}, LeafPriority.waiting))
             as List)
         .whereType<Map>()
         .any(

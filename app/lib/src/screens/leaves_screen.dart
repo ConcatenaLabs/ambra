@@ -291,7 +291,7 @@ class _StatusCardState extends State<_StatusCard> {
       _err = null;
     });
     try {
-      final r = await widget.svc.syncNow();
+      final r = await widget.svc.syncNow(priority: LeafPriority.user);
       final n = arrivals(r['mailbox']).length;
       _note = 'Synced: $n received from the mailbox.';
     } catch (e) {
@@ -542,7 +542,7 @@ class _SettleCardState extends State<_SettleCard> {
       _done = null;
     });
     try {
-      final q = await LeafService.instance.run('quote');
+      final q = await LeafService.instance.run('quote', const {}, LeafPriority.user);
       _quote = (q is Map ? q['coins'] as List? : null) ?? const [];
     } catch (e) {
       _err = LeafRefusal.of(e);
@@ -704,7 +704,7 @@ class _CoinsCardState extends State<_CoinsCard> {
     });
     Map q;
     try {
-      final r = await LeafService.instance.run('exit_quote', {'leaf_id': leaf});
+      final r = await LeafService.instance.run('exit_quote', {'leaf_id': leaf}, LeafPriority.user);
       q = r is Map ? r : const {};
     } catch (e) {
       _exitErr[leaf] = LeafRefusal.of(e);
@@ -828,7 +828,7 @@ class _BoardCardState extends State<_BoardCard> {
 
   Future<void> _addr() async {
     try {
-      final r = await LeafService.instance.run('address');
+      final r = await LeafService.instance.run('address', const {}, LeafPriority.user);
       setState(() => _address = r is Map ? '${r['address']}' : '$r');
     } catch (e) {
       setState(() => _err = LeafRefusal.of(e));
@@ -845,7 +845,7 @@ class _BoardCardState extends State<_BoardCard> {
       // The fee is shown before anything is signed: the library quotes the board, and boards only on
       // the fee shown.
       final args = {'asset': _asset.text.trim(), 'amount': _amount.text.trim()};
-      final q = await LeafService.instance.run('board_quote', args);
+      final q = await LeafService.instance.run('board_quote', args, LeafPriority.user);
       final quote = q is Map ? q : const {};
       if (!mounted) return;
       final fee = quote['fee'] is Map ? quote['fee'] as Map : const {};
@@ -917,7 +917,7 @@ class _RefusalsCardState extends State<_RefusalsCard> {
 
   Future<void> _load() async {
     try {
-      final r = await LeafService.instance.run('refusals');
+      final r = await LeafService.instance.run('refusals', const {}, LeafPriority.user);
       setState(() => _rows = (r as List?) ?? const []);
     } catch (e) {
       setState(() => _err = LeafRefusal.of(e));
@@ -974,7 +974,7 @@ class _CareCardState extends State<_CareCard> {
     });
     try {
       final args = what == 'claims' ? careArgs(await LeafService.scanNext()) : const <String, dynamic>{};
-      _rows = await widget.svc.run(what, args);
+      _rows = await widget.svc.run(what, args, LeafPriority.user);
     } catch (e) {
       _err = LeafRefusal.of(e);
     }
@@ -994,7 +994,7 @@ class _CareCardState extends State<_CareCard> {
       _err = null;
     });
     try {
-      await widget.svc.run('plan_cancel', {'plan': plan});
+      await widget.svc.run('plan_cancel', {'plan': plan}, LeafPriority.user);
       await _show('plans');
     } catch (e) {
       _err = LeafRefusal.of(e);
@@ -1013,7 +1013,7 @@ class _CareCardState extends State<_CareCard> {
       _released = null;
     });
     try {
-      final r = await widget.svc.run('plan_release', {'leaves': [coin]});
+      final r = await widget.svc.run('plan_release', {'leaves': [coin]}, LeafPriority.user);
       _released = const JsonEncoder.withIndent(' ').convert(r);
       await widget.svc.refresh();
       await _show('plans');
@@ -1199,7 +1199,7 @@ class _SupplyCardState extends State<_SupplyCard> {
       _err.remove(asset);
     });
     try {
-      _report[asset] = Map.from(await widget.svc.run('supply', {'asset': asset}) as Map);
+      _report[asset] = Map.from(await widget.svc.run('supply', {'asset': asset}, LeafPriority.user) as Map);
     } catch (e) {
       _err[asset] = LeafRefusal.of(e);
     }

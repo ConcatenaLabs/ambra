@@ -110,7 +110,7 @@ class _SendTabState extends State<SendTab> {
         if (most <= tree) {
           var fits = most <= BigInt.zero;
           for (var i = 0; i < 4 && most > BigInt.zero; i++) {
-            final q = await service.run('send_quote', {'request': destination, 'asset': asset, 'amount': '$most'});
+            final q = await service.run('send_quote', {'request': destination, 'asset': asset, 'amount': '$most'}, LeafPriority.user);
             if (!current()) return;
             final fee = q is Map ? BigInt.tryParse('${q['fee']}') : null;
             if (fee == null || fee < BigInt.zero) throw const BringRefusal('fee');
@@ -845,7 +845,7 @@ class _SendTabState extends State<SendTab> {
           if (m != null) {
             final address = await core.receiveAddress(mnemonic: m);
             if (!mounted || !current()) return;
-            await leaves.run('offboard_quote', {'asset': assetId, 'amount': '${plan.move}', 'address': address});
+            await leaves.run('offboard_quote', {'asset': assetId, 'amount': '${plan.move}', 'address': address}, LeafPriority.user);
             if (!mounted || !current()) return;
           }
         } catch (e) {
@@ -1152,7 +1152,7 @@ class _SendTabState extends State<SendTab> {
     final args = {'asset': _assetId, 'amount': atoms.toString(), 'address': address};
     final Map quote;
     try {
-      final q = await LeafService.instance.run('offboard_quote', args);
+      final q = await LeafService.instance.run('offboard_quote', args, LeafPriority.user);
       if (q is! Map) throw LeafRefusal('refused', 'no quote');
       quote = q;
     } catch (_) {

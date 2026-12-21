@@ -1622,9 +1622,12 @@ class UserTradeEngine {
   /// change), by the asset paid.
   final _marginsSeen = <String, BigInt>{};
 
-  /// [refreshedDesks]: the BTC desks whose quotes this price has already read again.
+  /// [refreshedDesks]: the BTC desks whose quotes this price has already read again. [reading] is
+  /// told true as the wallet's library begins to read a maker's firm offer (its terms, and the
+  /// settling quotes that price them) and false as soon as that read ends, before any release of
+  /// the offer or any asking again of the maker: only the library's own reading is the wallet's.
   Future<Candidate?> _firm(BookEntry e, String pay, String receive, BigInt amount, BigInt have,
-      {int? until, int? hard, Set<String>? refreshedDesks}) async {
+      {int? until, int? hard, Set<String>? refreshedDesks, void Function(bool reading)? reading}) async {
     final size = sizeEntry(e, amount < have ? amount : have);
     if (size == null) return null;
     final limit = amount < have ? amount : have;
@@ -1726,6 +1729,16 @@ class UserTradeEngine {
       return Candidate(source: e.source, id: e.id, entry: fresh[t.level] ?? e, receive: t.receive, give: t.give, fees: t.fees, offer: t.offer, btc: t);
     }
     if (e.source == 'leaf-maker') {
+      // The library's read of a maker's offer, marked only while the library runs it ([reading]).
+      Future<Map> libraryRead(String cmd, Map<String, dynamic> args) async {
+        reading?.call(true);
+        try {
+          return (await _run(cmd, args)) as Map;
+        } finally {
+          reading?.call(false);
+        }
+      }
+
       // The next offer of an asset is asked for what the last check added to its price less, so the
       // check does not send it back for a smaller one.
       final guess = _marginsSeen[pay] ?? BigInt.zero;
@@ -1821,7 +1834,7 @@ class UserTradeEngine {
         }
         Map t;
         try {
-          t = (await _run('swap_read', {'offer': o['offer']})) as Map;
+          t = await libraryRead('swap_read', {'offer': o['offer']});
         } catch (err) {
           d.log('[user trade] swap_read: $err');
           _noteLiveShort(err);
@@ -1883,8 +1896,8 @@ class UserTradeEngine {
         Map s;
         Map? sc;
         try {
-          s = (await _run('settle_quote', {'asset': receive, 'value': '$gets', 'expiry': expiry})) as Map;
-          if (change > BigInt.zero) sc = (await _run('settle_quote', {'asset': pay, 'value': '$change', 'expiry': expiry})) as Map;
+          s = await libraryRead('settle_quote', {'asset': receive, 'value': '$gets', 'expiry': expiry});
+          if (change > BigInt.zero) sc = await libraryRead('settle_quote', {'asset': pay, 'value': '$change', 'expiry': expiry});
         } catch (err) {
           d.log('[user trade] settle_quote: $err');
           release(e.maker, '${o['swap']}');
@@ -2579,6 +2592,18 @@ class UserTradeEngine {
     final int readMs = d.quoteReadMs ?? kQuoteReadMs;
     final cands = <Candidate>[];
     final refreshedDesks = <String>{};
+    // The makers' firm offers the wallet's library is reading now, one mark each, set only while the
+    // library's read runs: a quote that ends with nothing in hand while one is still read says the
+    // wallet was busy, never that nobody gave a price (a maker answered in 2 s while the library was
+    // held by syncs, ambra#129). A maker's release or asking again after the read is the network's
+    // wait, not the wallet's. The web wallet's makerReads.
+    final reads = <Object>{};
+    Future<Candidate?> firm(BookEntry e) {
+      final mark = Object();
+      return _firm(e, pay, receive, amount, have, until: until, hard: until + readMs, refreshedDesks: refreshedDesks,
+          reading: (on) => on ? reads.add(mark) : reads.remove(mark));
+    }
+
     for (var round = 0; round < 2 && cands.isEmpty; round++) {
       final next = ranked.skip(round * kFirmAtOnce).take(kFirmAtOnce).toList();
       final worth = next.isNotEmpty ? next : ranked.take(kFirmAtOnce).toList();
@@ -2587,7 +2612,7 @@ class UserTradeEngine {
         if (left < math.min(kFirmRetryMs + 2000, w ~/ 2)) break;
         if (next.isEmpty) await d.sleep(kFirmRetryMs);
       }
-      final got = await _firmsBy([for (final x in worth) _firm(x.e, pay, receive, amount, have, until: until, hard: until + readMs, refreshedDesks: refreshedDesks)], until, until + readMs);
+      final got = await _firmsBy([for (final x in worth) firm(x.e)], until, until + readMs);
       for (final c in got) {
         if (c != null) cands.add(c);
       }
@@ -2624,6 +2649,9 @@ class UserTradeEngine {
       if (shown <= have) return QuoteResult.no('own-short', most: ownMost, all: ownAll != null && ownAll > ownMost ? ownAll : null);
     }
     if (best == null && _liveShort && pay != kUserBtc) return QuoteResult.no('settle-first');
+    // A maker gave firm terms in time and the wallet's library was still reading them when the
+    // quote's time ran out (held by a long command of its own): the wallet was busy, nobody refused.
+    if (best == null && reads.isNotEmpty) return QuoteResult.no('wallet-busy');
     if (best == null) {
       return QuoteResult.no(es.isEmpty ? 'not-offered' : (ind.isNotEmpty ? 'no-firm-offer' : 'too-small'), again: es.isEmpty && offeredAgain(pay, receive));
     }

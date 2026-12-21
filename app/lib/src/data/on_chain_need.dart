@@ -96,10 +96,11 @@ Future<bool> ensureOnChain({
   final m = await WalletRepository.instance.readMnemonic();
   if (m == null) throw OnChainRefusal(DefaultWords.notMoved);
   final address = await core.receiveAddress(mnemonic: m);
-  // A move asked before (this screen earlier, or before the app was closed) counts.
-  Future<({BigInt atoms, bool waiting})> under() async {
+  // A move asked before (this screen earlier, or before the app was closed) counts. Read for the
+  // person asking, and at [LeafPriority.waiting] while the move is waited for.
+  Future<({BigInt atoms, bool waiting})> under([LeafPriority priority = LeafPriority.user]) async {
     try {
-      return movesComing(await leaves.run('offboards'), address, asset);
+      return movesComing(await leaves.run('offboards', const {}, priority), address, asset);
     } catch (_) {
       return (atoms: BigInt.zero, waiting: false);
     }
@@ -122,7 +123,7 @@ Future<bool> ensureOnChain({
     final args = {'asset': asset, 'amount': '$missing', 'address': address};
     Map q;
     try {
-      q = (await leaves.run('offboard_quote', args)) as Map;
+      q = (await leaves.run('offboard_quote', args, LeafPriority.user)) as Map;
     } catch (e) {
       debugPrint('[on chain] quote refused: $e');
       throw OnChainRefusal(DefaultWords.notMoved);
@@ -159,10 +160,10 @@ Future<bool> ensureOnChain({
     checkCurrent?.call();
     if (++n % 3 == 0) {
       try {
-        await leaves.syncNow(by: 'move');
+        await leaves.syncNow(by: 'move', priority: LeafPriority.waiting);
       } catch (_) {}
       // Still waiting for the network after a few minutes: said plainly; it goes ahead by itself.
-      if (DateTime.now().difference(started) > kMoveSlow && (await under()).waiting) {
+      if (DateTime.now().difference(started) > kMoveSlow && (await under(LeafPriority.waiting)).waiting) {
         say(DefaultWords.movingWaits(words(moving), purpose));
       }
     }
