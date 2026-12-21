@@ -310,6 +310,7 @@ class ArkBtcService extends ChangeNotifier {
     _wanted = BigInt.zero;
     _boardRefusedAt = null;
     boardError = null;
+    lastError = null;
     _missingSince.clear();
     _timer?.cancel();
     _timer = null;
@@ -480,7 +481,10 @@ class ArkBtcService extends ChangeNotifier {
       final m = await WalletRepository.instance.readMnemonic();
       if (m == null || gone()) return;
       final min = minBoard, max = maxBoard;
-      if (min == null) return;
+      if (min == null) {
+        if (asked) throw const BringRefusal('board-limits-unavailable');
+        return;
+      }
       // Within the band (ark_limits.dart): only below a quarter of the resting level, back up to
       // it; a trade or a payment that asks for more there gets it.
       var cap = arkRoom();
@@ -491,7 +495,17 @@ class ArkBtcService extends ChangeNotifier {
       final coins = await core.btcConfirmed(mnemonic: m, t4Api: Backend.testnet4);
       if (gone()) return;
       final have = BigInt.parse(coins.confirmedSats);
-      if (have < min) return;
+      if (have < min) {
+        if (BigInt.parse(coins.unconfirmedSats) > BigInt.zero || arriving > BigInt.zero) {
+          if (boardError != null) {
+            boardError = null;
+            notifyListeners();
+          }
+          return;
+        }
+        if (asked) throw const BringRefusal('below-board-minimum');
+        return;
+      }
       // Enough is on the ark already, and nothing more was asked for: the rest stays at the address.
       if (wanted <= BigInt.zero && max != null && held >= max * BigInt.from(keepBoards)) return;
       final where = jsonDecode(await ark.arkBoardAddress()) as Map;
@@ -505,7 +519,11 @@ class ArkBtcService extends ChangeNotifier {
       // over the server's largest coin is refused, and the BTC would never move at all. The rest
       // moves in later boards, one at a time.
       final amount = boardPlan(have: have, fee: fee, min: min, max: max, cap: cap);
-      if (amount == null || (!asked && LeafService.instance.personBusy)) return;
+      if (amount == null) {
+        if (asked) throw const BringRefusal('below-board-fee');
+        return;
+      }
+      if (!asked && LeafService.instance.personBusy) return;
       final tx = await core.btcPrepareConfirmed(
           mnemonic: m,
           t4Api: Backend.testnet4,

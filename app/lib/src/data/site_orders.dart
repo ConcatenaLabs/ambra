@@ -252,6 +252,12 @@ class SiteOrders {
   String _refusal(QuoteResult q, String pay, String get) => switch (q.why) {
         'not-listed' => UserWords.notListed(_tick(get), _tick(pay)),
         'not-offered' => q.again ? UserWords.offeredAgain(_tick(get), _tick(pay)) : UserWords.notOffered(_tick(get), _tick(pay)),
+        'btc-moving' => UserWords.btcMoving(2),
+        'btc-opening' => UserWords.btcOpening,
+        'btc-unavailable' => UserWords.btcUnavailable,
+        'btc-balance-unavailable' => UserWords.btcBalanceUnknown,
+        'btc-board-failed' => UserWords.btcMoveFailed,
+        'btc-channel' => UserWords.btcChannel,
         'no-funds' => UserWords.noFunds(_tick(pay)),
         'not-ready' => UserWords.notReady(_tick(pay), q.soon),
         'redoing' => UserWords.redoing(_tick(pay)),
