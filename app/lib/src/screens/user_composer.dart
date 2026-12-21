@@ -273,7 +273,7 @@ const Duration kMakerPostTimeout = Duration(minutes: 5);
 class UserComposer extends StatefulWidget {
   const UserComposer({super.key, required this.engine, required this.assets, required this.held, required this.ticker,
       required this.precision, this.admittedReceives, this.onMoved, this.known, this.isHidden, this.refValue, this.relay, this.marketGet,
-      this.draftKey, this.notVested});
+      this.draftKey, this.notVested, this.waitForLiveWallet = false, this.isActive = true});
   final UserTradeEngine engine;
   /// What can be paid: BTC always, and every other asset the wallet holds.
   final List<String> Function() assets;
@@ -296,6 +296,8 @@ class UserComposer extends StatefulWidget {
   /// was asked for), so it is there again after the app was in the background, locked or
   /// restarted. Null: nothing is kept.
   final String? draftKey;
+  final bool waitForLiveWallet;
+  final bool isActive;
 
   /// The sentence a trade paying [atoms] of [asset] says when that needs what has not vested yet
   /// (more than [held] can pay, the rest held until a date), or null. Nothing is priced or signed
@@ -366,6 +368,22 @@ class _UserComposerState extends State<UserComposer> {
   Candidate? get choiceForTest => _choice;
   /// Restored from [UserComposer.draftKey]: until it is, nothing is kept over what was there.
   bool _restored = false;
+  late final int _walletGeneration;
+  late final String? _walletTag;
+  int _editVersion = 0, _reviewVersion = 0;
+  bool get _currentWallet => mounted &&
+      _walletGeneration == LeafService.instance.walletGeneration && _walletTag == DevMode.instance.tag;
+  bool get _walletReady => !widget.waitForLiveWallet ||
+      (!LeafService.instance.joined && !LeafService.instance.starting) || LeafService.instance.liveBalancesReady;
+  void _walletChanged() {
+    if (!mounted) return;
+    if (!_currentWallet) _reviewOnRestore = false;
+    setState(() {});
+  }
+  void _cancelRestoredReview() {
+    _reviewVersion++;
+    _reviewOnRestore = false;
+  }
 
   String _amt(String asset, BigInt atoms) => '${formatAtoms('$atoms', widget.precision(asset))} ${widget.ticker(asset)}';
 
@@ -396,6 +414,10 @@ class _UserComposerState extends State<UserComposer> {
   @override
   void initState() {
     super.initState();
+    _walletGeneration = LeafService.instance.walletGeneration;
+    _walletTag = DevMode.instance.tag;
+    LeafService.instance.addListener(_walletChanged);
+    DevMode.instance.addListener(_walletChanged);
     widget.engine.figure = widget.held;
     unawaited(_restoreDraft());
     _loadTrades().then((_) => _follow());
@@ -410,8 +432,30 @@ class _UserComposerState extends State<UserComposer> {
     });
   }
 
+  bool _wasVisible = true;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = TickerMode.valuesOf(context).enabled;
+    if (_wasVisible && !visible) _cancelRestoredReview();
+    _wasVisible = visible;
+  }
+
+  @override
+  void didUpdateWidget(UserComposer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isActive && !widget.isActive) _cancelRestoredReview();
+  }
+
+  void _userEdited() {
+    _editVersion++;
+    _cancelRestoredReview();
+  }
+
   // ---- What the person entered, kept ----
   Future<void> _restoreDraft() async {
+    final edit = _editVersion;
+    final review = _reviewVersion;
     final k = widget.draftKey;
     if (k == null) {
       _restored = true;
@@ -422,9 +466,14 @@ class _UserComposerState extends State<UserComposer> {
       final v = (await SharedPreferences.getInstance()).getString(k);
       if (v != null) j = jsonDecode(v) as Map;
     } catch (_) {}
-    if (!mounted) return;
+    if (!_currentWallet) return;
     _restored = true;
+    if (edit != _editVersion) {
+      _saveDraft();
+      return;
+    }
     if (j == null) return;
+    _reviewOnRestore = review == _reviewVersion && widget.isActive && j['reviewing'] == true && '${j['amount'] ?? ''}'.trim().isNotEmpty;
     setState(() {
       // Taken up once the lists hold them (a balance read after a restart may come later).
       if (j!['pay'] is String) {
@@ -441,16 +490,14 @@ class _UserComposerState extends State<UserComposer> {
     });
     unawaited(_receivesFor(_wantPay ?? _pay));
     // A price asked for when the app went away is asked for again: the terms held then have lapsed.
-    if (j['reviewing'] == true && _amount.text.trim().isNotEmpty) {
-      _reviewOnRestore = true;
-    } else {
+    if (!_reviewOnRestore) {
       _schedule(0);
     }
   }
 
   void _saveDraft() {
     final k = widget.draftKey;
-    if (k == null || !_restored) return;
+    if (k == null || !_restored || !_currentWallet) return;
     final v = jsonEncode({
       'pay': _wantPay ?? _pay,
       'get': _wantGet ?? _get,
@@ -459,9 +506,9 @@ class _UserComposerState extends State<UserComposer> {
       'fixed': _fixed,
       'amount': _amount.text,
       'receive': _receive.text,
-      'reviewing': _reviewing || _ticket != null,
+      'reviewing': _reviewOnRestore || _reviewing || _ticket != null,
     });
-    unawaited(SharedPreferences.getInstance().then((p) => p.setString(k, v)).catchError((_) => false));
+    unawaited(SharedPreferences.getInstance().then((p) => _currentWallet ? p.setString(k, v) : Future.value(false)).catchError((_) => false));
   }
 
   /// Review was pressed and its price is being asked for now.
@@ -478,6 +525,8 @@ class _UserComposerState extends State<UserComposer> {
 
   @override
   void dispose() {
+    LeafService.instance.removeListener(_walletChanged);
+    DevMode.instance.removeListener(_walletChanged);
     _readyTimer?.cancel();
     _changed?.cancel();
     _timer?.cancel();
@@ -499,7 +548,7 @@ class _UserComposerState extends State<UserComposer> {
   Future<void> _receivesFor(String? pay) async {
     if (pay == null || widget.admittedReceives == null) return;
     final r = await widget.admittedReceives!(pay);
-    if (mounted) setState(() => _admitted = r);
+    if (_currentWallet && pay == _pay) setState(() => _admitted = r);
   }
 
   /// The book's offers for what is paid, asked when that changes and again after a minute.
@@ -551,6 +600,7 @@ class _UserComposerState extends State<UserComposer> {
   String? _marketNote() => _noMarket(_get) ? UserWords.noMarket(widget.ticker(_get!), widget.ticker(_pay!)) : null;
 
   void _reset() {
+    _cancelRestoredReview();
     _card = null;
     _ticket = null;
     _choice = null;
@@ -563,6 +613,7 @@ class _UserComposerState extends State<UserComposer> {
   /// ⇅: the two sides change places, each amount riding with its asset (the web wallet's flip):
   /// "I was buying 50 GOLD" becomes "I am selling 50 GOLD", never the number in the other asset.
   void _flip() {
+    _userEdited();
     final p = _pay, g = _get;
     if (p == null || g == null) return;
     if (_ticket != null) widget.engine.drop(_choice);
@@ -610,7 +661,7 @@ class _UserComposerState extends State<UserComposer> {
 
   Future<void> _estimateNow() async {
     final pay = _pay, get = _get;
-    if (pay == null || get == null || _ticket != null || _busy || !mounted) return;
+    if (!_currentWallet || pay == null || get == null || _ticket != null || _busy) return;
     final typedPay = _fixed == 'pay';
     final typed = typedPay ? _amount.text : _receive.text;
     final atoms = parseAtoms(typed.trim(), widget.precision(typedPay ? pay : get));
@@ -626,7 +677,7 @@ class _UserComposerState extends State<UserComposer> {
     final market = _marketNote();
     if (market != null) setState(() => _note = market);
     final e = await widget.engine.estimate(pay: pay, receive: get, payAtoms: typedPay ? atoms : null, receiveAtoms: typedPay ? null : atoms);
-    if (!mounted || seq != _estSeq || _ticket != null || pay != _pay || get != _get) return;
+    if (!_currentWallet || seq != _estSeq || _ticket != null || pay != _pay || get != _get) return;
     setState(() {
       if (!e.ok) {
         final p = widget.ticker(pay), g = widget.ticker(get);
@@ -648,7 +699,7 @@ class _UserComposerState extends State<UserComposer> {
   }
 
   Future<void> _review() async {
-    if (_pay == null) return;
+    if (!_currentWallet || _pay == null) return;
     setState(_reset);
     final atoms = parseAtoms(_amount.text.trim(), widget.precision(_pay!));
     if (atoms == null || atoms <= BigInt.zero) {
@@ -668,7 +719,7 @@ class _UserComposerState extends State<UserComposer> {
       _pricingLong = false;
     });
     final longTimer = Timer(const Duration(milliseconds: kQuoteFirmMs + 1000), () {
-      if (mounted && _busy && _ticket == null) setState(() => _pricingLong = true);
+      if (_currentWallet && _busy && _ticket == null) setState(() => _pricingLong = true);
     });
     final t0 = DateTime.now();
     var again = false, againSoon = false;
@@ -686,7 +737,7 @@ class _UserComposerState extends State<UserComposer> {
         return QuoteResult.no('wallet-busy');
       });
       debugPrint('[user composer] quote ${q.ok ? 'ticket' : q.why} in ${DateTime.now().difference(t0).inMilliseconds} ms');
-      if (!mounted) return;
+      if (!_currentWallet) return;
       // What was asked changed while the price came: this answer is not for it.
       if (pay != _pay || get != _get) {
         if (q.ok) widget.engine.drop(q.choice);
@@ -748,10 +799,10 @@ class _UserComposerState extends State<UserComposer> {
       });
     } catch (e) {
       debugPrint('[user composer] quote: $e');
-      if (mounted) setState(() => _error = e is LeafRefusal && e.plain ? e.message : UserWords.notOffered(widget.ticker(get), widget.ticker(pay)));
+      if (_currentWallet) setState(() => _error = e is LeafRefusal && e.plain ? e.message : UserWords.notOffered(widget.ticker(get), widget.ticker(pay)));
     } finally {
       longTimer.cancel();
-      if (mounted) {
+      if (_currentWallet) {
         setState(() {
           _busy = false;
           _reviewing = false;
@@ -759,10 +810,10 @@ class _UserComposerState extends State<UserComposer> {
         });
       }
     }
-    if (again && mounted) _readyAgain();
-    if (againSoon && mounted) _readyAgain(kOfferedAgainEveryMs);
+    if (again && _currentWallet) _readyAgain();
+    if (againSoon && _currentWallet) _readyAgain(kOfferedAgainEveryMs);
     final all = allOf;
-    if (all != null && mounted) {
+    if (all != null && _currentWallet) {
       _amount.text = formatAtoms('$all', widget.precision(pay));
       return _review();
     }
@@ -916,6 +967,7 @@ class _UserComposerState extends State<UserComposer> {
             hintText: UserWords.amount,
             prefixText: _fixed != side && _ticket == null && c.text.trim().isNotEmpty ? '${UserWords.about} ' : null),
         onChanged: (_) {
+          _userEdited();
           _fixed = side;
           _maxed = false;
           setState(() {
@@ -948,10 +1000,14 @@ class _UserComposerState extends State<UserComposer> {
       _wantGet = null;
     }
     if (_get == null || !gets.contains(_get)) _get = _defaultGet(gets);
-    if (_reviewOnRestore && _wantPay == null && _wantGet == null && _pay != null && _get != null) {
-      _reviewOnRestore = false;
+    if (_currentWallet && widget.isActive && _walletReady && TickerMode.valuesOf(context).enabled && _reviewOnRestore && _wantPay == null && _wantGet == null && _pay != null && _get != null) {
+      final review = _reviewVersion;
       scheduleMicrotask(() {
-        if (mounted && !_busy && _ticket == null) _review();
+        if (_currentWallet && _walletReady && _reviewOnRestore && review == _reviewVersion && widget.isActive &&
+            TickerMode.valuesOf(context).enabled && !_busy && _ticket == null) {
+          _reviewOnRestore = false;
+          _review();
+        }
       });
     }
     final t = _ticket;
@@ -970,6 +1026,7 @@ class _UserComposerState extends State<UserComposer> {
       Text(UserWords.pay, style: Theme.of(context).textTheme.labelLarge),
       Row(children: [
         _chooser('ucPay', pays, _pay, (v) {
+          _userEdited();
           setState(() {
             _wantPay = null;
             _wantGet = null;
@@ -996,6 +1053,7 @@ class _UserComposerState extends State<UserComposer> {
                   : () {
                       // Max asks for all of it, the fees in: the trade empties the coins, and the
                       // ticket's You pay is that same figure, or names what one trade could not take.
+                      _userEdited();
                       _amount.text = formatAtoms('${widget.held(_pay!)}', widget.precision(_pay!));
                       _fixed = 'pay';
                       _maxed = true;
@@ -1019,6 +1077,7 @@ class _UserComposerState extends State<UserComposer> {
       Text(UserWords.get, style: Theme.of(context).textTheme.labelLarge),
       Row(children: [
         _chooser('ucGet', gets, _get, (v) {
+          _userEdited();
           setState(() {
             _wantGet = null;
             _get = v;
@@ -1073,8 +1132,8 @@ class _UserComposerState extends State<UserComposer> {
         if (t?.keep != null && t!.keep! > BigInt.zero) Text(RestrictedWords.keep(_amt(t.via!, t.keep!))),
         if (t?.minutes != null) Text(RestrictedWords.takes(t!.minutes!)),
       if (t == null)
-        FilledButton(key: const ValueKey('ucReview'), onPressed: _busy || _pay == null || _get == null ? null : _review,
-            child: Text(_busy ? (_pricingLong ? UserWords.pricingLong : UserWords.pricing) : UserWords.review))
+        FilledButton(key: const ValueKey('ucReview'), onPressed: !_currentWallet || _busy || _pay == null || _get == null ? null : _review,
+            child: Text(!_walletReady && _reviewOnRestore ? 'Opening your wallet…' : _busy ? (_pricingLong ? UserWords.pricingLong : UserWords.pricing) : UserWords.review))
       else
         Row(children: [
           FilledButton(key: const ValueKey('ucConfirm'), onPressed: _busy ? null : _confirm, child: Text(_busy ? UserWords.sending : UserWords.confirm)),

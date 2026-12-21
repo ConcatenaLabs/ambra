@@ -134,6 +134,10 @@ class LeafService extends ChangeNotifier {
   /// once the one it shows is paid.
   int arrivedCount = 0;
   bool open = false;
+  int? _liveGeneration;
+  String? _liveTag;
+  /// Both balance and coins have been read from the open wallet.
+  bool get liveBalancesReady => open && _liveGeneration == _gen && _liveTag == DevMode.instance.tag;
   bool busy = false;
   LeafOperator? operator;
   Map<String, dynamic>? info;
@@ -216,11 +220,12 @@ class LeafService extends ChangeNotifier {
   /// and two at once each opened the wallet and ran the opening sync, the second planning a pass
   /// the first's sync then made return without planning the next (RX1: no board in 25 min).
   Future<void>? _starting;
+  bool get starting => _starting != null;
   Future<void> start() {
     final s = _starting;
     if (s != null) return s;
     late final Future<void> f;
-    f = _start().whenComplete(() { if (identical(_starting, f)) _starting = null; });
+    f = _start().whenComplete(() { if (identical(_starting, f)) { _starting = null; notifyListeners(); } });
     _starting = f;
     return f;
   }
@@ -621,6 +626,7 @@ class LeafService extends ChangeNotifier {
     _historyTimer?.cancel();
     _historyTimer = null;
     _gen++;
+    _liveGeneration = null;
     _boardsRead = false;
     _starting = null;
     _needsReopen = false;
@@ -1861,11 +1867,14 @@ class LeafService extends ChangeNotifier {
   /// The channels as the wallet holds them; when those a payer can pay change, Receive's code is
   /// made again.
   Future<void> _readChannels() async {
+    final generation = _gen, tag = DevMode.instance.tag;
     try {
       final c = await run('channels');
+      if (generation != _gen || tag != DevMode.instance.tag) return;
       final before = {for (final x in channels.whereType<Map>()) x['leaf_id']: x};
       channels = [for (final x in (c is List ? c : const [])) if (x is Map) {...?before[x['leaf_id']], ...x}];
     } catch (_) {
+      if (generation != _gen || tag != DevMode.instance.tag) return;
       channels = const [];
     }
     final p = jsonEncode(payableChannels(channels));
@@ -2146,8 +2155,9 @@ class LeafService extends ChangeNotifier {
   /// Reads the balance into [balance], unless the wallet closed while it was read.
   Future<void> _readBalance() async {
     final generation = _gen;
+    final tag = DevMode.instance.tag;
     final read = await run('balance') as Map<String, dynamic>?;
-    if (generation != _gen) throw LeafRefusal('refused', 'The wallet was closed.');
+    if (generation != _gen || tag != DevMode.instance.tag) throw LeafRefusal('refused', 'The wallet was closed.');
     balance = read;
   }
 
@@ -2155,28 +2165,50 @@ class LeafService extends ChangeNotifier {
   /// scheduled job from the schedule.
   Future<void> refresh() async {
     if (!open) return;
+    final generation = _gen;
+    final tag = DevMode.instance.tag;
     try {
       await _readBalance();
-      coins = (await run('coins') as List?) ?? const [];
-      participations = (await run('participations') as List?) ?? const [];
-      schedule = await run('schedule') as Map<String, dynamic>?;
+      if (generation != _gen || tag != DevMode.instance.tag) return;
+      final readCoins = await run('coins') as List;
+      if (generation != _gen || tag != DevMode.instance.tag) return;
+      coins = readCoins;
+      if (balance != null) {
+        _liveGeneration = generation;
+        _liveTag = tag;
+      }
+      final readParticipations = (await run('participations') as List?) ?? const [];
+      if (generation != _gen || tag != DevMode.instance.tag) return;
+      participations = readParticipations;
+      final readSchedule = await run('schedule') as Map<String, dynamic>?;
+      if (generation != _gen || tag != DevMode.instance.tag) return;
+      schedule = readSchedule;
       await _planJob();
     } catch (e) {
+      if (generation != _gen || tag != DevMode.instance.tag) return;
       lastError = LeafRefusal.of(e);
     }
+    if (generation != _gen || tag != DevMode.instance.tag) return;
     await _readChannels();
+    if (generation != _gen || tag != DevMode.instance.tag) return;
     try {
-      plans = await run('plans');
+      final readPlans = await run('plans');
+      if (generation != _gen || tag != DevMode.instance.tag) return;
+      plans = readPlans;
     } catch (_) {}
+    if (generation != _gen || tag != DevMode.instance.tag) return;
     _historySoon();
     // The operator's assets (which it serves supervised or issuer-operated) and the
     // landing key, read once per open.
     if (info == null) {
       try {
-        info = Map<String, dynamic>.from(await run('info') as Map);
+        final readInfo = Map<String, dynamic>.from(await run('info') as Map);
+        if (generation != _gen || tag != DevMode.instance.tag) return;
+        info = readInfo;
         noteUnreachable(unreachableOf(info, 'info'));
       } catch (_) {}
     }
+    if (generation != _gen || tag != DevMode.instance.tag) return;
     notifyListeners();
   }
 
