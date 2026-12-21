@@ -248,6 +248,12 @@ void main() {
   // not know is never told as the amount's fault.
   test('a site hears each refusal in the Trade tab\'s words', () async {
     for (final (r, words) in [
+      (QuoteResult.no('btc-opening'), UserWords.btcOpening),
+      (QuoteResult.no('btc-channel'), UserWords.btcChannel),
+      (QuoteResult.no('btc-unavailable'), UserWords.btcUnavailable),
+      (QuoteResult.no('btc-moving'), UserWords.btcMoving(2)),
+      (QuoteResult.no('btc-balance-unavailable'), UserWords.btcBalanceUnknown),
+      (QuoteResult.no('btc-board-failed'), UserWords.btcMoveFailed),
       (QuoteResult.no('btc-ahead'), UserWords.btcAhead),
       (QuoteResult.no('not-offered', again: true), UserWords.offeredAgain('USDX', 'GOLD')),
       (QuoteResult.no('own-short', most: u * BigInt.from(4)), UserWords.ownShort('4 GOLD')),

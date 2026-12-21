@@ -11,11 +11,41 @@ class FundedBtc extends FakeBtc {
 }
 
 void main() {
+
+  for (final reason in ['btc-moving', 'btc-opening', 'btc-unavailable', 'not-ready', 'busy', 'btc-channel', 'no-funds', 'btc-board-failed', 'btc-balance-unavailable']) {
+    test('BTC funding regression $reason', () async {
+      final s = StandIn();
+      var moves = 0;
+      final e = UserTradeEngine(UserTradeDeps(
+        run: s.run, fetchJson: s.fetchJson,
+        makers: () => [], relayBook: (_, _) async => [],
+        admitted: () async => (pairs: {'chains': {'g': {'pairs': [
+          {'pay': 'BTC', 'receive': x, 'sources': ['btc-gateway']}
+        ]}}}, genesis: 'g'),
+        read: () async => null, write: (_) async {},
+        btc: () => FundedBtc(s),
+        btcRail: () => ['btc-channel', 'btc-unavailable'].contains(reason) ? 'lightning' : 'ark',
+        btcStatus: () => reason == 'btc-opening' ? reason : null,
+        btcUnavailable: () => reason == 'btc-unavailable',
+        btcBoardFailed: () => reason == 'btc-board-failed',
+        btcBalanceUnknown: () => reason == 'btc-balance-unavailable',
+        held: (_) async => BigInt.from(['no-funds', 'btc-balance-unavailable'].contains(reason) ? 0 : 300000),
+        btcAtAddress: () async => BigInt.from(['btc-moving', 'btc-board-failed'].contains(reason) ? 300000 : 0),
+        btcArriving: () => BigInt.from(reason == 'not-ready' ? 300000 : 0),
+        btcMove: (_) { moves++; },
+      ));
+      final q = await e.quote(pay: 'BTC', receive: x, amount: BigInt.from(50000));
+      expect(q.why, reason);
+      expect(moves, ['btc-moving', 'btc-board-failed'].contains(reason) ? 1 : 0);
+      if (reason == 'busy') expect(q.moving, true);
+    });
+  }
   test(
     'BTC funding confirms once, resumes after credit, then locks the trade',
     () async {
       final s = StandIn();
       final btc = FundedBtc(s);
+      String? status;
       var moves = 0, chainReads = 0;
       var unavailable = false, throwsChain = false, arriving = false;
       UserTradeEngine engine() => UserTradeEngine(
@@ -45,6 +75,7 @@ void main() {
             s.stored = v;
           },
           btc: () => btc,
+          btcStatus: () => status,
           held: (_) async => BigInt.from(300000),
           btcArriving: () => arriving ? BigInt.from(300000) : BigInt.zero,
           btcAtAddress: () async => unavailable ? BigInt.from(300000) : BigInt.zero,
@@ -68,6 +99,14 @@ void main() {
           },
         ),
       );
+      for (final value in ['btc-opening', 'btc-unavailable']) {
+        status = value;
+        final q = await engine().quote(pay: 'BTC', receive: x, amount: BigInt.from(50000));
+        expect(q.why, value);
+        expect(chainReads, 0);
+        expect(moves, 0);
+      }
+      status = null;
       unavailable = true;
       for (final throwing in [false, true]) {
         throwsChain = throwing;

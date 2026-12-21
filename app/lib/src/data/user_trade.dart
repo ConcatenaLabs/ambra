@@ -467,6 +467,11 @@ class UserWords {
   // Nobody offers the pair now, and a purchase of the wallet's own paid with BTC is still to pay: the
   // other side holds what it sells for that purchase until it is paid, so this one waits for it.
   static const btcAhead = 'You have a purchase paid with BTC under way: this one can be priced once that one is paid. Nothing has moved.';
+  static const btcOpening = 'Your BTC is still opening; it will be ready in a moment. Nothing has moved.';
+  static const btcUnavailable = 'BTC trades are temporarily unavailable. Nothing has moved.';
+  static const btcBalanceUnknown = 'Your BTC balance could not be checked right now. Nothing has moved; please try again.';
+  static const btcMoveFailed = 'Your BTC could not be made ready to trade right now. Nothing has moved; please try again.';
+  static const btcChannel = 'Your BTC cannot pay for this trade while developer mode is on. Turn off developer mode, or fund that balance first. Nothing has moved.';
   static String offeredAgain(String get, String pay) => 'Getting a price for $get for $pay: it takes a moment. Nothing has moved.';
   // The trade's record could not be kept on the phone: the trade is not made, nothing signed.
   static const storageFull = 'The trade was not made: this phone has no room left to keep its record. Nothing was signed.';
@@ -526,6 +531,11 @@ class UserWords {
     btcMoving(2),
     btcMoving(1),
     btcMore(2),
+    btcOpening,
+    btcUnavailable,
+    btcBalanceUnknown,
+    btcMoveFailed,
+    btcChannel,
     priceMoved,
     settling,
     bringIn(5),
@@ -1096,6 +1106,10 @@ class UserTradeDeps {
     this.leavesOpen,
     this.release,
     this.anchorDepth,
+    this.btcStatus,
+    this.btcBoardFailed,
+    this.btcUnavailable,
+    this.btcBalanceUnknown,
     this.btcAtAddress,
     this.btcArriving,
     this.btcMove,
@@ -1160,6 +1174,10 @@ class UserTradeDeps {
   /// moved there now (default mode: a board of the Bitcoin ark, at most what one board may carry),
   /// with the Bitcoin blocks such a move waits for. All optional: without them BTC at the address
   /// counts for nothing here.
+  final String? Function()? btcStatus;
+  final bool Function()? btcBoardFailed;
+  final bool Function()? btcUnavailable;
+  final bool Function()? btcBalanceUnknown;
   final Future<BigInt> Function()? btcAtAddress;
   final BigInt Function()? btcArriving;
   final void Function(BigInt sats)? btcMove;
@@ -2153,7 +2171,8 @@ class UserTradeEngine {
     final b = _btc;
     try {
       return b == null ? BigInt.zero : await b.balance();
-    } catch (_) {
+    } catch (e) {
+      if (e is BringRefusal && e.reason == 'wallet-changed') rethrow;
       return BigInt.zero;
     }
   }
@@ -2162,7 +2181,8 @@ class UserTradeEngine {
   Future<BigInt> _btcAtAddress() async {
     try {
       return d.btcAtAddress == null ? BigInt.zero : await d.btcAtAddress!();
-    } catch (_) {
+    } catch (e) {
+      if (e is BringRefusal && e.reason == 'wallet-changed') rethrow;
       return BigInt.zero;
     }
   }
@@ -2181,6 +2201,10 @@ class UserTradeEngine {
   /// `quote`.
   Future<QuoteResult> quote({required String pay, required String receive, required BigInt amount}) async {
     if (d.current?.call() == false) throw const BringRefusal('wallet-changed');
+    if (pay == kUserBtc) {
+      final status = d.btcStatus?.call();
+      if (status != null) return QuoteResult.no(status);
+    }
     // Restricted trading retains its own admission and routing rules.
     if (d.chain != null && d.bringIn != null &&
         !(d.restricted?.isRestricted(pay) ?? false) && !(d.restricted?.isRestricted(receive) ?? false)) {
@@ -2193,6 +2217,7 @@ class UserTradeEngine {
       })();
       if (chain != null) {
         final held = await _heldNow(pay);
+        if (d.current?.call() == false) throw const BringRefusal('wallet-changed');
         final plan = bringPlan(amount: amount, tree: tree, chain: chain);
         if (plan != null) {
           final net = amount - plan.margin;
@@ -2418,12 +2443,16 @@ class UserTradeEngine {
     if (d.held != null) {
       try {
         held = await d.held!(pay);
-      } catch (_) {}
+      } catch (e) {
+        if (e is BringRefusal && e.reason == 'wallet-changed') rethrow;
+      }
     }
     try {
       final f = figure?.call(pay);
       if (f != null && f > held) held = f;
-    } catch (_) {}
+    } catch (e) {
+      if (e is BringRefusal && e.reason == 'wallet-changed') rethrow;
+    }
     return held;
   }
 
@@ -2451,16 +2480,22 @@ class UserTradeEngine {
     BigInt have;
     var moving = false;
     if (pay == kUserBtc) {
+      final status = d.btcStatus?.call();
+      if (status != null) return QuoteResult.no(status);
       have = await _btcHave();
       if (have < amount && d.btcMove != null) {
         final atAddress = await _btcAtAddress();
+        if (d.current?.call() == false) throw const BringRefusal('wallet-changed');
         if (atAddress > BigInt.zero) {
+          final boardFailed = d.btcBoardFailed?.call() == true;
           try {
             d.btcMove!(amount - have);
             moving = true;
           } catch (e) {
+            if (e is BringRefusal && e.reason == 'wallet-changed') rethrow;
             d.log('[user trade] btc move: $e');
           }
+          if (!moving || (boardFailed && have <= BigInt.zero)) return QuoteResult.no('btc-board-failed');
           if (have <= BigInt.zero) return QuoteResult.no('btc-moving', moving: true);
         }
       }
@@ -2471,6 +2506,7 @@ class UserTradeEngine {
       // What the wallet shows it holds, though no trade can pay from it now: the wallet is asked to
       // make it ready (default mode boards coins on the chain by itself).
       final held = await _heldNow(pay);
+      if (d.current?.call() == false) throw const BringRefusal('wallet-changed');
       // The leaves are not open yet (the app has just started): what they hold is not known to be
       // payable or not, so the trade waits for them, priced again by itself.
       if (held > BigInt.zero && pay != kUserBtc && d.leavesOpen != null && !d.leavesOpen!()) return QuoteResult.no('opening');
@@ -2497,11 +2533,13 @@ class UserTradeEngine {
           // More than the balance shows was answered above.
           return QuoteResult.no('settle-first');
         }
+        if (d.btcUnavailable?.call() == true) return QuoteResult.no('btc-unavailable');
         // BTC on its way in waits for its blocks. BTC the wallet holds with none on its way and
         // none payable is held by a payment or a move under way.
         if ((d.btcArriving?.call() ?? BigInt.zero) > BigInt.zero) return QuoteResult.no('not-ready', soon: soonNow);
-        return QuoteResult.no('busy', moving: true);
+        return QuoteResult.no(d.btcRail?.call() == 'lightning' ? 'btc-channel' : 'busy', moving: d.btcRail?.call() != 'lightning');
       }
+      if (pay == kUserBtc && d.btcBalanceUnknown?.call() == true) return QuoteResult.no('btc-balance-unavailable');
       return QuoteResult.no('no-funds');
     }
     // The entries read for the estimate a moment ago stand: the firm terms are what the ticket shows.

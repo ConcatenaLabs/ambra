@@ -256,6 +256,30 @@ void main() {
     expect(service.boardError, isNull);
   });
 
+  test('requested board waits for unconfirmed coins without a refusal', () async {
+    final service = ArkBtcService.instance;
+    mock.coins = [(100000, false)];
+    service.boardFor(BigInt.from(50000));
+    await Future<void>.delayed(Duration.zero);
+    expect(mock.calls, contains('crateApiBtcConfirmed'));
+    expect(service.boardError, isNull);
+    expect(mock.boardedTx, isEmpty);
+    mock.coins = [(100000, true)];
+    await service.autoBoard();
+    expect(mock.boardedTx, hasLength(1));
+    expect(service.boardError, isNull);
+  });
+
+  test('stop clears both opening and boarding errors', () {
+    final service = ArkBtcService.instance;
+    service.lastError = StateError('opening failed');
+    service.boardError = StateError('boarding failed');
+    service.open = false;
+    service.stop();
+    expect(service.lastError, isNull);
+    expect(service.boardError, isNull);
+  });
+
   test('confirmed and unconfirmed BTC together: only the confirmed part is boarded', () async {
     final service = ArkBtcService.instance;
     mock.coins = [(30000, true), (100000, false)];
@@ -401,5 +425,32 @@ void main() {
     read.gate.complete();
     await refreshing;
     expect(service.balance, _other);
+  });
+
+  test('an asked board with arriving ark BTC or unconfirmed coins clears prior boardError without failing', () async {
+    final service = ArkBtcService.instance;
+    service.boardError = StateError('earlier failure');
+    service.balance = {
+      'spendable': '0',
+      'pending_in_round': '100000',
+      'min_board': '20000',
+      'max_board': '1000000',
+    };
+    mock.coins = [];
+    await service.autoBoard(asked: true);
+    expect(service.boardError, isNull);
+    expect(mock.boardedTx, isEmpty);
+
+    service.boardError = StateError('earlier failure');
+    service.balance = {
+      'spendable': '0',
+      'pending_in_round': '0',
+      'min_board': '20000',
+      'max_board': '1000000',
+    };
+    mock.coins = [(50000, false)];
+    await service.autoBoard(asked: true);
+    expect(service.boardError, isNull);
+    expect(mock.boardedTx, isEmpty);
   });
 }

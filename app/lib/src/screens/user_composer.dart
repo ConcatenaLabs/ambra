@@ -107,9 +107,11 @@ BtcLightning? appBtcLightning(String walletTag) {
 /// from the ark and received into it, like every other BTC payment there.
 final ArkBtcLightning _arkLn = ArkBtcLightning(const CoreArkCalls(), onMoved: () => ArkBtcService.instance.refresh());
 
-/// The BTC rail new trades take: the ark in default mode once it is open, else the wallet's own
-/// hosted Bitcoin node (developer mode always: it leaves the rails to the person).
-String appBtcRail() => !DevMode.instance.on && ArkBtcService.instance.open ? 'ark' : 'lightning';
+/// New trades use Ark in default mode while it is open or opening. If Ark fails or is
+/// absent, they use the hosted Lightning node; developer mode always uses that node.
+String appBtcRail() => !DevMode.instance.on &&
+    (ArkBtcService.instance.open || (ArkBtcService.instance.lastError == null && Backend.bitcoinArk != null))
+    ? 'ark' : 'lightning';
 
 /// The wallet's Bitcoin Lightning on `rail`: the ark (null while it is not open) or the hosted node.
 BtcLightning? appBtcOn(String rail, String walletTag) =>
@@ -130,6 +132,28 @@ UserTradeEngine _newTradeEngine(String walletTag) {
   final generation = LeafService.instance.walletGeneration;
   bool current() => generation == LeafService.instance.walletGeneration && (DevMode.instance.tag ?? 'default') == walletTag;
   void check() { if (!current()) throw const BringRefusal('wallet-changed'); }
+  bool btcBalanceUnknown = false;
+  Future<void> ensureBtcBalanceLoaded() async {
+    check();
+    try {
+      if (BtcState.instance.last == null) {
+        await BtcState.instance.rescan(() async {
+          final mnemonic = await WalletRepository.instance.readMnemonic();
+          check();
+          if (mnemonic == null) return null;
+          final balance = await core.btcSync(mnemonic: mnemonic, t4Api: Backend.testnet4);
+          check();
+          return balance;
+        });
+      }
+      check();
+      btcBalanceUnknown = BtcState.instance.last == null;
+    } catch (e) {
+      if (e is BringRefusal && e.reason == 'wallet-changed') rethrow;
+      check();
+      btcBalanceUnknown = true;
+    }
+  }
   final arkGeneration = ArkBtcService.instance.walletGeneration;
   final pinnedArk = ArkBtcLightning(CoreArkCalls(current: () => current() && arkGeneration == ArkBtcService.instance.walletGeneration), onMoved: () async {
     if (current() && arkGeneration == ArkBtcService.instance.walletGeneration) await ArkBtcService.instance.refresh();
@@ -235,12 +259,41 @@ UserTradeEngine _newTradeEngine(String walletTag) {
     },
     btc: () => btcOn(appBtcRail()),
     btcRail: appBtcRail,
+    btcStatus: () {
+      check();
+      return appBtcRail() == 'ark' && !ArkBtcService.instance.open
+          ? 'btc-opening'
+          : null;
+    },
+    btcUnavailable: () {
+      check();
+      return !DevMode.instance.on && !ArkBtcService.instance.open &&
+          (ArkBtcService.instance.lastError != null || Backend.bitcoinArk == null);
+    },
+    btcBoardFailed: () {
+      check();
+      return appBtcRail() == 'ark' && ArkBtcService.instance.boardError != null;
+    },
+    btcBalanceUnknown: () => btcBalanceUnknown,
     btcOf: btcOn,
     // What the balance shows of an asset (on the chain and as leaves): one held but not payable
     // yet reads as not ready, and default mode is asked to board it.
     held: (a) async {
       check();
-      if (a == kUserBtc && appBtcRail() == 'ark') return ArkBtcService.instance.held + (BigInt.tryParse(BtcState.instance.last?.balanceSats ?? '') ?? BigInt.zero);
+      if (a == kUserBtc) {
+        await ensureBtcBalanceLoaded();
+        var channel = BigInt.zero;
+        try {
+          channel = await btcOn('lightning')?.balance() ?? BigInt.zero;
+        } catch (e) {
+          if (e is BringRefusal && e.reason == 'wallet-changed') rethrow;
+          check();
+          btcBalanceUnknown = true;
+        }
+        check();
+        return ArkBtcService.instance.held +
+            (BigInt.tryParse(BtcState.instance.last?.balanceSats ?? '') ?? BigInt.zero) + channel;
+      }
       var chain = BigInt.zero;
       for (final b in await WalletCache.loadBalances() ?? const []) {
         if (b.assetId == a) chain = BigInt.tryParse(b.atoms) ?? BigInt.zero;
@@ -258,9 +311,12 @@ UserTradeEngine _newTradeEngine(String walletTag) {
     // BTC already on its way onto the ark (a board waiting for its blocks) counts too: the trade
     // says it is being moved rather than only what can be paid now.
     btcArriving: () { check(); return appBtcRail() == 'ark' ? ArkBtcService.instance.arriving : BigInt.zero; },
-    btcAtAddress: () async => appBtcRail() == 'ark'
-        ? (BigInt.tryParse(BtcState.instance.last?.balanceSats ?? '') ?? BigInt.zero) + ArkBtcService.instance.arriving
-        : BigInt.zero,
+    btcAtAddress: () async {
+      await ensureBtcBalanceLoaded();
+      return appBtcRail() == 'ark'
+          ? (BigInt.tryParse(BtcState.instance.last?.balanceSats ?? '') ?? BigInt.zero) + ArkBtcService.instance.arriving
+          : BigInt.zero;
+    },
     btcMove: (sats) { check(); ArkBtcService.instance.boardFor(sats); },
     btcMoveBlocks: () => ArkBtcService.instance.boardConfirmations,
     log: (m) => debugPrint(m),
@@ -769,6 +825,11 @@ class _UserComposerState extends State<UserComposer> {
           final p = widget.ticker(pay), g = widget.ticker(get);
           _error = switch (q.why) {
             'own-short' => UserWords.ownShort(_amt(pay, q.most ?? BigInt.zero)),
+            'btc-opening' => UserWords.btcOpening,
+            'btc-unavailable' => UserWords.btcUnavailable,
+            'btc-balance-unavailable' => UserWords.btcBalanceUnknown,
+            'btc-board-failed' => UserWords.btcMoveFailed,
+            'btc-channel' => UserWords.btcChannel,
             'no-funds' => UserWords.noFunds(p),
             'not-ready' => UserWords.notReady(p, q.soon),
             'busy' => q.moving ? UserWords.busyMoving(p) : UserWords.busy(p),
@@ -790,7 +851,7 @@ class _UserComposerState extends State<UserComposer> {
           // Behind a purchase paid with BTC still to pay: priced again by itself, so the ticket comes
           // once that one is paid.
           // What the wallet itself is doing ends by itself: priced again too.
-          again = q.why == 'readying' || q.why == 'btc-moving' || q.why == 'opening' || q.why == 'btc-ahead' ||
+          again = q.why == 'btc-opening' || (q.why == 'btc-unavailable' && Backend.bitcoinArk != null) || q.why == 'readying' || q.why == 'btc-moving' || q.why == 'opening' || q.why == 'btc-ahead' ||
               (q.why == 'busy' && q.moving);
           // A pair offered a moment ago that nobody offers now (a maker reading its coins again after
           // a trade): priced again every few seconds while it was offered within the engine's window.

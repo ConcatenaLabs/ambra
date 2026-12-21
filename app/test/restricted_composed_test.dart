@@ -302,6 +302,18 @@ void main() {
     expect(q.ticket!.fees.map((f) => '${f['atoms']}'), ['3', '10', '7']);
     expect(drops, 0);
   });
+  for (final reason in ['btc-opening', 'btc-unavailable', 'btc-channel', 'btc-moving', 'btc-board-failed', 'btc-balance-unavailable']) {
+    test('composed BTC purchase preserves $reason', () async {
+      final q = await composedQuote(
+        FakeRestrictedHost(), receive: restrictedAsset, vias: [paymentAsset],
+        quoteFirst: (_) async => QuoteResult.no(reason),
+        drop: (_) => fail('A refused quote has no reservation'),
+        now: 1,
+        run: (_, _) async => fail('A refused first leg cannot move assets'),
+      );
+      expect(q?.why, reason);
+    });
+  }
   test('unused first quote is released when move or approval fails', () async {
     final h = FakeRestrictedHost();
     final first = await firstQuote(h);

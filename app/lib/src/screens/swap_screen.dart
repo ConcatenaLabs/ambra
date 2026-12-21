@@ -3520,7 +3520,7 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
           ).payLn;
           if (!btcPayLn.ok) {
             _snack('Paying Bitcoin over Lightning needs a funded Bitcoin Lightning channel · move Bitcoin to '
-                'Lightning first (Balance tab), then take this offer. This peer-to-peer route does not open a channel for you.');
+                'Lightning first (Balance tab), or turn off developer mode to trade using the Bitcoin ark. This peer-to-peer route does not open a channel for you.');
             return;
           }
         }
@@ -3782,7 +3782,7 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
     ).payLn;
     if (!btcPayLn.ok) {
       _snack('Paying Bitcoin over Lightning needs a funded Bitcoin Lightning channel · move Bitcoin to '
-          'Lightning first (Balance tab), then take this offer.');
+          'Lightning first (Balance tab), or turn off developer mode to trade using the Bitcoin ark.');
       return;
     }
     // WHOLE-OFFER guard (the maker binds exact amounts; a partial is the covenant CLOB's job).

@@ -10,10 +10,11 @@ import 'package:flutter_test/flutter_test.dart';
 
 final x = 'aa' * 32, y = 'bb' * 32, z = 'cc' * 32;
 
-UserTradeEngine engine({bool soon = false, bool empty = false, String coin = 'live', int? held, String? paying, int? Function()? anchorDepth}) =>
+UserTradeEngine engine({void Function()? onBtcStatus, String? btcStatus, bool soon = false, bool empty = false, String coin = 'live', int? held, String? paying, int? Function()? anchorDepth}) =>
     UserTradeEngine(UserTradeDeps(
       held: held == null ? null : (_) async => BigInt.from(held),
       anchorDepth: anchorDepth,
+      btcStatus: () { onBtcStatus?.call(); return btcStatus; },
       run: (cmd, _) async => cmd == 'coins'
           ? [
               {'leaf_id': 'c1', 'asset': x, 'value': '3000000', 'state': coin}
@@ -57,6 +58,48 @@ Future<Map?> relay(String path) async {
 }
 
 void main() {
+  for (final reason in ['btc-opening', 'btc-unavailable', 'btc-channel', 'btc-moving']) {
+    testWidgets('BTC refusal is displayed: $reason', (tester) async {
+      var statusReads = 0;
+      SharedPreferences.setMockInitialValues({});
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: UserComposer(
+        engine: engine(paying: kUserBtc, btcStatus: reason, onBtcStatus: () { statusReads++; }),
+        assets: () => [kUserBtc, y], known: () => [kUserBtc, y],
+        held: (_) => BigInt.from(3000000),
+        ticker: (a) => a == kUserBtc ? 'BTC' : 'YT',
+        precision: (_) => 4, admittedReceives: (_) async => [y],
+        relay: () => 'http://relay', marketGet: relay,
+      ))));
+      await tester.pumpAndSettle();
+      for (final (side, ticker) in [('ucPay', 'BTC'), ('ucGet', 'YT')]) {
+        await tester.tap(find.byKey(ValueKey(side)));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(ticker).last);
+        await tester.pumpAndSettle();
+      }
+      await tester.enterText(find.byKey(const ValueKey('ucAmount')), '1');
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('ucReview')));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('You have no BTC to trade.'), findsNothing);
+      final expected = switch (reason) {
+        'btc-channel' => UserWords.btcChannel,
+        'btc-opening' => UserWords.btcOpening,
+        'btc-unavailable' => UserWords.btcUnavailable,
+        _ => UserWords.btcMoving(2),
+      };
+      expect(find.text(expected), findsOneWidget);
+      if (reason == 'btc-opening') {
+        final before = statusReads;
+        await tester.pump(const Duration(seconds: 30));
+        await tester.pump(const Duration(seconds: 1));
+        expect(statusReads, greaterThan(before));
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
   for (final empty in [false, true]) {
     testWidgets('renders soon availability, empty: $empty', (tester) async {
       SharedPreferences.setMockInitialValues({});
