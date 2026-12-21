@@ -2,6 +2,8 @@
 // both pickers open the searchable chooser, You pay and You receive are tethered both ways, Max
 // fills what is held, and the pair's market shows last, under the button and the trades, as in the
 // web wallet's user-composer.js.
+import 'dart:async';
+
 import 'package:ambra/src/data/user_trade.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ambra/src/screens/user_composer.dart';
@@ -311,4 +313,76 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  // ambra#129: the maker answered in time, but the wallet's library, held by its own syncs, had not
+  // read the offer when Review's time ran out: Review says the wallet was busy, never that nobody
+  // could confirm a price.
+  testWidgets('a maker answered while the wallet was busy: Review says so, never "nobody could confirm"', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    // The library's reading of the maker's offer, held past Review's time.
+    final held = Completer<Object?>();
+    var firms = 0;
+    final eng = UserTradeEngine(UserTradeDeps(
+      run: (cmd, _) => switch (cmd) {
+        'coins' => Future<Object?>.value([
+            {'leaf_id': 'c1', 'asset': x, 'value': '3000000', 'state': 'live'}
+          ]),
+        'swap_read' => held.future,
+        _ => Future<Object?>.value({'plans': []}),
+      },
+      fetchJson: (u, {post}) async {
+        if (!u.endsWith('/v1/firm')) {
+          return {
+            'quotes': [
+              {'give_asset': y, 'want_asset': x, 'rate_num': '4', 'rate_den': '3', 'max_give': '1000000', 'min_give': '10000'}
+            ]
+          };
+        }
+        firms++;
+        return {'swap': 's$firms', 'offer': 'swap-offer:$firms', 'give': '${post!['give']}'};
+      },
+      makers: () => ['http://m'],
+      relayBook: (_, _) async => [],
+      admitted: () async => (
+            pairs: {
+              'chains': {
+                'g': {
+                  'pairs': [
+                    {'pay': x, 'receive': y, 'sources': ['leaf-maker']}
+                  ]
+                }
+              }
+            },
+            genesis: 'g'
+          ),
+      read: () async => null,
+      write: (_) async {},
+      quoteFirmMs: 200,
+      quoteReadMs: 300,
+    ));
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: UserComposer(
+      engine: eng,
+      assets: () => [x],
+      known: () => [y],
+      held: (a) => a == x ? BigInt.from(3000000) : BigInt.zero,
+      ticker: (a) => a == x ? 'XT' : 'YT',
+      precision: (_) => 4,
+      admittedReceives: (pay) async => pay == x ? [y] : const [],
+    ))));
+    await tester.pumpAndSettle(const Duration(seconds: 1));
+    await tester.enterText(find.byKey(const ValueKey('ucAmount')), '40');
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('ucReview')));
+    for (var i = 0; i < 8 && find.text(UserWords.walletBusy).evaluate().isEmpty; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    expect(firms, greaterThan(0), reason: 'the maker answered');
+    expect(find.text(UserWords.walletBusy), findsOneWidget);
+    expect(find.text(UserWords.noFirmOffer), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 }

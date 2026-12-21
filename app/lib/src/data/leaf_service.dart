@@ -27,6 +27,7 @@ import 'default_words.dart';
 import 'dev_mode.dart';
 import 'format.dart';
 import 'home_coins.dart';
+import 'leaf_queue.dart';
 import 'ln_max_payment.dart';
 import 'pay_code.dart' show expandRequest;
 import 'pending_sends.dart';
@@ -36,6 +37,8 @@ import 'price_service.dart';
 import 'vesting.dart';
 import 'wallet_cache.dart';
 import 'wallet_repository.dart';
+
+export 'leaf_queue.dart' show LeafPriority;
 
 /// A refusal by the leaf wallet, in the library's own words.
 class LeafRefusal implements Exception {
@@ -321,12 +324,19 @@ class LeafService extends ChangeNotifier {
     _openedAt = DateTime.now();
     if (!open || _ticking) return;
     // Back from the background: the scheduled job may have moved the wait on meanwhile.
-    if (by == 'resume') await _catchUpReload();
+    final gen = _gen;
+    if (by == 'resume') {
+      await _catchUpReload();
+      if (gen != _gen || !open || _ticking) return;
+    }
     _ticking = true;
     try {
       await syncNow(by: by);
+      if (gen != _gen) return;
       lastError = null;
     } catch (e) {
+      // A sync of a wallet closed meanwhile: its refusal is not the next wallet's.
+      if (gen != _gen) return;
       lastError = LeafRefusal.of(e);
     }
     _ticking = false;
@@ -381,17 +391,18 @@ class LeafService extends ChangeNotifier {
   int _gen = 0;
   int get walletGeneration => _gen;
 
+  /// What the chain holds of [asset] that a payment or a trade a person prices now can move in.
   Future<chain.ChainMoney?> chainMoney(String asset) async {
     final gen = _gen;
     if (!open || DevMode.instance.on) return null;
-    final b = await run('balance');
+    final b = await _personRun('balance', const {});
     if (gen != _gen) throw const chain.BringRefusal('wallet-changed');
     final on = b is Map ? b['sequentia_onchain'] : null;
     final held = BigInt.tryParse('${on is Map ? on[asset] : 0}') ?? BigInt.zero;
     if (held <= BigInt.zero) return null;
     final min = minLeaves(info)[asset];
     if (min == null) return chain.ChainMoney(atoms: held, movable: BigInt.zero, margin: BigInt.zero, stays: 'unserved');
-    final q = await run('board_quote', {'asset': asset, 'amount': '$min', 'fee_asset': asset});
+    final q = await _personRun('board_quote', {'asset': asset, 'amount': '$min', 'fee_asset': asset});
     if (gen != _gen) throw const chain.BringRefusal('wallet-changed');
     final fee = boardFee(q);
     if (fee == null) return null;
@@ -407,7 +418,7 @@ class LeafService extends ChangeNotifier {
     try {
       final min = minLeaves(info)[asset];
       if (min == null) throw const chain.BringRefusal('unserved');
-      final b = await run('balance');
+      final b = await _personRun('balance', const {});
       if (gen != _gen) throw const chain.BringRefusal('wallet-changed');
       final on = b is Map ? b['sequentia_onchain'] : null;
       final held = on is Map ? BigInt.tryParse('${on[asset]}') ?? BigInt.zero : BigInt.zero;
@@ -417,7 +428,7 @@ class LeafService extends ChangeNotifier {
         current: () => gen == _gen && open,
         run: (cmd, args) {
           if (cmd == 'board') boarded = BigInt.parse('${args['amount']}');
-          return _runKeepingBoards(cmd, args);
+          return _runKeepingBoards(cmd, args, LeafPriority.user);
         }, prepared: prepared);
       if (boarded != null) _boardSpent[asset] = (spent: boarded! + fee, below: held - boarded! - fee, at: DateTime.now());
       boardsMade++;
@@ -626,11 +637,19 @@ class LeafService extends ChangeNotifier {
     _historyTimer?.cancel();
     _historyTimer = null;
     _gen++;
+    // The closed wallet's passes end without touching these ([_tick], [openingSync], [readClaims]
+    // check their generation), so the next wallet is never held back by the old one's flags.
+    _ticking = false;
+    _readingClaims = false;
     _liveGeneration = null;
     _boardsRead = false;
     _starting = null;
     _needsReopen = false;
-    _commandTail = null;
+    // The closed wallet's commands still waiting are never made; the one running answers as it comes,
+    // and holds nothing of the next wallet's.
+    _line.failWaiting(LeafRefusal('refused', 'The wallet was closed.'));
+    _line = LeafQueue();
+    _syncs.clear();
     _sessionMnemonic = null;
     _sessionNodePassword = null;
     final r = restoring;
@@ -919,14 +938,15 @@ class LeafService extends ChangeNotifier {
     _releasingForTrade = true;
     unawaited(() async {
       try {
-        await run('plan_release', {'leaves': leaves});
+        // The trade waits on it: before the wallet's own upkeep.
+        await run('plan_release', {'leaves': leaves}, LeafPriority.waiting);
         debugPrint('[leaves] ${leaves.length} planned coin(s) of ${asset.substring(0, 8)} given up in the next round to be traded');
         final until = DateTime.now().add(kReleaseWait);
         while (DateTime.now().isBefore(until)) {
           await Future<void>.delayed(kReleasePoll);
           try {
-            await run('sync');
-            if (releaseDone((await run('coins') as List?) ?? const [], leaves)) break;
+            await run('sync', const {}, LeafPriority.waiting);
+            if (releaseDone((await run('coins', const {}, LeafPriority.waiting) as List?) ?? const [], leaves)) break;
           } catch (_) {}
         }
         await refresh();
@@ -993,9 +1013,10 @@ class LeafService extends ChangeNotifier {
   bool _boardsRead = false;
 
   /// [run], refusing the answer of a wallet closed meanwhile ([bringIn], the automatic board).
-  Future<dynamic> _runKeepingBoards(String command, [Map<String, dynamic> args = const {}]) async {
+  Future<dynamic> _runKeepingBoards(String command,
+      [Map<String, dynamic> args = const {}, LeafPriority priority = LeafPriority.upkeep]) async {
     final generation = _gen;
-    final r = await run(command, args);
+    final r = await run(command, args, priority);
     if (generation != _gen) throw const chain.BringRefusal('wallet-changed');
     return r;
   }
@@ -1163,7 +1184,8 @@ class LeafService extends ChangeNotifier {
     _usedAt = DateTime.now();
     try {
       // Default mode's code names no channel: the wallet keeps its money in coins ([receiveArgs]).
-      final r = await run('receive', receiveArgs(DevMode.instance.on));
+      // A person waits for the code: before the wallet's own upkeep.
+      final r = await run('receive', receiveArgs(DevMode.instance.on), LeafPriority.user);
       final req = r is Map ? r['request']?.toString() : null;
       return (req == null || req.isEmpty) ? null : req;
     } catch (_) {
@@ -1283,14 +1305,84 @@ class LeafService extends ChangeNotifier {
 
   /// Runs one of the library's commands and answers its `result`. Throws a
   /// [LeafRefusal] in the library's words.
-  Future<dynamic> run(String command, [Map<String, dynamic> args = const {}]) => _run(command, args);
+  ///
+  /// The library runs one command at a time: this one waits in line ([LeafQueue]) after the
+  /// command running and every one more pressing than [priority], so the wallet's own upkeep (the
+  /// default) never holds a person's command ([LeafPriority.user]) or what a person waits on
+  /// ([LeafPriority.waiting]) behind it. A `sync` asked while one waits for its turn is that one
+  /// ([_sharedSync]).
+  Future<dynamic> run(String command, [Map<String, dynamic> args = const {}, LeafPriority priority = LeafPriority.upkeep]) =>
+      _run(command, args, priority: priority);
 
-  Future<dynamic> runCancellable(String command, Map<String, dynamic> args, bool Function() cancelled) =>
-      _run(command, args, cancelled: cancelled);
+  Future<dynamic> runCancellable(String command, Map<String, dynamic> args, bool Function() cancelled,
+          {LeafPriority priority = LeafPriority.upkeep}) =>
+      _run(command, args, cancelled: cancelled, priority: priority);
+
+  /// [run] for a person's own command ([LeafPriority.user]).
+  Future<dynamic> _personRun(String command, Map<String, dynamic> args) => run(command, args, LeafPriority.user);
 
   /// [run]; with [cancelled], a command still waiting for the one before it is never made once
   /// [cancelled] says its ask ended ([payEnded]).
-  Future<dynamic> _run(String command, Map<String, dynamic> args, {bool Function()? cancelled}) async {
+  Future<dynamic> _run(String command, Map<String, dynamic> args,
+          {bool Function()? cancelled, LeafPriority priority = LeafPriority.upkeep}) =>
+      command == 'sync' ? _sharedSync(args, priority, cancelled) : _runOne(command, args, cancelled: cancelled, priority: priority);
+
+  /// The library's `sync` asked and still waiting for its turn, for each set of arguments: every
+  /// caller that asks for the same sync before its turn comes shares it. The schedule, a trade
+  /// followed to its end and a payment waiting for a round each sync on their own, and a sync each,
+  /// one behind another, held a person's payment and a quote's reads for minutes (ambra#129). A sync
+  /// leaves this once it begins ([_sharedSync]). The web wallet's leaf-queue `share`.
+  final Map<String, _SharedSync> _syncs = {};
+
+  /// A sync for whoever asks, one that begins after the ask: the one with the same [args] still
+  /// waiting for its turn when there is one, its command moved to [priority] when that is more
+  /// pressing ([LeafQueue.raise]); else a new one. One already running is never shared: what
+  /// happened elsewhere since it began (a coin spent by another device of the phrase, a maker
+  /// completing a swap, a block on the operator) is not in its answer, so a caller that asks while
+  /// it runs waits for the sync after it, which every caller asking meanwhile shares. So each set of
+  /// arguments has at most one sync running and one waiting, however many callers ask, and the
+  /// library is asked once for every caller of each. With [cancelled], an ask that has ended is
+  /// refused at once ([payEnded]); a sync whose every caller's ask ended before its turn is never
+  /// made.
+  Future<dynamic> _sharedSync(Map<String, dynamic> args, LeafPriority priority, bool Function()? cancelled) async {
+    if (!open) throw LeafRefusal('refused', 'the leaf wallet is not open');
+    if (cancelled?.call() ?? false) throw payEnded();
+    final key = jsonEncode(args);
+    final waiting = _syncs[key];
+    if (waiting != null) {
+      waiting.asks.add(cancelled);
+      _line.raise(waiting.ticket, priority);
+      return waiting.answer;
+    }
+    final s = _syncs[key] = _SharedSync(cancelled);
+    // Its turn has come: from now on a caller asking waits for a sync of its own, after this one.
+    void begun() {
+      if (identical(_syncs[key], s)) _syncs.remove(key);
+    }
+
+    s.answer = () async {
+      try {
+        return await _runOne('sync', args, cancelled: s.ended, priority: priority, ticket: s.ticket, begins: begun);
+      } finally {
+        begun();
+      }
+    }();
+    return s.answer;
+  }
+
+  /// The refusal for what was asked of a wallet closed since: whatever came of it is the closed
+  /// wallet's, never the next one's.
+  static LeafRefusal _closed() => LeafRefusal('refused', 'The wallet was closed.');
+
+  /// Refuses ([_closed]) once the wallet [gen] was asked of has closed: what follows an answer of
+  /// the closed wallet is never done for the next one (its times, its arrivals, its upkeep).
+  void _sameWallet(int gen) {
+    if (gen != _gen) throw _closed();
+  }
+
+  /// [begins], when given, is told as the command's turn comes, before it is made.
+  Future<dynamic> _runOne(String command, Map<String, dynamic> args,
+      {bool Function()? cancelled, required LeafPriority priority, LeafTicket? ticket, void Function()? begins}) async {
     if (!open) throw LeafRefusal('refused', 'the leaf wallet is not open');
     _running++;
     final t0 = DateTime.now();
@@ -1298,7 +1390,8 @@ class LeafService extends ChangeNotifier {
     final mnemonic = _sessionMnemonic;
     final operatorServer = operator?.server;
     try {
-      final out = jsonDecode(await _nativeCommand(command, jsonEncode(args), cancelled: cancelled));
+      final out = jsonDecode(await _nativeCommand(command, jsonEncode(args),
+          cancelled: cancelled, priority: priority, ticket: ticket, begins: begins));
       // A command over ten seconds says where its time went (the library's own costs), so a slow
       // phone can be read from its log.
       final ms = DateTime.now().difference(t0).inMilliseconds;
@@ -1308,13 +1401,17 @@ class LeafService extends ChangeNotifier {
         debugPrint('[leaves] slow $command $ms ms: ${t.length > 900 ? t.substring(0, 900) : t}');
       }
       final result = (out as Map)['result'];
-      await _readForCatchUp(command, result);
+      // Answered for a wallet closed meanwhile: nothing of it goes into the next wallet's wait, and
+      // a sync's answer reaches none of the callers that shared it (each would take it for the next
+      // wallet's: its times, the coins it took in, the upkeep after it).
+      await _readForCatchUp(gen, command, result);
+      if (command == 'sync') _sameWallet(gen);
       if (command == 'balance') {
         // Read for a wallet closed meanwhile: never shown, nor kept, as the next one's.
-        if (gen != _gen) throw LeafRefusal('refused', 'The wallet was closed.');
+        _sameWallet(gen);
         if (result is Map && mnemonic != null && operatorServer != null) {
           await _keepSnapshot(gen, mnemonic, operatorServer, result);
-          if (gen != _gen) throw LeafRefusal('refused', 'The wallet was closed.');
+          _sameWallet(gen);
         }
       }
       if (command == 'board' && mnemonic != null && result is Map && result['txid'] is String) {
@@ -1323,8 +1420,9 @@ class LeafService extends ChangeNotifier {
       return result;
     } catch (e) {
       // Every sync is an attempt at the catch-up a wait holds, one that throws too (one never made
-      // because its ask ended is none).
-      if (command == 'sync' && !payEndedRefusal(e)) await _catchUpCounted();
+      // because its ask ended is none, nor one of a wallet closed meanwhile: the next wallet's wait
+      // counts only its own).
+      if (command == 'sync' && !payEndedRefusal(e)) await _catchUpCounted(gen);
       // A command refused after holding the library over ten seconds is named as one that
       // answered is: a refusal holds every command behind it just as long.
       final ms = DateTime.now().difference(t0).inMilliseconds;
@@ -1332,7 +1430,7 @@ class LeafService extends ChangeNotifier {
       // Refused for what the wallet holds out of round (a large payment just received, such as
       // the faucet's five assets): what it received is given up at the next turn, not after the
       // refresh's usual pace, so room comes back sooner (faucet#30).
-      if (holdingRefusal(refusal)) _refreshedAt = null;
+      if (holdingRefusal(refusal) && gen == _gen) _refreshedAt = null;
       if (ms > 10000) {
         final t = refusal.message.length > 300 ? refusal.message.substring(0, 300) : refusal.message;
         debugPrint('[leaves] slow $command $ms ms, refused: $t');
@@ -1351,7 +1449,9 @@ class LeafService extends ChangeNotifier {
   @visibleForTesting
   static Future<void> Function()? debugReopen;
 
-  Future<void>? _commandTail;
+  /// The library's commands waiting for their turn, a person's first ([LeafQueue]); a new line for
+  /// each wallet opened, so a command the last one left stalled holds none of the next.
+  LeafQueue _line = LeafQueue();
   bool _needsReopen = false;
   String? _sessionMnemonic;
   String? _sessionNodePassword;
@@ -1376,18 +1476,20 @@ class LeafService extends ChangeNotifier {
     await leaves.leavesRun(command: '__ambra_close', argsJson: dir != null && mnemonic != null ? jsonEncode({'dir': dir, 'mnemonic': mnemonic}) : '{}');
   }
 
-  Future<String> _nativeCommand(String command, String argsJson, {bool Function()? cancelled}) {
+  Future<String> _nativeCommand(String command, String argsJson,
+      {bool Function()? cancelled, LeafPriority priority = LeafPriority.upkeep, LeafTicket? ticket, void Function()? begins}) {
     final gen = _gen;
-    final previous = _commandTail;
-    final work = () async {
-      if (previous != null) await previous;
+    final asked = Stopwatch()..start();
+    return _line.add(priority, ticket: ticket, () async {
+      // Its turn: it waits no more, whether it is made or refused now.
+      begins?.call();
       if (gen != _gen) throw LeafRefusal('refused', 'The wallet was closed.');
-      // An ask that ended while this command waited for the one before it: never made.
+      // An ask that ended while this command waited for its turn: never made.
       if (cancelled?.call() ?? false) throw payEnded();
       final watch = Stopwatch()..start();
       var outcome = 'error';
       var started = false;
-      debugPrint('[leaves] command $command start');
+      debugPrint('[leaves] command $command start (${priority.name}, ${asked.elapsedMilliseconds} ms in line)');
       try {
         if (_needsReopen) {
           final mnemonic = _sessionMnemonic;
@@ -1434,13 +1536,7 @@ class LeafService extends ChangeNotifier {
       } finally {
         debugPrint('[leaves] command $command end ${watch.elapsedMilliseconds} ms $outcome');
       }
-    }();
-    final tail = work.then<void>((_) {}, onError: (Object _, StackTrace _) {});
-    _commandTail = tail;
-    tail.whenComplete(() {
-      if (identical(_commandTail, tail)) _commandTail = null;
     });
-    return work;
   }
 
   static Future<String> _library(String command, String argsJson) => leaves.leavesRun(command: command, argsJson: argsJson);
@@ -1563,11 +1659,14 @@ class LeafService extends ChangeNotifier {
   DateTime? _scheduleReadAt;
 
   /// Every answer of the library, read once here for the wait: a mailbox read's refusals, a sync's
-  /// refusals, catch-up and gate, and the coins the wallet lists.
-  Future<void> _readForCatchUp(String command, Object? result) async {
+  /// refusals, catch-up and gate, and the coins the wallet lists. An answer of the wallet of
+  /// generation [gen], read into the wait only while that wallet is still the one open.
+  Future<void> _readForCatchUp(int gen, String command, Object? result) async {
     if (command != 'mailbox' && command != 'sync' && command != 'coins' && command != 'schedule') return;
+    if (gen != _gen) return;
     await _catchUpLoad();
     if (command != 'schedule') await _catchUpMerge();
+    if (gen != _gen) return;
     final now = _nowMs;
     switch (command) {
       case 'schedule':
@@ -1603,9 +1702,12 @@ class LeafService extends ChangeNotifier {
   }
 
   /// A sync or a schedule read that threw: an attempt all the same, so the wait's cadence holds
-  /// while the node does not answer.
-  Future<void> _catchUpCounted() async {
+  /// while the node does not answer. With [gen], only while the wallet of that generation is still
+  /// the one open.
+  Future<void> _catchUpCounted([int? gen]) async {
+    if (gen != null && gen != _gen) return;
     await _catchUpMerge();
+    if (gen != null && gen != _gen) return;
     _setCatchUp(catchUpAttempt(catchUp, _nowMs));
   }
 
@@ -1660,14 +1762,32 @@ class LeafService extends ChangeNotifier {
     if (_arrived.length > 50) _arrived.removeAt(0);
   }
 
+  /// The coins a sync's mailbox took in, each counted and told once however many callers share
+  /// that sync ([_sharedSync]): empty for one already told. A sync of the wallet of generation
+  /// [gen]: once that wallet has closed, none of what is left is counted or told ([_sameWallet]).
+  final _syncsTold = Expando<bool>();
+  Future<List<Map<String, dynamic>>> _syncArrivals(int gen, Object? sync) async {
+    _sameWallet(gen);
+    if (sync is! Map || _syncsTold[sync] == true) return const [];
+    _syncsTold[sync] = true;
+    final got = arrivals(sync['mailbox']);
+    for (final a in got) {
+      _sameWallet(gen);
+      arrivedCount++;
+      _noteArrived(a);
+      await notifyArrived(a, channel: _channel);
+    }
+    return got;
+  }
+
   /// Whether a coin of [asset] (hex) was taken in at or after [since], by any read.
   bool arrivedSince(String asset, DateTime since) =>
       _arrived.any((x) => x.$1 == asset.toLowerCase() && !x.$2.isBefore(since));
 
   /// The faucet answers once its coin is in the wallet's mailbox, so `mailbox` (a read of
   /// seconds) takes it in, never a whole sync, which can sit in a round for a minute or more.
-  /// It counts as something a person asked for, so the wallet's own upkeep waits; it waits
-  /// only for a command of the library already running. It reads again every [takeInEvery]
+  /// It counts as something a person asked for, so the wallet's own upkeep waits; its reads go
+  /// before the upkeep's ([LeafPriority.waiting]). It reads again every [takeInEvery]
   /// until a coin of [asset] has arrived since [since] (by this read or any other) or [within]
   /// has passed; then the balance is read again, so the figure holds the coin before the screen
   /// says Received. Answers whether it arrived.
@@ -1680,7 +1800,7 @@ class LeafService extends ChangeNotifier {
         within: within,
         every: takeInEvery,
         read: () async {
-          final mb = await run('mailbox');
+          final mb = await run('mailbox', const {}, LeafPriority.waiting);
           for (final a in arrivals(mb)) {
             arrivedCount++;
             _noteArrived(a);
@@ -1902,6 +2022,10 @@ class LeafService extends ChangeNotifier {
   /// ([plainRefusal]); every other refusal is the library's.
   /// [person]: false for the wallet's own following of what was asked before (a trade's
   /// syncs and reads), which keeps no upkeep waiting.
+  ///
+  /// A person's command goes before every other the library has waiting ([LeafPriority.user]); the
+  /// following of what a person asked before, and every step of a wait for a round, go after a
+  /// person's commands and before the wallet's own upkeep ([LeafPriority.waiting]).
   Future<dynamic> pay(String command, [Map<String, dynamic> args = const {}, bool plain = false, bool person = true]) =>
       _pay(command, args, plain, person);
 
@@ -1926,19 +2050,19 @@ class LeafService extends ChangeNotifier {
     // channels and taking in what is paid to it, or a payment to it would show only once that
     // round came (ambra#244).
     final generation = _gen;
-    Future<dynamic> pinned(String cmd, [Map<String, dynamic> a = const {}]) async {
+    Future<dynamic> pinned(String cmd, Map<String, dynamic> a, LeafPriority priority) async {
       if (cancelled?.call() ?? false) throw payEnded();
       if (generation != _gen) throw const chain.BringRefusal('wallet-changed');
       // A retry after settlement rechecks the accepted ceiling immediately before sending.
       if (cmd == 'send' && maxSendFee != null) {
-        final q = await (cancelled == null ? run('send_quote', a) : _run('send_quote', a, cancelled: cancelled));
+        final q = await _run('send_quote', a, cancelled: cancelled, priority: priority);
         if (cancelled?.call() ?? false) throw payEnded();
         if (generation != _gen) throw const chain.BringRefusal('wallet-changed');
         final fee = q is Map ? BigInt.tryParse('${q['fee']}') : null;
         if (fee == null || fee < BigInt.zero) throw const chain.BringRefusal(DefaultWords.bringRefused);
         if (fee > maxSendFee) throw chain.BringFeeMoved(fee);
       }
-      return cancelled == null ? run(cmd, a) : _run(cmd, a, cancelled: cancelled);
+      return _run(cmd, a, cancelled: cancelled, priority: priority);
     }
     var holding = false;
     void hold(bool on) {
@@ -1954,21 +2078,19 @@ class LeafService extends ChangeNotifier {
       return await payThroughRelease(
         command,
         args,
-        run: pinned,
+        run: (c, a) => pinned(c, a, person ? LeafPriority.user : LeafPriority.waiting),
+        waits: (c, a) => pinned(c, a, LeafPriority.waiting),
         cancelled: cancelled,
         synced: (v) async {
+          // A sync of a wallet closed meanwhile: nothing of it is the next wallet's.
+          if (generation != _gen) return;
           lastSync = DateTime.now();
           _mailReadAt = lastSync;
           _mailReadEnd = lastSync;
           noteUnreachable(unreachableOf(v, 'sync'));
-          final got = arrivals(v is Map ? v['mailbox'] : null);
-          for (final a in got) {
-            arrivedCount++;
-            _noteArrived(a);
-            await notifyArrived(a, channel: _channel);
-          }
+          final got = await _syncArrivals(generation, v);
           // What the sync took in shows in the figures at once.
-          if (got.isNotEmpty) {
+          if (got.isNotEmpty && generation == _gen) {
             try {
               await _readBalance();
             } catch (_) {}
@@ -2072,7 +2194,8 @@ class LeafService extends ChangeNotifier {
     while (DateTime.now().millisecondsSinceEpoch <= (rec['bringUntil'] as int)) {
       check();
       dynamic b;
-      try { b = await run('balance'); } catch (_) { /* Retry transient reads. */ }
+      // The payment waits on these reads and steps: before the wallet's own upkeep.
+      try { b = await run('balance', const {}, LeafPriority.waiting); } catch (_) { /* Retry transient reads. */ }
       check();
       if (b is Map) balance = Map<String, dynamic>.from(b);
       final a = b is Map ? b['arca'] : null;
@@ -2080,16 +2203,16 @@ class LeafService extends ChangeNotifier {
       final live = v is Map ? BigInt.tryParse('${v['live']}') ?? BigInt.zero : BigInt.zero;
       if (live >= atoms) {
         final args = Map<String, dynamic>.from(rec['args'] as Map);
-        final q = await run('send_quote', args);
+        final q = await run('send_quote', args, LeafPriority.user);
         check();
         final sendFee = q is Map ? BigInt.tryParse('${q['fee']}') : null;
         if (sendFee == null || sendFee < BigInt.zero) throw const chain.BringRefusal(DefaultWords.bringRefused);
         if (fee + sendFee > bound) throw chain.BringFeeMoved(sendFee);
         return;
       }
-      try { await run('sync'); } catch (_) { /* Credit may still arrive. */ }
+      try { await run('sync', const {}, LeafPriority.waiting); } catch (_) { /* Credit may still arrive. */ }
       check();
-      try { await run('settle_first', {'asset': asset}); } catch (_) { /* Retry next pass. */ }
+      try { await run('settle_first', {'asset': asset}, LeafPriority.waiting); } catch (_) { /* Retry next pass. */ }
       check();
       await Future<void>.delayed(const Duration(seconds: 2));
     }
@@ -2246,7 +2369,7 @@ class LeafService extends ChangeNotifier {
   }
 
   /// Each coin's exit, quoted by the library; asks nothing of the operator.
-  Future<HomeQuote> homeQuoteNow() => _person(() => homeQuote(run, coins, homeChannelIds()));
+  Future<HomeQuote> homeQuoteNow() => _person(() => homeQuote(_personRun, coins, homeChannelIds()));
 
   /// The wallet's channel leaves, which go home by their own steps (`channel_exit`).
   List<String> homeChannelIds() => [for (final c in channels) if (c is Map) '${c['leaf_id']}'];
@@ -2254,7 +2377,7 @@ class LeafService extends ChangeNotifier {
   /// Broadcasts what [homeQuoteNow] quoted, each exit only on the fees it showed, and keeps what
   /// was sent and when for the card's words.
   Future<HomeTaken> takeHome(HomeQuote q) => _person(() async {
-        final r = await homeTake(run, q, log: debugPrint);
+        final r = await homeTake(_personRun, q, log: debugPrint);
         await _keepHome({...await _homeKept(), ...r.kept});
         await refresh();
         return r;
@@ -2302,9 +2425,15 @@ class LeafService extends ChangeNotifier {
   }
 
   /// A sync now: what the library does on its own (the mailbox, refreshes, every
-  /// coin's way home), and a notification per coin received.
-  Future<Map<String, dynamic>> syncNow({String by = 'user', Map<String, dynamic> args = const {}}) async {
-    final r = await run('sync', args) as Map<String, dynamic>;
+  /// coin's way home), and a notification per coin received. The sync goes at [priority], or is
+  /// the one waiting for its turn ([_sharedSync]); the upkeep after it is the wallet's own.
+  /// Refused ([_closed]) once the wallet it was asked of has closed: the closed wallet's sync, and
+  /// the upkeep after it, never set the next wallet's times, tell its arrivals or run its upkeep.
+  Future<Map<String, dynamic>> syncNow({String by = 'user', Map<String, dynamic> args = const {},
+      LeafPriority priority = LeafPriority.upkeep}) async {
+    final gen = _gen;
+    final r = await run('sync', args, priority) as Map<String, dynamic>;
+    _sameWallet(gen);
     // A sync without the watchtowers' step ([args] `deposits: false`, the catch-up wait's) still
     // counts as the wallet's sync, and the library's schedule puts the next one, which would make
     // the deposits, a day later: they are made now, not awaited, as the library expects of a
@@ -2317,17 +2446,20 @@ class LeafService extends ChangeNotifier {
     lastSync = DateTime.now();
     _mailReadAt = lastSync;
     _mailReadEnd = lastSync;
-    for (final a in arrivals(r['mailbox'])) {
-      arrivedCount++;
-      _noteArrived(a);
-      await notifyArrived(a, channel: _channel);
-    }
+    await _syncArrivals(gen, r);
+    _sameWallet(gen);
     await _readsBetween();
+    _sameWallet(gen);
     await careIfDue();
+    _sameWallet(gen);
     await _readsBetween();
+    _sameWallet(gen);
     await readClaims();
+    _sameWallet(gen);
     await _readsBetween();
+    _sameWallet(gen);
     await refresh();
+    _sameWallet(gen);
     return r;
   }
 
@@ -2341,26 +2473,48 @@ class LeafService extends ChangeNotifier {
   /// is what the wallet does by itself.
   Future<void> careIfDue({bool force = false}) async {
     if (!open) return;
+    final gen = _gen;
     final last = _caredThisRun ? (lastCareAt ?? await careClock()) : null;
+    if (gen != _gen) return;
     if (!force && !careDue(last, DateTime.now())) return;
     _caredThisRun = true;
     final at = DateTime.now();
     try {
       final dev = DevMode.instance.on;
-      lastCare = Map<String, dynamic>.from(await run('care', careArgs(await scanNext(), channels: dev)) as Map);
+      final args = careArgs(await scanNext(), channels: dev);
+      if (gen != _gen) return;
+      final done = Map<String, dynamic>.from(await run('care', args) as Map);
+      if (gen != _gen) return;
+      lastCare = done;
       careError = null;
       // A channel opened or its credit folded: the channels and the code follow at once.
-      if (careMovedChannels(lastCare)) await refresh();
-      if (!dev && await closeChannels()) await refresh();
+      if (careMovedChannels(lastCare)) {
+        await refresh();
+        if (gen != _gen) return;
+      }
+      if (!dev) {
+        final closed = await closeChannels();
+        if (gen != _gen) return;
+        if (closed) {
+          await refresh();
+          if (gen != _gen) return;
+        }
+      }
     } catch (e) {
+      if (gen != _gen) return;
       careError = LeafRefusal.of(e);
     }
+    if (gen != _gen) return;
     lastCareAt = at;
-    await setCareClock(at);
+    await setCareClock(at, still: () => gen == _gen);
+    if (gen != _gen) return;
     notifyListeners();
     await _readsBetween();
+    if (gen != _gen) return;
     await readClaims(force: true);
+    if (gen != _gen) return;
     await _readsBetween();
+    if (gen != _gen) return;
     await watchBond();
   }
 
@@ -2392,17 +2546,24 @@ class LeafService extends ChangeNotifier {
     if (!open || _readingClaims) return;
     final at = claimsAt;
     if (!force && at != null && DateTime.now().difference(at) < kClaimsEvery) return;
+    final gen = _gen;
     _readingClaims = true;
     try {
-      final c = await run('claims', careArgs(await scanNext()));
+      final args = careArgs(await scanNext());
+      if (gen != _gen) return;
+      final c = await run('claims', args);
+      if (gen != _gen) return;
       claims = c is List ? c : const [];
       claimsAt = DateTime.now();
       claimsError = null;
       await _keepClaims();
+      if (gen != _gen) return;
     } catch (e) {
+      if (gen != _gen) return;
       claimsError = LeafRefusal.of(e);
     } finally {
-      _readingClaims = false;
+      // The next wallet's own read owns the flag once this one's wallet is gone.
+      if (gen == _gen) _readingClaims = false;
     }
     notifyListeners();
     if (!force && vestedOpen(claims)) await careIfDue(force: true);
@@ -2447,18 +2608,26 @@ class LeafService extends ChangeNotifier {
   /// mempool, and a slash sent should the operator key have signed twice under one salt.
   Future<void> watchBond() async {
     if (!open) return;
+    final gen = _gen;
     try {
-      bond = Map<String, dynamic>.from(await run('bond') as Map);
+      final b = Map<String, dynamic>.from(await run('bond') as Map);
+      if (gen != _gen) return;
+      bond = b;
       bondError = null;
     } catch (e) {
+      if (gen != _gen) return;
       bondError = LeafRefusal.of(e);
     }
     try {
-      lastWatch = Map<String, dynamic>.from(await run('watch_bond', const {}) as Map);
+      final w = Map<String, dynamic>.from(await run('watch_bond', const {}) as Map);
+      if (gen != _gen) return;
+      lastWatch = w;
       watchError = null;
     } catch (e) {
+      if (gen != _gen) return;
       watchError = LeafRefusal.of(e);
     }
+    if (gen != _gen) return;
     lastWatchAt = DateTime.now();
     notifyListeners();
   }
@@ -2478,9 +2647,10 @@ class LeafService extends ChangeNotifier {
     }
   }
 
-  static Future<void> setCareClock(DateTime at) async {
+  static Future<void> setCareClock(DateTime at, {bool Function()? still}) async {
     try {
       final p = await SharedPreferences.getInstance();
+      if (still != null && !still()) return;
       await p.setInt(_kCareAt, at.millisecondsSinceEpoch ~/ 1000);
     } catch (_) {}
   }
@@ -2634,14 +2804,18 @@ class LeafService extends ChangeNotifier {
   /// Whether the next pass is planned.
   @visibleForTesting
   bool get passPlanned => _timer?.isActive ?? false;
+  /// Whether a pass or the opening sync is said to run.
+  @visibleForTesting
+  bool get tickingForTest => _ticking;
   /// A pass as the schedule runs it, while another is said to run ([ticking]).
   @visibleForTesting
   Future<void> tickForTest({required bool ticking}) async {
     _ticking = ticking;
+    final gen = _gen;
     try {
       await _tick();
     } finally {
-      _ticking = false;
+      if (gen == _gen) _ticking = false;
     }
   }
   @visibleForTesting
@@ -2675,9 +2849,12 @@ class LeafService extends ChangeNotifier {
     _ticking = true;
     var wait = tick;
     final tickStarted = _nowMs;
+    final gen = _gen;
     await _stampAlive();
+    if (gen != _gen) return;
     try {
       final s = await run('schedule') as Map<String, dynamic>?;
+      if (gen != _gen) return;
       schedule = s;
       final d = syncDecision(s, _heldFor, inFlight(coins, participations));
       _heldFor = d.held;
@@ -2685,25 +2862,35 @@ class LeafService extends ChangeNotifier {
       // in, once the library's catch-up is open by its own clock (the schedule's `now`): a sync
       // without the watchtowers' step, which nobody waits on (catch_up.dart).
       await _catchUpMerge();
+      if (gen != _gen) return;
       _setCatchUp(catchUpWait(catchUp, now: _nowMs));
       final forCatchUp = !d.sync && catchUpSyncIn(catchUp, now: _nowMs, libNow: s?['now'] as num?, openAt: _catchUpOpenAt) == 0;
       if (d.sync) {
         await syncNow(by: d.why!);
+        if (gen != _gen) return;
       } else if (forCatchUp) {
         debugPrint('[leaves] sync for the catch-up: ${catchUp?.pending.length} coin(s) of the phrase waited for');
         await syncNow(by: 'catch-up', args: const {'deposits': false});
+        if (gen != _gen) return;
       } else if ((_inForeground ? requestWaits(s) : freshRequestWaits(s, DateTime.now())) && _mailDue(DateTime.now())) {
         final mb = await _mailboxRead();
+        if (gen != _gen) return;
         for (final a in arrivals(mb)) {
           arrivedCount++;
           _noteArrived(a);
           await notifyArrived(a, channel: _channel);
+          if (gen != _gen) return;
         }
-        if (arrivals(mb).isNotEmpty) await refresh();
+        if (arrivals(mb).isNotEmpty) {
+          await refresh();
+          if (gen != _gen) return;
+        }
       }
       // What vests later, read at its own pace (at most every two minutes).
       await _readsBetween();
+      if (gen != _gen) return;
       await readClaims();
+      if (gen != _gen) return;
       lastError = null;
       wait = nextAsk(schedule, inFlight(coins, participations));
       // User mode: a receive code handed out lately is read for every few seconds, and, while the
@@ -2720,9 +2907,14 @@ class LeafService extends ChangeNotifier {
         wait = Duration(milliseconds: forWait < 1000 ? 1000 : forWait);
       }
     } catch (e) {
+      // A pass of a wallet closed meanwhile: its refusal, and its attempt, are not the next wallet's.
+      if (gen != _gen) return;
       lastError = LeafRefusal.of(e);
       // A schedule read that threw is an attempt too (a sync that threw counted itself in `run`).
-      if (catchUp != null && (catchUp!.attemptAt ?? 0) < tickStarted) await _catchUpCounted();
+      if (catchUp != null && (catchUp!.attemptAt ?? 0) < tickStarted) {
+        await _catchUpCounted(gen);
+        if (gen != _gen) return;
+      }
       // While coins of the phrase are waited for, the next pass keeps the wait's cadence: a minute
       // apart, and ten minutes once ten attempts in a row ran no catch-up (the node or the operator
       // not answering), never a pass a minute for the wait's whole day.
@@ -2732,7 +2924,9 @@ class LeafService extends ChangeNotifier {
     _ticking = false;
     notifyListeners();
     _plan(wait);
-    unawaited(autoBoard().then((_) => autoRefreshReceived()));
+    unawaited(autoBoard().then((_) {
+      if (gen == _gen) autoRefreshReceived();
+    }));
     unawaited(followAddressPayments());
     // What waits on the chain is sped up by itself in default mode (speed_up_service.dart).
     unawaited(SpeedUpService.instance.tick());
@@ -2763,6 +2957,18 @@ class LeafService extends ChangeNotifier {
       await _channel.invokeMethod(on ? 'startService' : 'stopService');
     } catch (_) {/* host tests: no platform */}
   }
+}
+
+/// A sync asked ([LeafService._sharedSync]): its place in the line, the asks of the callers that
+/// wait on it (null: one that cannot end), and its answer. Callers join it only until its turn.
+class _SharedSync {
+  _SharedSync(bool Function()? first) : asks = [first];
+  final ticket = LeafTicket();
+  final List<bool Function()?> asks;
+  late final Future<dynamic> answer;
+
+  /// Whether every caller's ask has ended: the sync is then never made.
+  bool ended() => asks.every((c) => c != null && c());
 }
 
 /// Whether `care` runs now: never yet ([last] null), or [LeafService.careEvery] since.
@@ -2967,10 +3173,14 @@ List<String> inRoundCoins(List<dynamic> coins, String? asset) => [
 /// [cancelled], when given, is read before every command asked of the library (the payment first
 /// and every time it is asked again, and each step of a wait): once it says the ask ended, nothing
 /// more is asked and [payEnded] is thrown. What the library already answered stands.
+/// [waits], when given, runs each step of a wait (its syncs, its reads of the coins, the round's own
+/// commands) in place of [run], which still asks the payment itself: the app puts them after a
+/// person's commands ([LeafPriority.waiting]).
 Future<dynamic> payThroughRelease(
   String command,
   Map<String, dynamic> args, {
   required Future<dynamic> Function(String command, Map<String, dynamic> args) run,
+  Future<dynamic> Function(String command, Map<String, dynamic> args)? waits,
   Future<void> Function(Duration)? sleep,
   DateTime Function()? now,
   void Function(ReleaseWait? wait)? onWait,
@@ -2983,6 +3193,7 @@ Future<dynamic> payThroughRelease(
 }) async {
   final clock = now ?? DateTime.now;
   final pause = sleep ?? (d) => Future<void>.delayed(d);
+  final ask = waits ?? run;
   // Read outside every catch below: an ended ask is never taken for a refusal to wait out.
   void unlessEnded() {
     if (cancelled?.call() ?? false) throw payEnded();
@@ -2990,13 +3201,13 @@ Future<dynamic> payThroughRelease(
 
   Future<dynamic> step(String c, Map<String, dynamic> a) {
     unlessEnded();
-    return run(c, a);
+    return ask(c, a);
   }
 
   Future<void> sync() async {
     unlessEnded();
     try {
-      final v = await run('sync', const {});
+      final v = await ask('sync', const {});
       await synced?.call(v);
     } catch (_) {}
   }
@@ -3004,7 +3215,7 @@ Future<dynamic> payThroughRelease(
   Future<List<dynamic>?> coinsNow() async {
     unlessEnded();
     try {
-      return (await run('coins', const {}) as List?) ?? const [];
+      return (await ask('coins', const {}) as List?) ?? const [];
     } catch (_) {
       return null;
     }

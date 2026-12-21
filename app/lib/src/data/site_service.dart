@@ -164,7 +164,9 @@ class AmbraSites {
       drop: engine.drop,
       advance: engine.advance,
       records: engine.records,
-      leaves: (cmd, args) => reads.contains(cmd) ? LeafService.instance.run(cmd, args) : LeafService.instance.pay(cmd, args, true),
+      // A site's reads go after a person's own commands and before the wallet's upkeep.
+      leaves: (cmd, args) =>
+          reads.contains(cmd) ? LeafService.instance.run(cmd, args, LeafPriority.waiting) : LeafService.instance.pay(cmd, args, true),
       meta: (h) {
         final l = SeqAssets.labelFor(h);
         return (ticker: l.ticker, precision: l.precision);
@@ -469,7 +471,7 @@ class AmbraSites {
         if (DevMode.instance.on || !leaves.open) return BigInt.zero;
         // A read that fails is never "nothing coming": the request is refused rather than asking for a
         // move that may already be under way.
-        final rows = await guard.run(() => leaves.runCancellable('offboards', const {}, () => guard.ended));
+        final rows = await guard.run(() => leaves.runCancellable('offboards', const {}, () => guard.ended, priority: LeafPriority.user));
         final address = await guard.run(own);
         return movesComing(rows, address, asset).atoms;
       },
@@ -489,7 +491,7 @@ class AmbraSites {
         try {
           final address = await guard.run(own);
           q = await guard.run(() => leaves.runCancellable('offboard_quote',
-              {'asset': asset, 'amount': '$moves', 'address': address}, () => guard.ended)) as Map;
+              {'asset': asset, 'amount': '$moves', 'address': address}, () => guard.ended, priority: LeafPriority.user)) as Map;
         } catch (e) {
           debugPrint('[sites] prepareCoins quote: $e');
           throw StateError(PrepareCoinsWords.cannotQuote);
@@ -533,7 +535,7 @@ class AmbraSites {
           if (!await guard.run(same)) throw StateError(PrepareCoinsWords.gone);
           if (n % 3 == 0) {
             try {
-              await guard.run(() => leaves.runCancellable('sync', const {}, () => guard.ended));
+              await guard.run(() => leaves.runCancellable('sync', const {}, () => guard.ended, priority: LeafPriority.waiting));
             } catch (_) {}
           }
           guard.check();
