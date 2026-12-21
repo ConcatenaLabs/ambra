@@ -10,6 +10,7 @@ import io.flutter.FlutterInjector
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.dart.DartExecutor
 import io.flutter.plugin.common.MethodChannel
+import io.sequentia.ambra.store.ReleasedPluginGate
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -33,6 +34,9 @@ class LeafSyncWorker(context: Context, params: WorkerParameters) : Worker(contex
                 loader.ensureInitializationComplete(applicationContext, null)
                 val e = FlutterEngine(applicationContext)
                 engine = e
+                // The engine registered its plugins as it was made, and runs Dart only below: the earlier
+                // storage plugin's channel is closed first (ReleasedPluginGate).
+                ReleasedPluginGate.close(e.dartExecutor.binaryMessenger)
                 MethodChannel(e.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
                     when (call.method) {
                         "clearArrivalReceipts" -> { LeafJobs.clearArrivalReceipts(applicationContext); result.success(null) }

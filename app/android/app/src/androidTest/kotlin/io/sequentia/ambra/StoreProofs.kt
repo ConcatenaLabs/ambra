@@ -5,6 +5,11 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Log
 import androidx.test.platform.app.InstrumentationRegistry
+import com.it_nomads.fluttersecurestorage.FlutterSecureStoragePlugin
+import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.FlutterException
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.StandardMethodCodec
 import io.sequentia.ambra.store.AndroidReader
 import io.sequentia.ambra.store.EspDecoder
 import io.sequentia.ambra.store.Found
@@ -16,14 +21,19 @@ import io.sequentia.ambra.store.OsSyncer
 import io.sequentia.ambra.store.PluginFiles
 import io.sequentia.ambra.store.PluginFormat
 import io.sequentia.ambra.store.Read
+import io.sequentia.ambra.store.ReleasedPluginGate
 import io.sequentia.ambra.store.StoreRoot
 import io.sequentia.ambra.store.fingerprint
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
+import javax.crypto.spec.IvParameterSpec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -429,3 +439,105 @@ class UpgradeInspect {
 }
 
 private fun readOrNullForProof(f: File): ByteArray? = if (f.exists()) f.readBytes() else null
+
+/**
+ * ambra#300 on a real runtime. The earlier storage plugin's move (`checkAndMigrateToEncrypted`) puts every
+ * entry of its fallback store over the encrypted value under the same name. Neither proof changes the phone's
+ * own files or keys (each checks that against [snapshot]); neither runs the plugin's move, which would touch
+ * the plugin's one key file whatever preference name it is given.
+ */
+class FallbackGuardProof {
+    /** A messenger that keeps one handler per channel, the last one set, as the engine's does. */
+    private class Messenger : BinaryMessenger {
+        val handlers = HashMap<String, BinaryMessenger.BinaryMessageHandler>()
+
+        override fun send(channel: String, message: ByteBuffer?) {}
+
+        override fun send(channel: String, message: ByteBuffer?, callback: BinaryMessenger.BinaryReply?) {}
+
+        override fun setMessageHandler(channel: String, handler: BinaryMessenger.BinaryMessageHandler?) {
+            if (handler == null) handlers.remove(channel) else handlers[channel] = handler
+        }
+
+        /** A call as Dart sends it; the reply as Dart reads it, or "none yet" when nothing answered at once. */
+        fun call(method: String, args: Any?): String {
+            val message = StandardMethodCodec.INSTANCE.encodeMethodCall(MethodCall(method, args)).apply { flip() }
+            var reply: ByteBuffer? = null
+            handlers[ReleasedPluginGate.CHANNEL]!!.onMessage(message) { reply = it }
+            val r = reply ?: return "none yet"
+            return try {
+                "answered ${StandardMethodCodec.INSTANCE.decodeEnvelope(r.apply { flip() })}"
+            } catch (e: FlutterException) {
+                "error ${e.code}"
+            }
+        }
+    }
+
+    /**
+     * The plugin's own class, registered on a messenger as every engine registers it, then the gate closed as
+     * MainActivity and LeafSyncWorker close it. Every call the plugin takes, in its encrypted mode and on a
+     * preference name of its own, is answered by the gate; the plugin, which would answer later from its
+     * worker thread after loading its preferences, never runs.
+     */
+    @Test fun the_plugin_is_never_reached() {
+        val ctx = app()
+        val scratch = "ambra_proof_300"
+        val scratchFile = AndroidReader.prefs(ctx, scratch)
+        val before = snapshot()
+        val m = Messenger()
+        FlutterSecureStoragePlugin().initInstance(m, ctx)
+        ReleasedPluginGate.close(m)
+        val options = mapOf("encryptedSharedPreferences" to "true", "sharedPreferencesName" to scratch, "resetOnError" to "false")
+        val replies = listOf("read", "write", "readAll", "containsKey", "delete", "deleteAll").associateWith { method ->
+            m.call(method, mapOf("key" to "ambra.mnemonic", "value" to "another phrase", "options" to options))
+        }
+        Thread.sleep(3_000) // what the plugin's worker thread would have done is on the disk by now
+        val after = snapshot()
+        out(
+            "fallback_guard",
+            "replies: $replies\nthe scratch preferences made: ${scratchFile.exists()}\nunchanged: ${before == after}\n",
+        )
+        assertEquals(replies.keys.associateWith { "error ${ReleasedPluginGate.REFUSED}" }, replies)
+        assertTrue("the plugin loaded preferences", !scratchFile.exists())
+        assertEquals("the plugin's files, the plain files, the aliases with their dates", before, after)
+    }
+
+    /**
+     * On a copy of the phone's data file (made by the released app, with a wallet), an entry is added to the
+     * fallback store under the phrase's name, sealed with the phone's own older cipher, as an earlier version
+     * writes it in a start where the encrypted part does not open. The reader returns both copies, each with where it came from, and marks the
+     * fallback one as one the released start would move over the other: the value rule keeps the encrypted one.
+     */
+    @Test fun both_copies_reach_the_import() {
+        val ctx = app()
+        val before = snapshot()
+        val prefix = PluginFormat.PREFIX + "_"
+        val realData = AndroidReader.prefs(ctx, PluginFormat.DATA_FILE).readText()
+        val doc = PluginFiles.parse(realData.toByteArray())!!
+        val esp = EspDecoder(doc.strings, AndroidReader.espMaster())
+        val stored = doc.strings.keys.first { esp.name(it) == prefix + ImportReader.PHRASE }
+        val encrypted = esp.value(stored, doc.strings[stored]!!)
+        val wrapped = PluginFiles.choose(AndroidReader.prefs(ctx, PluginFormat.KEY_FILE))!!.doc.strings[PluginFormat.WRAPPED_AES_NAME]!!
+        val key = AndroidReader.legacyKey(ctx.packageName, wrapped)
+        val earlier = listOf(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            "zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo zoo wrong",
+        ).first { it != encrypted.trim() }
+        val iv = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding").apply { init(Cipher.ENCRYPT_MODE, key, IvParameterSpec(iv)) }
+        val entry = "<string name=\"$prefix${ImportReader.PHRASE}\">${PluginFormat.b64encode(iv + cipher.doFinal(earlier.toByteArray()))}</string>"
+        val copy = PluginFiles.parse(realData.replaceFirst("</map>", "    $entry\n</map>").toByteArray())!!
+        val found = ImportReader.read(copy, EspDecoder(copy.strings, AndroidReader.espMaster()), LegacyDecoder(key))
+        val phrases = found.filter { it.name == ImportReader.PHRASE }
+        val blocked = found.any { it is Found.Unread && !it.esp }
+        val after = snapshot()
+        out(
+            "fallback_both_copies",
+            "phrase copies: ${phrases.map { line(it) }}\nmoved: ${phrases.filterIsInstance<Found.Value>().filter { !it.esp }.map { it.moved }}\n" +
+                "a readable entry that does not decode (the move would stop there): $blocked\nunchanged: ${before == after}\n",
+        )
+        assertEquals(setOf(sha(encrypted) to true, sha(earlier) to false), phrases.map { sha((it as Found.Value).value) to it.esp }.toSet())
+        if (!blocked) assertTrue(phrases.filterIsInstance<Found.Value>().single { !it.esp }.moved)
+        assertEquals("the plugin's files, the plain files, the aliases with their dates", before, after)
+    }
+}

@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../store_log.dart';
 import 'phrase_acts.dart' show PhraseActs;
 import 'phrase_check.dart';
 import 'start_rows.dart';
@@ -163,7 +164,7 @@ Map<String, String> importValues(ImportResult r) {
   final out = <String, String>{...r.current};
   if (r.notices.isNotEmpty) out[ImportNames.notices] = jsonEncode([for (final n in r.notices) n.name]);
   for (final k in [...r.keptBeside, ...r.foundAgain]) {
-    out[k.name] = jsonEncode({'store': k.store, 'id': k.id, 'from': k.from.name, 'value': k.value});
+    out[k.name] = jsonEncode({'store': k.store, 'id': k.id, 'from': k.from.name, 'value': k.value, if (k.earlier) 'earlier': true});
   }
   for (var i = 0; i < r.phraseChoices.length; i++) {
     final c = r.phraseChoices[i];
@@ -295,12 +296,21 @@ abstract final class SecretStart {
       }
       if (row.acts.contains(Act.import)) {
         try {
-          final values = importValues(applyValueRule(sourcesFrom(read.plugin!)));
+          final result = applyValueRule(sourcesFrom(read.plugin!));
+          final values = importValues(result);
           try {
             await SecretStore.importCommit(values, jsonEncode({'files': read.plugin!['files']}));
           } catch (e) {
             newStoreFailed = true;
             rethrow;
+          }
+          // ambra#300: a setting or a record list the earlier storage held twice (encrypted, and in its fallback
+          // store) is live once, from its encrypted copy, and its other copy kept beside; Found on this phone
+          // lists it. Names only: never a value.
+          final earlier = result.earlierEntries;
+          if (earlier.isNotEmpty) {
+            storeLog('import: ${earlier.length} value${earlier.length == 1 ? '' : 's'} held twice in the earlier storage, '
+                'the encrypted copy live and the other kept beside: ${(earlier.toList()..sort()).join(', ')}');
           }
           if (values.containsKey(StoreNames.phrase)) await _marker();
           await FailureLedger.cleared('import');

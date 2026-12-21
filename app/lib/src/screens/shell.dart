@@ -3578,8 +3578,9 @@ class MoreTab extends StatelessWidget {
               SecondaryButton(
                 label: 'Found on this phone',
                 icon: Icons.inventory_2_outlined,
-                onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const FoundAgainScreen())),
+                onPressed: () => openFoundOnThisPhone(context),
               ),
+              const EarlierEntriesLine(top: 10),
               const PartNotReadLine(top: 10),
             ],
             const SizedBox(height: 10),

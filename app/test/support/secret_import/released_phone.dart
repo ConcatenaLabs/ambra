@@ -234,11 +234,17 @@ class ReleasedPhone {
   }
 
   /// The released app's next start, run on a copy of the files: what it would make live.
-  ReleasedStart nextStart() {
+  ///
+  /// [reading]: names every read of which, before the move or after it, plain or in encrypted mode, takes the
+  /// value given (null: nothing), the move leaving them where they are. The oracle states the import's
+  /// departure for a value held twice (ambra#300) with it, in the released start's own terms. Empty, this is
+  /// the released start exactly.
+  ReleasedStart nextStart({Map<String, String?> reading = const {}}) {
     final out = ReleasedStart(fallback: broken);
     // NodeConfig.load (R/src/data/node_config.dart:53-57): readable-name reads, before any ESP call.
     for (final n in Released.node) {
-      if (r[n] != null && !r.bad.contains(n)) out.node[n] = r[n]!;
+      final v = reading.containsKey(n) ? reading[n] : (r.bad.contains(n) ? null : r[n]);
+      if (v != null) out.node[n] = v;
     }
     // WalletRepository.load (R/src/data/wallet_repository.dart:28-30): containsKey, an ESP call: the move,
     // which stops at the first readable entry that does not decrypt (F:219-236). A fallback session moves
@@ -248,7 +254,14 @@ class ReleasedPhone {
     final bad = {...r.bad};
     if (!broken) {
       for (final n in _reached()) {
-        e2[n] = r2.remove(n)!;
+        if (!reading.containsKey(n)) e2[n] = r2.remove(n)!;
+      }
+    }
+    for (final x in reading.entries) {
+      bad.remove(x.key);
+      for (final view in [e2, r2]) {
+        final v = x.value;
+        v == null ? view.remove(x.key) : view[x.key] = v;
       }
     }
     final espView = broken ? r2 : e2;

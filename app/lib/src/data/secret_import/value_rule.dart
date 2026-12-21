@@ -9,8 +9,18 @@
 // ONE RULE: the import makes live exactly what the released app's own next start would have made live,
 // from the same files, by the released code's own read order, for the kind of start that phone has. Never more, never less. Everything else
 // is kept: FOUND AGAIN where that start would have shown nothing, KEPT BESIDE where it is another version of
-// something live. Nothing is dropped. The one exception is two different phrases: nothing opens until the
-// person picks.
+// something live. Nothing is dropped. Two exceptions:
+// - two different phrases: nothing opens until the person picks;
+// - a value held twice (ambra#300): where the encrypted part opens and both of the plugin's stores hold a
+//   copy of a setting or a record list that reads, and the two differ, the encrypted copy is live: the import
+//   reads it wherever the released start reads that name, before the move or after it, as if the move had
+//   never reached the fallback copy. The fallback copy is kept beside under a name of its own
+//   (kept.<n>.<name>), and the person is told an earlier entry was found (Notice.earlierEntryKept). That is
+//   every setting (the node settings, the app lock, the leaf values, the site keys, the reference currency)
+//   and every record list (the six trade lists, each with its earlier single record, and the other six record
+//   stores). The node settings go as one group, so a credential never goes to an origin it was not written
+//   with. The app lock is on where either copy says on. Where only one store holds a copy, the released
+//   start's reads stand.
 //
 // The released start's order (tag v0.17.28: main.dart:49-53; screens/shell.dart:128-160): the node settings
 // are loaded with readable-name reads (R as it stands); then the wallet is loaded with an ESP-mode call,
@@ -72,6 +82,16 @@ abstract final class StoreNames {
 
   /// Single values read by an ESP-mode store after the move: R's where R has one, else E's.
   static const afterMoveValues = [lock, leafOperator, leafPassword];
+
+  /// Every setting and every record list, a trade list's earlier single record included: where both of the
+  /// plugin's stores hold a copy that reads and the two differ, the encrypted copy is live and the fallback
+  /// copy never replaces it (ambra#300). Not the phrase: two different phrases wait for the person's pick.
+  static bool encryptedFirst(String name) =>
+      nodeGroup.contains(name) ||
+      afterMoveValues.contains(name) ||
+      name.startsWith(sitesPrefix) ||
+      name == refCurrency ||
+      recordStoreForKey(name) != null;
 
   /// The plugin's readable-name prefix (`FlutterSecureStorage.java:30`).
   static const readablePrefix = 'VGhpcyBpcyB0aGUgcHJlZml4IGZvciBhIHNlY3VyZSBzdG9yYWdlCg_';
@@ -156,7 +176,7 @@ class ImportSources {
 
 /// One record or value kept but not live, under a name of its own.
 class Kept {
-  const Kept({required this.store, required this.name, required this.value, required this.from, this.id});
+  const Kept({required this.store, required this.name, required this.value, required this.from, this.id, this.earlier = false});
 
   /// The store's name (a list's name for a record of it).
   final String store;
@@ -168,8 +188,12 @@ class Kept {
   final String value;
   final Source from;
   final String? id;
+
+  /// An earlier entry (ambra#300): the copy of a setting or a record list held twice that is not live, kept
+  /// whole. The fallback store's copy; for the app lock, the copy that does not say on.
+  final bool earlier;
   @override
-  String toString() => 'Kept($store, $id, $from)';
+  String toString() => 'Kept($store, $id, $from${earlier ? ', earlier' : ''})';
 }
 
 /// A phrase offered to the person when two different ones were found.
@@ -182,8 +206,9 @@ class PhraseChoice {
   final bool usedLast;
 }
 
-/// What the person is told after the import.
-enum Notice { pickAPhrase, nodeSettingsKept, foundOnThisPhone, partNotRead }
+/// What the person is told after the import. [earlierEntryKept]: a setting or a record list had a different
+/// copy in the fallback store; the one Ambra uses is the encrypted one, the other is kept beside (ambra#300).
+enum Notice { pickAPhrase, nodeSettingsKept, foundOnThisPhone, partNotRead, earlierEntryKept }
 
 /// The import's result: the values the new store holds as live, the records found again, the versions and
 /// values kept beside, the unread entries, the phrases to pick from, and the notices.
@@ -205,6 +230,11 @@ class ImportResult {
 
   /// Something unread may be a phrase (the start then counts it as a kept phrase).
   bool get unreadMayBePhrase => unread.any((u) => u.mayBePhrase);
+
+  /// The settings and record lists held twice, whose other copy is kept beside the live one (ambra#300), by
+  /// name (a trade list's earlier single record by its list's): what the person is told was found. Names
+  /// only, never a value.
+  Set<String> get earlierEntries => {for (final k in keptBeside) if (k.earlier) k.store};
 
   /// Every phrase the result holds: live, to be picked, or kept beside.
   List<String> get phrases => [
@@ -284,26 +314,35 @@ const _keptPhrase = 'kept.phrase.';
 /// mode see the entries the move did not reach (a fallback session: every readable entry). Three stated
 /// departures where an entry is there and could not be read: the phrase does not open (every copy is kept),
 /// the app lock stays on, and the node settings make no node live (the app connects to none until the
-/// person chooses). Nothing older and no default is made live over an entry that could not be read.
+/// person chooses). Nothing older and no default is made live over an entry that could not be read. And one
+/// where both copies read (ambra#300): a setting or a record list held twice takes its encrypted copy, read
+/// wherever the released start reads that name; the fallback copy is kept beside as an earlier entry, with
+/// [Notice.earlierEntryKept] (the app lock: on where either copy says on; two phrases: the pick).
 ImportResult applyValueRule(ImportSources s) {
   final out = ImportResult();
   final known = <String>{};
   final fallback = !s.espOpens;
+  // ambra#300: the settings and record lists held twice. Every read below sees the encrypted copy of each,
+  // whether the released start's move would have reached the fallback copy or not.
+  final twice = {for (final n in s.e.keys) if (StoreNames.encryptedFirst(n) && _heldTwice(s, n)) n};
   final visibleR = fallback ? {...s.r} : {for (final x in s.r.entries) if (s.rNotMoved.contains(x.key)) x.key: x.value};
   final espView = fallback ? {...s.r} : {...s.e, for (final x in s.r.entries) if (!s.rNotMoved.contains(x.key)) x.key: x.value};
+  for (final n in twice) {
+    visibleR[n] = espView[n] = s.e[n]!;
+  }
   bool unreadR(String n) => s.rUnread.contains(n);
 
-  // Before the move: the node settings, as R holds them. One of them there and unreadable: none live.
+  // Before the move: the node settings, as R holds them. One of them there and unreadable: none live. One of
+  // them held twice: the encrypted group, whole, so a credential never goes to an origin it was not written
+  // with; each fallback copy that differs is kept beside, the copy held twice as an earlier entry.
   final nodeUnread = StoreNames.nodeGroup.any(unreadR);
+  final nodeRead = StoreNames.nodeGroup.any(twice.contains) ? s.e : s.r;
   for (final n in StoreNames.nodeGroup) {
-    if (s.r[n] != null) {
-      if (nodeUnread) {
-        _beside(out, 'node', n, s.r[n]!, Source.readable);
-      } else {
-        out.current[n] = s.r[n]!;
-      }
+    final live = nodeUnread ? null : nodeRead[n];
+    if (live != null) out.current[n] = live;
+    for (final (v, src) in [(s.r[n], Source.readable), (s.e[n], Source.encrypted)]) {
+      if (v != null && v != live) _beside(out, n, n, v, src, earlier: src == Source.readable && twice.contains(n));
     }
-    if (s.e[n] != null && (nodeUnread || s.e[n] != s.r[n])) _beside(out, 'node', n, s.e[n]!, Source.encrypted);
   }
   if (nodeUnread) out.current[StoreNames.nodeUnread] = '1';
   if (nodeUnread || StoreNames.nodeGroup.any((n) => s.e[n] != null && s.e[n] != s.r[n])) out.notices.add(Notice.nodeSettingsKept);
@@ -312,27 +351,30 @@ ImportResult applyValueRule(ImportSources s) {
   // The encrypted-mode stores after the move.
   _phrase(s, out, espView);
   for (final n in [...StoreNames.afterMoveValues, ...{...s.e.keys, ...s.r.keys, ...s.rUnread}.where((n) => n.startsWith(StoreNames.sitesPrefix))]) {
-    _single(s, out, n, espView);
+    _single(s, out, n, espView, held: twice.contains(n));
     known.add(n);
   }
   known.addAll([StoreNames.phrase, ...StoreNames.afterMoveValues]);
 
-  // The reference currency: a plain read of what the move did not reach.
+  // The reference currency: a plain read of what the move did not reach (held twice: the encrypted copy).
   final rc = visibleR[StoreNames.refCurrency];
   if (rc != null) out.current[StoreNames.refCurrency] = rc;
   for (final (src, map) in [(Source.readable, s.r), (Source.encrypted, s.e)]) {
     final v = map[StoreNames.refCurrency];
-    if (v != null && out.current[StoreNames.refCurrency] != v) _beside(out, StoreNames.refCurrency, StoreNames.refCurrency, v, src);
+    if (v != null && rc != v) {
+      _beside(out, StoreNames.refCurrency, StoreNames.refCurrency, v, src, earlier: src == Source.readable && twice.contains(StoreNames.refCurrency));
+    }
   }
   known.add(StoreNames.refCurrency);
 
   // The six trade lists: what the start's read of each takes is live; every other copy kept.
   for (final e in StoreNames.tradeLists.entries) {
-    _tradeList(s, out, e.key, e.value, visibleR);
+    _tradeList(s, out, e.key, e.value, visibleR, twice);
     known.addAll([e.key, e.value]);
   }
 
-  // The other record stores: plain reads of what the move did not reach, live when they decode; every other
+  // The other record stores: plain reads of what the move did not reach (held twice: the encrypted copy),
+  // live when they decode; the fallback copy of one held twice kept whole as an earlier entry; every other
   // record found again or kept beside.
   for (final name in StoreNames.unseenRecordStores) {
     if (s.rUnread.contains(name) && (fallback || s.rNotMoved.contains(name))) {
@@ -346,6 +388,7 @@ ImportResult applyValueRule(ImportSources s) {
         live[recordId(name, x)] = x;
       }
     }
+    if (twice.contains(name)) _beside(out, name, name, s.r[name]!, Source.readable, earlier: true);
     _sortOthers(out, name, live, [
       if (s.r[name] != null && !(r != null && _decodes(r) && r == s.r[name])) (s.r[name]!, Source.readable),
       if (s.e[name] != null) (s.e[name]!, Source.encrypted),
@@ -371,16 +414,29 @@ ImportResult applyValueRule(ImportSources s) {
   }
   if (out.unread.isNotEmpty) out.notices.add(Notice.partNotRead);
   if (out.foundAgain.isNotEmpty) out.notices.add(Notice.foundOnThisPhone);
+  if (out.keptBeside.any((k) => k.earlier)) out.notices.add(Notice.earlierEntryKept);
   return out;
 }
 
+/// Both of the plugin's stores hold a copy of [name] that reads, and the two differ (ambra#300). A phone whose
+/// encrypted part does not open holds nothing there that reads.
+bool _heldTwice(ImportSources s, String name) => s.espOpens && s.e[name] != null && s.r[name] != null && s.e[name] != s.r[name];
+
 /// Each value kept beside gets a name of its own: `kept.<n>.<name>` (a phrase: `kept.phrase.<n>`, where the
-/// kept phrases are listed), numbered across the whole result.
-void _beside(ImportResult out, String store, String name, String value, Source from, {String? id}) {
+/// kept phrases are listed), numbered across the whole result. [earlier]: an earlier entry ([Kept.earlier]);
+/// each is kept before any other copy of its store, so a copy already kept never hides one.
+void _beside(ImportResult out, String store, String name, String value, Source from, {String? id, bool earlier = false}) {
   final dup = out.keptBeside.any((k) => k.store == store && k.value == value && k.id == id);
   if (dup) return;
   final n = out._next++;
-  out.keptBeside.add(Kept(store: store, name: store == StoreNames.phrase ? '$_keptPhrase$n' : 'kept.$n.$name', value: value, from: from, id: id));
+  out.keptBeside.add(Kept(
+    store: store,
+    name: store == StoreNames.phrase ? '$_keptPhrase$n' : 'kept.$n.$name',
+    value: value,
+    from: from,
+    id: id,
+    earlier: earlier,
+  ));
 }
 
 /// Each record found again gets a name of its own: `found.<n>.<store>`.
@@ -429,9 +485,17 @@ void _phrase(ImportSources s, ImportResult out, Map<String, String> espView) {
   }
 }
 
-/// A value of an encrypted-mode store: [espView]'s; every other copy that differs kept beside. When the
+/// A value of an encrypted-mode store: [espView]'s, every other copy that differs kept beside. When the
 /// readable app-lock entry is there and could not be read, the lock stays on (design §1.6, §8.13).
-void _single(ImportSources s, ImportResult out, String name, Map<String, String> espView) {
+///
+/// [held]: both stores hold a copy and the two differ (ambra#300). [espView] then holds the encrypted one: the
+/// released start's move would put the readable one over it (`checkAndMigrateToEncrypted` does not look at
+/// what is there), and a readable entry of an encrypted-mode store is what an earlier version wrote in a start
+/// where the encrypted part did not open. The copy not live is kept beside as an earlier entry. The app lock
+/// is the one exception: where the two copies differ it is on, the copy that says off kept beside, as it stays
+/// on where its readable entry cannot be read. Where the encrypted part holds nothing under [name],
+/// [espView]'s value is the readable one where the move reaches it, as the released start makes it.
+void _single(ImportSources s, ImportResult out, String name, Map<String, String> espView, {required bool held}) {
   final e = s.e[name], r = s.r[name];
   if (name == StoreNames.lock && s.rUnread.contains(name)) {
     out.current[name] = '1';
@@ -440,10 +504,10 @@ void _single(ImportSources s, ImportResult out, String name, Map<String, String>
     }
     return;
   }
-  final live = espView[name];
+  final live = name == StoreNames.lock && held && (e == '1' || r == '1') ? '1' : espView[name];
   if (live != null) out.current[name] = live;
   for (final (v, src) in [(r, Source.readable), (e, Source.encrypted)]) {
-    if (v != null && v != live) _beside(out, name, name, v, src);
+    if (v != null && v != live) _beside(out, name, name, v, src, earlier: held);
   }
 }
 
@@ -473,7 +537,14 @@ void _sortOthers(ImportResult out, String store, Map<String, Map<String, dynamic
 /// that is there and could not be read is a read that throws: the released code then adopts the plain file
 /// too). A list in R that does not decode is not adopted (reported damaged there): nothing live. Every other
 /// copy is kept beside a live record of its id, or found again.
-void _tradeList(ImportSources s, ImportResult out, String list, String legacy, Map<String, String> visibleR) {
+///
+/// The list or its earlier single record held twice ([twice], ambra#300): [visibleR] holds the encrypted
+/// copy, so that is what is read, the plain file not taken over it; the fallback copy is kept whole as an
+/// earlier entry, and its records are sorted with the rest.
+void _tradeList(ImportSources s, ImportResult out, String list, String legacy, Map<String, String> visibleR, Set<String> twice) {
+  for (final n in [list, legacy]) {
+    if (twice.contains(n)) _beside(out, list, n, s.r[n]!, Source.readable, earlier: true);
+  }
   final r = visibleR[list], m = s.m[list];
   final rHolds = r != null && r.isNotEmpty;
   final rUnreadHere = s.rUnread.contains(list) && (!s.espOpens || s.rNotMoved.contains(list));

@@ -6022,6 +6022,17 @@ class _FoundTradesNoticeState extends State<_FoundTradesNotice> {
   @override
   void initState() {
     super.initState();
+    _load();
+    foundOnThisPhoneClosed.addListener(_load);
+  }
+
+  @override
+  void dispose() {
+    foundOnThisPhoneClosed.removeListener(_load);
+    super.dispose();
+  }
+
+  void _load() {
     foundCards().then((c) {
       if (mounted) setState(() => _count = c.keys.where((k) => k.$1 != 'ambra.dex.receipts').length);
     }, onError: (_) {});
@@ -6039,7 +6050,7 @@ class _FoundTradesNoticeState extends State<_FoundTradesNotice> {
           const SizedBox(height: 10),
           SecondaryButton(
             label: 'Review',
-            onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const FoundAgainScreen())),
+            onPressed: () => openFoundOnThisPhone(context),
           ),
         ]),
       ),
