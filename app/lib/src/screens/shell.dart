@@ -81,6 +81,9 @@ import 'kept_phrases_screen.dart';
 
 /// How often Balance, while in front, reads the chain again: about one block of the network.
 const kChainReadEvery = Duration(seconds: 60);
+
+/// How often Receive, while in front, looks for a payment on the Bitcoin chain to the address shown.
+const kReceiveScanEvery = Duration(seconds: 30);
 class Shell extends StatefulWidget {
   const Shell({super.key});
   @override
@@ -453,6 +456,7 @@ class _BalanceTabState extends State<BalanceTab> {
 
   Future<void> _refresh() async {
     final gen = StakeHoldings.instance.generation;
+    final btcGen = BtcState.instance.generation; // of the wallet the phrase below is read for
     if (mounted) setState(() => _error = null);
     PriceService.instance.refreshPrices();
     try {
@@ -483,11 +487,11 @@ class _BalanceTabState extends State<BalanceTab> {
       final s = await core.syncWallet(mnemonic: m, esploraUrl: Backend.esplora);
       final btc = await btcF;
       final amp = await ampF;
-      if (StakeHoldings.instance.generation != gen) return;
+      if (StakeHoldings.instance.generation != gen || BtcState.instance.generation != btcGen) return;
       WalletCache.saveBalances(s.balances); // persist for the next launch
       if (btc != null) WalletCache.saveBtc(btc.balanceSats); // persist last-known BTC
       // Feed both chains' indices into the shared cross-chain receive cycling.
-      BtcState.instance.observe(btc: btc, seqNext: s.nextIndex);
+      BtcState.instance.observe(btc: btc, seqNext: s.nextIndex, generation: btcGen);
       // Read again only when the sync found an asset the read above did not name a node for.
       final named = {for (final b in lnBalances) b.assetId};
       if (s.balances.any((b) => !named.contains(b.assetId))) unawaited(_refreshLn(m, s.balances, gen: gen));
@@ -2284,7 +2288,7 @@ class ReceiveTab extends StatefulWidget {
   State<ReceiveTab> createState() => _ReceiveTabState();
 }
 
-class _ReceiveTabState extends State<ReceiveTab> {
+class _ReceiveTabState extends State<ReceiveTab> with WidgetsBindingObserver {
   int _index = 0;
   bool _confidential = false;
   String? _address;
@@ -2335,6 +2339,9 @@ class _ReceiveTabState extends State<ReceiveTab> {
   final _watch = ReceiveWatch();
   Timer? _watchTimer;
   bool _watchReading = false;
+  Timer? _scanTimer;
+  bool _scanning = false;
+  AppLifecycleState? _lifecycle; // null until the platform has said
   // What the optional amount is in: 'BTC', or an asset the operator receives in over Lightning.
   String _recvAsset = 'BTC';
   String _codeAsset = 'BTC';
@@ -2362,19 +2369,27 @@ class _ReceiveTabState extends State<ReceiveTab> {
     _chanAt = LeafService.instance.channelsVersion;
     PaymentNameService.instance.addListener(_onName);
     PaymentNameService.instance.receiveIndex = () => _codeIndex ?? _index;
+    _lifecycle = WidgetsBinding.instance.lifecycleState;
+    WidgetsBinding.instance.addObserver(this);
+    WalletRepository.instance.addListener(_scanGate);
     _load();
     unawaited(_restoreCode().whenComplete(_onLeaves));
-    if (widget.isActive) _watchStart();
+    _scanGate();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _lifecycle = state;
+    _scanGate();
   }
 
   @override
   void didUpdateWidget(ReceiveTab oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.isActive && !oldWidget.isActive) _watchStart();
+    _scanGate();
     if (!widget.isActive && oldWidget.isActive) {
       // Leaving Receive closes More options and turns Show full code, Confidential and Receive a
       // restricted asset off again.
-      _watchStop();
       setState(() {
         _more = false;
         _restricted = false;
@@ -2382,6 +2397,52 @@ class _ReceiveTabState extends State<ReceiveTab> {
         _conf = false;
         _confAddr = null;
       });
+    }
+  }
+
+  /// The chain is read only while Receive is the tab in front, the wallet unlocked and the app
+  /// resumed. A locked wallet keeps the Shell mounted, and a timer runs on whatever is drawn.
+  bool get _mayScan =>
+      mounted &&
+      widget.isActive &&
+      WalletRepository.instance.unlocked &&
+      (_lifecycle == null || _lifecycle == AppLifecycleState.resumed);
+
+  /// Reads the Bitcoin chain at once and every [kReceiveScanEvery] while [_mayScan], in both
+  /// modes: a payment to the address shown moves the unified index past it ([_onUnified]),
+  /// without Balance having to be opened. Stops at once when it no longer may.
+  void _scanGate() {
+    if (!_mayScan) {
+      _scanTimer?.cancel();
+      _scanTimer = null;
+      _watchStop();
+    } else {
+      if (_scanTimer == null) {
+        _scanTimer = Timer.periodic(kReceiveScanEvery, (_) => unawaited(_scanChain()));
+        unawaited(_scanChain());
+      }
+      if (_watchTimer == null && !DevMode.instance.on) {
+        _watchStart();
+      }
+    }
+  }
+
+  Future<void> _scanChain() async {
+    if (!_mayScan || _scanning) return;
+    _scanning = true;
+    try {
+      final wallet = walletGeneration;
+      bool current() => _mayScan && wallet == walletGeneration;
+      await BtcState.instance.rescan(() async {
+        final m = await WalletRepository.instance.readMnemonic();
+        if (m == null || !current()) return null;
+        final chain = await core.btcSync(mnemonic: m, t4Api: Backend.testnet4);
+        return current() ? chain : null;
+      });
+    } catch (e) {
+      debugPrint('[ambra-receive] the Bitcoin chain not read: $e');
+    } finally {
+      _scanning = false;
     }
   }
 
@@ -2393,12 +2454,13 @@ class _ReceiveTabState extends State<ReceiveTab> {
   Set<String> _receiveNodeAssets = {};
   DateTime? _lastChannelSample;
 
-  Future<Map<String, ReceiveFigure>> _figures() async {
+  Future<Map<String, ReceiveFigure>?> _figures(bool Function() current) async {
     final l = LeafService.instance, ark = ArkBtcService.instance;
     final chain = {
       for (final b in await WalletCache.loadBalances() ?? const <core.AssetBalance>[])
         b.assetId: BigInt.tryParse(b.atoms) ?? BigInt.zero,
     };
+    if (!current()) return null;
     // Read the same OWN channels as Balance, including assets held only there.
     // If the status cannot be read, skip this sample rather than mistake an
     // unknown channel balance for zero and report its later return as income.
@@ -2407,11 +2469,14 @@ class _ReceiveTabState extends State<ReceiveTab> {
       final assets = {...SeqAssets.resolvedIds, ...chain.keys};
       if (_receiveNodes == null || !_receiveNodeAssets.containsAll(assets)) {
         final mnemonic = await WalletRepository.instance.readMnemonic();
+        if (!current()) return null;
         if (mnemonic == null) throw StateError('Wallet is not open');
         _receiveNodes = lnkeys.ownNodeKeysFor(mnemonic, assets);
         _receiveNodeAssets = assets;
       }
+      if (!current()) return null;
       final status = await LightningService.instance.getStatus(nodes: _receiveNodes!);
+      if (!current()) return null;
       channels = ((status.raw['channels'] as List?) ?? const []).whereType<Map>()
           .where((c) => '${c['node_key'] ?? ''}'.isNotEmpty).toList();
     }
@@ -2429,6 +2494,7 @@ class _ReceiveTabState extends State<ReceiveTab> {
       'BTC': legLiquidity(channels, RailTarget.btc()).balance + moves.closing('BTC', channels),
     };
     final btcChain = BigInt.tryParse(await WalletCache.loadBtc() ?? '') ?? BigInt.zero;
+    if (!current()) return null;
     return receiveFigures(
       onchain: {for (final id in ids) id: l.onchainLessBoards(id, chain[id] ?? BigInt.zero), 'BTC': btcChain},
       held: {...leaves, 'BTC': ark.held},
@@ -2454,7 +2520,8 @@ class _ReceiveTabState extends State<ReceiveTab> {
   }
 
   Future<void> _watchTick() async {
-    if (!mounted || !widget.isActive || DevMode.instance.on || _watchReading) return;
+    if (!_mayScan || DevMode.instance.on || _watchReading) return;
+    final wallet = walletGeneration;
     // Sample all rails together: combining fresh chain balances with stale
     // channel balances could report an internal channel move as a payment.
     if (LightningService.instance.configured) {
@@ -2467,8 +2534,9 @@ class _ReceiveTabState extends State<ReceiveTab> {
     }
     _watchReading = true;
     try {
-      final snap = await _figures();
-      if (!mounted || !widget.isActive) return;
+      bool current() => _mayScan && wallet == walletGeneration;
+      final snap = await _figures(current);
+      if (snap == null || !current()) return;
       final before = _watch.state;
       _watch.watching ? _watch.update(snap) : _watch.start(snap);
       if (_watch.state != before) setState(() {});
@@ -2832,6 +2900,8 @@ class _ReceiveTabState extends State<ReceiveTab> {
     final next = BtcState.instance.unifiedNext;
     if (next > _index && mounted) {
       setState(() => _index = next);
+      // Kept, so a code drawn after a restart starts past the paid address too.
+      unawaited(LeafService.scanNext());
       _load();
       if (_conf) unawaited(_drawConf());
       _onLeaves();
@@ -2847,6 +2917,9 @@ class _ReceiveTabState extends State<ReceiveTab> {
     PaymentNameService.instance.removeListener(_onName);
     PaymentNameService.instance.receiveIndex = () => BtcState.instance.unifiedNext;
     _watchTimer?.cancel();
+    _scanTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    WalletRepository.instance.removeListener(_scanGate);
     _invWatch++;
     _amountDebounce?.cancel();
     _btcAmount.dispose();

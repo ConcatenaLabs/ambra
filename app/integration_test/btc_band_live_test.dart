@@ -175,8 +175,9 @@ void main() {
     note('waiting for the faucet\'s coin to confirm; the band\'s resting level is $cap sat');
     var held = BigInt.zero;
     for (var i = 0; i < 360; i++) {
+      final generation = BtcState.instance.generation;
       final b = await core.btcSync(mnemonic: m, t4Api: Backend.testnet4);
-      BtcState.instance.observe(btc: b);
+      BtcState.instance.observe(btc: b, generation: generation);
       await ark.autoBoard();
       held = ark.held;
       if (ark.boardsMade > 0 || ark.held > BigInt.zero) break;

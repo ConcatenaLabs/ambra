@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import 'close_destinations.dart';
@@ -34,6 +36,9 @@ class LightningService extends ChangeNotifier {
 
   SeqlnSigner? _signer; // asset hub signer
   SeqlnSigner? _signerBtc; // BTC hub signer — the pure-LN rail's second leg
+
+  /// Counts [stop]s: a connect begun before one registers nothing after it.
+  int _gen = 0;
 
   /// idle | unconfigured | connecting | handshaking | authenticated | node_id |
   /// ready | closed | error. Tracks the ASSET hub signer (the primary).
@@ -102,8 +107,10 @@ class LightningService extends ChangeNotifier {
   /// web wallet presents the SAME identity (cross-client recovery). Idempotent per node; non-fatal.
   Future<void> _startHub(String node, String wsUrl, String hostPubkeyHex, String mnemonic) async {
     final isBtc = node == 'btc';
+    final gen = _gen;
     if (isBtc ? (_signerBtc != null && _connectedBtc) : (_signer != null && connected)) return; // already serving
     if (!isBtc) _set('connecting', 'starting on-device signer');
+    SeqlnSigner? made;
     try {
       final id = keys.lnDeriveNode(mnemonic, node);
       final hostPub = _hexBytes(hostPubkeyHex);
@@ -112,12 +119,14 @@ class LightningService extends ChangeNotifier {
       final ov = Backend.lnDeviceKeyOverride.trim();
       final transportPriv =
           (!isBtc && RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(ov)) ? _hexBytes(ov) : id.transportPrivkey;
-      final signer = SeqlnSigner.fromMnemonic(id.signingSeed)
+      final signer = made = (debugSigner ?? SeqlnSigner.fromMnemonic)(id.signingSeed)
         ..setPolicy(Backend.lnPolicy == 'enforce' ? SeqlnPolicy.enforce : SeqlnPolicy.permissive);
       // The daily payment limit, in the reference unit, at each asset's rate.
       await LnPaymentLimit.instance
           .applyTo(signer, isBtc ? const [LnPaymentLimit.kBtcKey] : SeqAssets.resolvedIds);
+      if (gen != _gen) return; // stopped meanwhile
       signer.onStatus = (st) {
+        if (gen != _gen) return;
         if (isBtc) {
           nodeIdBtc = st.nodeId ?? nodeIdBtc;
           if (st.state == 'closed' || st.state == 'error') {
@@ -137,7 +146,9 @@ class LightningService extends ChangeNotifier {
         _signer = signer;
       }
       await signer.connect(wsUrl: wsUrl, hostStaticPubkey: hostPub, deviceStaticPrivkey: transportPriv);
+      if (gen != _gen) return await _drop(signer);
       final nid = await signer.whenNodeId(timeout: const Duration(seconds: 30));
+      if (gen != _gen) return await _drop(signer);
       if (isBtc) {
         nodeIdBtc = nid;
         _connectedBtc = true;
@@ -148,6 +159,11 @@ class LightningService extends ChangeNotifier {
         _set('ready', 'signer serving');
       }
     } catch (e) {
+      // Stopped meanwhile: the signers and the phase are no longer this attempt's to set.
+      if (gen != _gen) {
+        if (made != null) await _drop(made);
+        return;
+      }
       if (isBtc) {
         _signerBtc = null;
         _connectedBtc = false;
@@ -160,27 +176,30 @@ class LightningService extends ChangeNotifier {
     }
   }
 
-  /// Tear the signer link down (e.g. on wallet lock / removal).
+  /// Tear the signer link down (e.g. on wallet lock / removal). Connects still under way are
+  /// invalidated at once: they register nothing and detach what they made.
   Future<void> stop() async {
-    try {
-      await _signer?.disconnect();
-    } catch (_) {}
-    try {
-      await _signerBtc?.disconnect();
-    } catch (_) {}
+    _gen++;
+    // Everything is let go before the first await, so a connect begun meanwhile keeps its own.
+    final signers = [_signer, _signerBtc, for (final n in _own.values) n.signer].nonNulls.toList();
     _signer = null;
     _signerBtc = null;
     connected = false;
     _connectedBtc = false;
     for (final n in _own.values) {
-      try {
-        await n.signer?.disconnect();
-      } catch (_) {}
       n.signer = null;
       n.connected = false;
     }
     _own.clear();
     _set('idle');
+    await Future.wait(signers.map(_drop));
+  }
+
+  /// Disconnects [signer], never throwing and never waiting on it for long.
+  Future<void> _drop(SeqlnSigner signer) async {
+    try {
+      await signer.disconnect().timeout(const Duration(seconds: 5));
+    } catch (_) {}
   }
 
   // -- LSP HTTP delegates (available even before the signer serves, for status) --
@@ -301,6 +320,17 @@ class LightningService extends ChangeNotifier {
 
   final Map<String, _OwnNode> _own = {};
 
+  /// The connect under way for a node, completed (never with an error) when it ends.
+  final Map<String, Future<void>> _connecting = {};
+
+  /// How a test makes an own node's signer, in place of the native one.
+  @visibleForTesting
+  SeqlnSigner Function(String signingSeed)? debugSigner;
+
+  /// How long a test lets a node take to become ready, in place of [LspClient.waitNodeReady]'s own.
+  @visibleForTesting
+  Duration? debugReadyTimeout;
+
   /// The registry key for this device's OWN hosted node for [asset] (or the BTC node when
   /// [chain] == 'btc'), reconstructable purely from the mnemonic. Used to thread `?nodes=` into
   /// [getStatus] and to name the node in deposit/open/close.
@@ -316,7 +346,14 @@ class LightningService extends ChangeNotifier {
   /// clean message when Lightning is not [configured] (dormant) or the signer cannot come online.
   /// Mirrors seqln.js provisionAndConnect.
   Future<String> connectNode(String mnemonic, {String chain = 'seq', String? asset, void Function()? checkWallet}) async {
-    checkWallet?.call();
+    final gen = _gen;
+    // Asked after every await: the wallet first, so an exchanged one is said as that.
+    void check() {
+      checkWallet?.call();
+      if (gen != _gen) throw Exception('Lightning was stopped; try again.');
+    }
+
+    check();
     if (!configured) throw Exception('Lightning is not enabled on this node.');
     final btc = chain == 'btc';
     if (!btc && (asset == null || asset.isEmpty)) throw Exception('connectNode: an asset id is required.');
@@ -329,41 +366,59 @@ class LightningService extends ChangeNotifier {
       chain: btc ? 'btc' : 'seq',
       label: label,
     );
-    checkWallet?.call();
+    check();
     final nodeKey = node.key.isNotEmpty
         ? node.key
         : (btc ? keys.ownNodeKeyForBtc(mnemonic) : keys.ownNodeKeyForAsset(mnemonic, asset!));
-    final existing = _own[nodeKey];
-    if (existing != null && existing.connected) return nodeKey; // already serving
+    // One attempt per node at a time: a second caller waits for the one under way, then takes its
+    // signer, or makes its own attempt if that one failed. A failure is never shared, so one
+    // caller's [checkWallet] refusal is not another's.
+    while (_connecting[nodeKey] != null) {
+      await _connecting[nodeKey];
+      check();
+    }
+    if (_own[nodeKey]?.connected == true) return nodeKey; // already serving
+    final done = Completer<void>();
+    _connecting[nodeKey] = done.future;
+    try {
+      await _attachOwn(nodeKey, node, id, btc: btc, asset: asset, label: label, check: check);
+    } finally {
+      _connecting.remove(nodeKey);
+      done.complete();
+    }
+    return nodeKey;
+  }
+
+  /// Brings [nodeKey]'s device signer online, then waits for the node. The signer comes first: a
+  /// freshly provisioned keyless node does not finish starting until its signer is attached
+  /// (seqln.js provisionAndConnect).
+  Future<void> _attachOwn(String nodeKey, ProvisionedNode node, keys.LnNodeKeys id,
+      {required bool btc, required String? asset, required String label, required void Function() check}) async {
     final wsPath = node.publicWsPath;
     final hostPub = node.hostPubkey;
     if (wsPath == null || wsPath.isEmpty || hostPub == null || hostPub.isEmpty) {
       throw Exception('Your Lightning node is still preparing; try again in a moment.');
     }
-    // A freshly provisioned node boots + rescans before its RPC answers; wait (bounded) so the
-    // first use after connect never hits a "node not ready" error.
-    try {
-      await LspClient.waitNodeReady(nodeKey);
-    } catch (_) {/* the signer connect below surfaces a link error if it truly isn't up */}
-    checkWallet?.call();
     final wsUrl = _wsBaseFor() + wsPath;
     // The node's LN identity comes from the per-node DERIVED signing seed (id.signingSeed), NOT the raw
     // mnemonic — so each own node has a distinct node_id and a seed imported into the web wallet presents
-    // the same identity (cross-client recovery). id was derived above for this asset/BTC node.
-    final signer = SeqlnSigner.fromMnemonic(id.signingSeed)
+    // the same identity (cross-client recovery).
+    final signer = (debugSigner ?? SeqlnSigner.fromMnemonic)(id.signingSeed)
       ..setPolicy(Backend.lnPolicy == 'enforce' ? SeqlnPolicy.enforce : SeqlnPolicy.permissive);
     // The daily payment limit, in the reference unit, at this node's asset's rate.
     await LnPaymentLimit.instance.applyTo(signer, [btc ? LnPaymentLimit.kBtcKey : asset!]);
+    check();
     // The wallet's own close destinations this node may already be closing to: the device keeps
     // none across a start.
-    checkWallet?.call();
     final destinations = await CloseDestinations.forNode(nodeKey);
-    checkWallet?.call();
+    check();
     for (final hex in destinations) {
       try {
         signer.approveCloseDestination(_hexBytes(hex));
       } catch (_) {}
     }
+    Exception offline(Object e) => Exception(
+        'Could not bring your device signer online for your $label Lightning node: ${e.toString().replaceFirst('Exception: ', '')}');
     final own = _own[nodeKey] = _OwnNode();
     signer.onStatus = (st) {
       own.nodeId = st.nodeId ?? own.nodeId;
@@ -374,24 +429,42 @@ class LightningService extends ChangeNotifier {
     };
     own.signer = signer;
     try {
-      await signer.connect(
-        wsUrl: wsUrl,
-        hostStaticPubkey: _hexBytes(hostPub),
-        deviceStaticPrivkey: id.transportPrivkey,
-      );
-      checkWallet?.call();
-      own.nodeId = await signer.whenNodeId(timeout: const Duration(seconds: 30));
-      checkWallet?.call();
+      try {
+        await signer.connect(
+          wsUrl: wsUrl,
+          hostStaticPubkey: _hexBytes(hostPub),
+          deviceStaticPrivkey: id.transportPrivkey,
+        );
+      } catch (e) {
+        check();
+        throw offline(e);
+      }
+      check();
+      try {
+        own.nodeId = await signer.whenNodeId(timeout: const Duration(seconds: 30));
+      } catch (e) {
+        check();
+        throw offline(e);
+      }
+      check();
+      // A freshly provisioned node boots + rescans before its RPC answers; wait (bounded) so the
+      // first use after connect never hits a "node not ready" error. [check] is asked at every
+      // poll, so a wallet exchanged meanwhile ends the wait. A node that never gets ready fails
+      // the connect, so no later caller takes it for a serving one.
+      await LspClient.waitNodeReady(nodeKey,
+          onProgress: check, timeout: debugReadyTimeout ?? const Duration(minutes: 3));
+      check();
+      // The link dropped while the node was starting.
+      if (!identical(_own[nodeKey], own) || own.signer == null) throw offline('the link closed');
       own.connected = true;
       notifyListeners();
-    } catch (e) {
-      await signer.disconnect();
+    } catch (_) {
       own.signer = null;
       own.connected = false;
-      throw Exception(
-          'Could not bring your device signer online for your $label Lightning node: ${e.toString().replaceFirst('Exception: ', '')}');
+      if (identical(_own[nodeKey], own)) _own.remove(nodeKey);
+      await _drop(signer);
+      rethrow;
     }
-    return nodeKey;
   }
 
   /// Let the OWN node [nodeKey]'s next cooperative close pay this side's balance to [scriptHex], a

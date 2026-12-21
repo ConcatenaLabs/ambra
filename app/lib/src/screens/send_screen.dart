@@ -419,6 +419,7 @@ class _SendTabState extends State<SendTab> {
   Future<void> _load() async {
     final read = ++_chainRead;
     final walletGeneration = _walletGeneration;
+    final btcGen = BtcState.instance.generation; // of the wallet the phrase below is read for
     try {
       final test = sendSyncForTest;
       if (test != null) {
@@ -457,8 +458,9 @@ class _SendTabState extends State<SendTab> {
       final amp = await ampF;
       final lnCh = await _ownChannels(m, s.balances);
       if (!mounted || read != _chainRead || walletGeneration != _walletGeneration) return;
+      if (BtcState.instance.generation != btcGen) return;
       WalletCache.saveBalances(s.balances); // keep the shared cache fresh
-      if (btc != null) BtcState.instance.observe(btc: btc, seqNext: s.nextIndex);
+      if (btc != null) BtcState.instance.observe(btc: btc, seqNext: s.nextIndex, generation: btcGen);
       if (!mounted) return;
       setState(() {
         _error = null; // a successful load clears any earlier (transient) error

@@ -7,7 +7,9 @@
 // lost keystore looks for it).
 
 import 'ark_btc_service.dart';
+import 'btc_state.dart';
 import 'leaf_service.dart';
+import 'lightning_service.dart';
 import 'openamp_service.dart';
 import 'payment_name_service.dart';
 import 'record_mirror.dart';
@@ -19,6 +21,10 @@ int walletGeneration = 0;
 
 Future<void> forgetOpenWallet() async {
   walletGeneration++;
+  BtcState.instance.reset();
+  // Synchronously bump LightningService's generation before any await so in-flight
+  // node/signer setups for the departing wallet abort immediately.
+  final lnStop = LightningService.instance.stop();
   OpenAmpService.instance.forget();
   StakeHoldings.instance.clear();
   try {
@@ -26,6 +32,9 @@ Future<void> forgetOpenWallet() async {
   } catch (_) {}
   try {
     ArkBtcService.instance.stop();
+  } catch (_) {}
+  try {
+    await lnStop;
   } catch (_) {}
   try {
     PaymentNameService.instance.stop();
