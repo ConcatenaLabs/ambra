@@ -169,7 +169,7 @@ class StandIn {
 }
 
 UserTradeEngine engine(StandIn s, String pay, String receive,
-    {bool btc = true, BtcLightning? withBtc, Future<BigInt> Function()? btcAtAddress, void Function(BigInt)? btcMove}) {
+    {bool btc = true, BtcLightning? withBtc, Future<BigInt> Function()? btcAtAddress, void Function(BigInt)? btcMove, int? firmMs, int? readMs}) {
   final fb = withBtc ?? FakeBtc(s);
   return UserTradeEngine(UserTradeDeps(
     run: s.run,
@@ -194,6 +194,9 @@ UserTradeEngine engine(StandIn s, String pay, String receive,
     btcAtAddress: btcAtAddress,
     btcMove: btcMove,
     btcMoveBlocks: () => 2,
+    quoteFirmMs: firmMs,
+    btcOnlyFirmMs: firmMs,
+    quoteReadMs: readMs,
   ));
 }
 

@@ -1674,6 +1674,8 @@ class UserTradeEngine {
     }
     if (e.source == 'leaf-resting') return _firmResting(e, pay, receive, limit, size.receive);
     if (e.source == 'btc-gateway') {
+      // The entries of the desk's quotes read again, by level: the terms held to one carry it.
+      final fresh = <BtcLevel, BookEntry>{};
       final t = await _btcT.firm(
         maker: e.maker,
         rateNum: e.rateNum,
@@ -1684,21 +1686,26 @@ class UserTradeEngine {
         pay: amount,
         have: have,
         first: size.receive,
-        // The desk's quotes read again, once for each desk in a price and only within its time.
+        // The desk's quotes read again, once for each desk in a price and only within its time: a
+        // desk that does not answer by then is given up on, so its offer is let go of at once.
         refresh: () async {
-          bool late() => until != null && DateTime.now().millisecondsSinceEpoch >= until;
+          // Wall-clock time, as [until] is.
+          int? left() => until == null ? null : until - DateTime.now().millisecondsSinceEpoch;
           final maker = e.maker;
-          if (maker == null || late() || !(refreshedDesks?.add(maker) ?? true)) return null;
-          final q = await d.fetchJson('$maker/v1/quotes');
-          if (late()) return null;
-          return [
-            for (final x in makerEntries(maker, (q['quotes'] as List?) ?? const [], pay: pay, receive: receive))
-              (rateNum: x.rateNum, rateDen: x.rateDen, minReceive: x.minReceive, maxReceive: x.maxReceive),
-          ];
+          final ms = left();
+          if (maker == null || (ms != null && ms <= 0) || !(refreshedDesks?.add(maker) ?? true)) return null;
+          var read = d.fetchJson('$maker/v1/quotes');
+          if (ms != null) read = read.timeout(Duration(milliseconds: ms));
+          final q = await read;
+          if ((left() ?? 1) <= 0) return null;
+          for (final x in makerEntries(maker, (q['quotes'] as List?) ?? const [], pay: pay, receive: receive)) {
+            fresh[(rateNum: x.rateNum, rateDen: x.rateDen, minReceive: x.minReceive, maxReceive: x.maxReceive)] = x;
+          }
+          return fresh.keys.toList();
         },
       );
       if (t == null) return null;
-      return Candidate(source: e.source, id: e.id, entry: e, receive: t.receive, give: t.give, fees: t.fees, offer: t.offer, btc: t);
+      return Candidate(source: e.source, id: e.id, entry: fresh[t.level] ?? e, receive: t.receive, give: t.give, fees: t.fees, offer: t.offer, btc: t);
     }
     if (e.source == 'leaf-maker') {
       // The next offer of an asset is asked for what the last check added to its price less, so the

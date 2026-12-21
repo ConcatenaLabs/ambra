@@ -166,6 +166,7 @@ class BtcTerms {
     this.routeFee,
     this.routeDelay,
     this.rail,
+    this.level,
   });
   final String dir; // 'sell' | 'buy'
   final BigInt receive, give;
@@ -178,6 +179,9 @@ class BtcTerms {
   /// The wallet's BTC rail the terms were priced on (`ark`, `lightning`, or null when the app
   /// names none): the trade is finished on it, whatever the wallet uses for new trades by then.
   final String? rail;
+
+  /// The level read again that the terms are held to (null: the one they were asked at).
+  final BtcLevel? level;
 }
 
 /// One level of a maker's BTC desk, as its quotes state it now.
@@ -265,24 +269,27 @@ class BtcTrades {
     if (b == null) return null;
     final limit = pay < have ? pay : have;
     var refreshed = false;
+    BtcLevel? level;
     // Whether the desk's levels, read again, price `want` of the pay asset for `size` of the other:
     // then that level is the one held to from here on. A firm offer is never its own price.
+    // Never throws: whatever goes wrong reads as not repriced, so the caller lets go of the offer
+    // and its invoice.
     Future<bool> repriced(BigInt size, BigInt want) async {
       if (refresh == null || refreshed) return false;
       refreshed = true;
-      List<BtcLevel>? levels;
       try {
-        levels = await refresh();
+        for (final l in await refresh() ?? const <BtcLevel>[]) {
+          if (l.rateNum <= BigInt.zero || l.rateDen <= BigInt.zero || l.minReceive < BigInt.zero || l.maxReceive < l.minReceive) continue;
+          if (size >= l.minReceive && size <= l.maxReceive && want <= _ceilDiv(size * l.rateNum, l.rateDen)) {
+            rateNum = l.rateNum;
+            rateDen = l.rateDen;
+            minReceive = l.minReceive > BigInt.zero ? l.minReceive : BigInt.one;
+            level = l;
+            return true;
+          }
+        }
       } catch (e) {
         log('[user trade] btc quotes refresh: $e');
-      }
-      for (final l in levels ?? const <BtcLevel>[]) {
-        if (size >= l.minReceive && size <= l.maxReceive && want <= _ceilDiv(size * l.rateNum, l.rateDen)) {
-          rateNum = l.rateNum;
-          rateDen = l.rateDen;
-          minReceive = l.minReceive;
-          return true;
-        }
       }
       return false;
     }
@@ -367,6 +374,7 @@ class BtcTrades {
           quote: q,
           settle: sc,
           rail: rail,
+          level: level,
         );
       }
       return null;
@@ -446,6 +454,7 @@ class BtcTrades {
         routeFee: fee,
         routeDelay: routeDelay,
         rail: rail,
+        level: level,
       );
     }
     return null;
