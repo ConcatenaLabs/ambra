@@ -724,8 +724,10 @@ class ArkBtcService extends ChangeNotifier {
 
   /// The core's `offboard_fee` for a payment to a Bitcoin address, read. With no coins found to
   /// pay it (`vtxos` 0) the ark cannot make it now, and the fee is only the most it could be.
-  static ArkQuote offboardQuoteOf(Map answer) =>
-      (fee: _quotedFee(answer), payable: ((answer['vtxos'] as num?) ?? 0) > 0);
+  static ArkQuote offboardQuoteOf(Map answer) {
+    final vtxos = answer['vtxos'];
+    return (fee: _quotedFee(answer), payable: vtxos is int && vtxos > 0);
+  }
 
   static BigInt _quotedFee(Map answer) {
     final fee = moveFeeOf(answer);

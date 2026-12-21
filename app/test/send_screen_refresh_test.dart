@@ -70,7 +70,7 @@ void main() {
     await t.ensureVisible(find.byKey(const Key('send-review')));
     await t.tap(find.byKey(const Key('send-review')));
     await t.pumpAndSettle();
-    expect(find.text(DefaultWords.btcUpTo('0')), findsOneWidget);
+    expect(find.text(DefaultWords.noBtcThisWay), findsOneWidget);
     expect(find.byKey(const Key('send-btc-confirm')), findsNothing);
     expect(_InvoiceCore.fundingReads, 0);
     await t.pumpWidget(const SizedBox());

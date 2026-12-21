@@ -52,6 +52,9 @@ bool isMaxPayment(String asset, ({String addr, String amount})? maxFor, String a
 Future<core.WalletSync> Function()? sendSyncForTest;
 @visibleForTesting
 Future<core.BtcBalance> Function()? sendBtcSyncForTest;
+/// The wallet's own Lightning channels, read with [sendSyncForTest].
+@visibleForTesting
+List<Map>? sendLnChannelsForTest;
 
 class SendTab extends StatefulWidget {
   const SendTab({super.key, this.isActive = false});
@@ -429,6 +432,7 @@ class _SendTabState extends State<SendTab> {
         setState(() {
           _btc = btc;
           _balances = s.balances;
+          _lnChannels = sendLnChannelsForTest ?? _lnChannels;
           _largestCoins = largestCoinsOf(s);
           _loading = false;
         });
@@ -1267,8 +1271,9 @@ class _SendTabState extends State<SendTab> {
   /// amount; answers whether it took the payment (or refused it in plain words).
   Future<bool> _maybeArkBtc() async {
     final ark = ArkBtcService.instance;
-    final generation = ark.walletGeneration, wallet = _walletGeneration;
-    bool current() => mounted && generation == ark.walletGeneration && wallet == _walletGeneration;
+    final generation = ark.walletGeneration, wallet = _walletGeneration, asset = _assetId;
+    bool sameWallet() => generation == ark.walletGeneration && wallet == _walletGeneration;
+    bool current() => mounted && sameWallet();
     final raw = _to;
     final inv = bolt11Of(raw);
     final dest = inv ?? raw;
@@ -1277,7 +1282,8 @@ class _SendTabState extends State<SendTab> {
     BigInt? sats;
     if (kind == 'lightning' && btcInvoice) {
       final msat = bolt11AmountMsat(inv);
-      if (msat == null) return false; // an invoice naming no amount: the old path asks for one
+      // An invoice naming no amount, or none above zero: the old path deals with it.
+      if (msat == null || msat <= BigInt.zero) return false;
       // Rounded up, as the ark pays it.
       sats = (msat + BigInt.from(999)) ~/ BigInt.from(1000);
     } else if (kind == 'ark' || (kind == 'onchain' && _isBtc)) {
@@ -1293,7 +1299,9 @@ class _SendTabState extends State<SendTab> {
       if (kind == 'onchain') return false; // an address is paid as before
       // An invoice the wallet's own Lightning holds enough for is paid there, at once.
       if (kind == 'lightning' && LightningService.instance.configured && sats <= _lnAtoms(_btcId)) return false;
-      _snack(DefaultWords.btcUpTo(formatAtoms(ark.spendable.toString(), 8)));
+      _snack(ark.spendable > BigInt.zero
+          ? DefaultWords.btcUpTo(formatAtoms(ark.spendable.toString(), 8))
+          : DefaultWords.noBtcThisWay);
       return true;
     }
     // Like the web wallet's default-mode invoice path: a bare invoice has no
@@ -1304,19 +1312,18 @@ class _SendTabState extends State<SendTab> {
     }
     // The fee is read before the review, which is never shown without it.
     final typed = _amount.text;
-    bool unchanged() => current() && _to == raw && _amount.text == typed;
+    bool unchanged() => current() && _assetId == asset && _to == raw && _amount.text == typed;
     final ArkQuote quote;
     try {
       quote = await ark.quote(kind, dest, sats);
     } catch (e) {
       debugPrint('[ambra-send] no fee for a payment from the ark: $e');
       if (!unchanged()) return true;
-      // An invoice with nothing else to pay it is refused here; anything else goes the other way.
-      if (kind == 'lightning' && !LightningService.instance.configured) {
-        _snack(DefaultWords.couldNotSend);
-        return true;
-      }
-      return false;
+      if (kind == 'onchain') return false; // an address is paid as before
+      // An invoice goes the other way only if the wallet's own Lightning holds enough for it.
+      if (kind == 'lightning' && LightningService.instance.configured && sats <= _lnAtoms(_btcId)) return false;
+      _snack(DefaultWords.couldNotSend);
+      return true;
     }
     if (!unchanged()) return true;
     final fee = quote.fee;
@@ -1325,8 +1332,10 @@ class _SendTabState extends State<SendTab> {
       final chain = BigInt.tryParse(_btc?.balanceSats ?? '');
       if (kind == 'onchain' && (chain == null || chain >= sats)) return false;
       if (kind == 'lightning' && LightningService.instance.configured && sats <= _lnAtoms(_btcId)) return false;
-      final most = ark.spendable > fee ? ark.spendable - fee : BigInt.zero;
-      _snack(most < sats ? DefaultWords.btcUpTo(formatAtoms(most.toString(), 8)) : DefaultWords.couldNotSend);
+      final room = ark.spendable - fee;
+      _snack(room <= BigInt.zero
+          ? DefaultWords.btcFeeShort
+          : (room < sats ? DefaultWords.btcUpTo(formatAtoms(room.toString(), 8)) : DefaultWords.couldNotSend));
       return true;
     }
     final amountStr = formatAtoms(sats.toString(), 8);
@@ -1358,21 +1367,22 @@ class _SendTabState extends State<SendTab> {
         ],
       ),
     );
-    if (ok != true || !mounted || !current()) return true;
+    if (ok != true || !mounted || !unchanged()) return true;
     setState(() => _sendingInTree = true);
     final started = DateTime.now();
     final messenger = ScaffoldMessenger.of(context);
     try {
-      if (!current()) return true;
       // An invoice is held to the fee reviewed.
       final r = kind == 'lightning' ? await ark.payInvoice(dest, maxFee: fee) : await ark.send(dest, sats);
+      // Another wallet is open now: nothing of this payment is said or recorded in it.
+      if (!sameWallet()) return true;
       final secs = DateTime.now().difference(started).inMilliseconds / 1000;
       // An invoice whose payee holds the payment is not paid until they take it: "On its way"
       // until then, followed to its end even after this screen is left.
       final held = kind == 'lightning' && r['state'] != 'complete' && r['payment_hash'] is String ? '${r['payment_hash']}' : null;
       unawaited(_logSent('BTC', sats, 8, kind == 'onchain' ? 'address' : (kind == 'lightning' ? 'lightning' : 'ark'), hash: held));
       if (held != null) unawaited(_followHeld(messenger, held, amountStr, started));
-      if (!mounted) return true;
+      if (!current()) return true;
       _addr.clear();
       _amount.clear();
       messenger.showSnackBar(ambraSnack(held != null
@@ -1380,16 +1390,21 @@ class _SendTabState extends State<SendTab> {
           : (fast ? DefaultWords.sent(amountStr, 'BTC', secs) : DefaultWords.btcSentAfterBlock(amountStr))));
     } catch (e) {
       debugPrint('ark send refused: $e');
-      if (mounted) setState(() => _sendingInTree = false);
+      // Neither another wallet nor an edited form is paid another way, or quoted again.
+      if (!current()) return true;
+      setState(() => _sendingInTree = false);
+      if (!unchanged()) {
+        _snack(DefaultWords.couldNotSend);
+        return true;
+      }
       if (kind == 'lightning' && ArkBtcService.feeRefused(e)) {
-        if (!current()) return true;
         _snack(DefaultWords.feeChanged);
         return _maybeArkBtc();
       }
       // Never worse than before: an invoice or an address the ark could not pay goes the
       // way it always went; an ark address has no other way.
       if (kind != 'ark') return false;
-      if (mounted) _snack(DefaultWords.couldNotSend);
+      _snack(DefaultWords.couldNotSend);
     } finally {
       if (mounted) setState(() => _sendingInTree = false);
     }
@@ -1400,10 +1415,14 @@ class _SendTabState extends State<SendTab> {
   /// A payment out of the ark its payee holds, followed until they take it ("Sent …") or it
   /// comes back ("Not paid …", the BTC in the balance again); History follows it too.
   Future<void> _followHeld(ScaffoldMessengerState messenger, String hash, String amountStr, DateTime started) async {
+    final generation = ArkBtcService.instance.walletGeneration;
     final out = await ArkBtcService.instance.payOutcome(hash);
     debugPrint('[ambra-ark] held payment $hash: $out');
-    if (out == 'pending') return;
-    await WalletCache.settleHeld(hash, paid: out == 'complete');
+    // The outcome read after a wallet switch is not this payment's.
+    bool stillSame() => generation == ArkBtcService.instance.walletGeneration;
+    if (out == 'pending' || !stillSame()) return;
+    await WalletCache.settleHeld(hash, paid: out == 'complete', stillValid: stillSame);
+    if (!stillSame()) return;
     final secs = DateTime.now().difference(started).inMilliseconds / 1000;
     messenger.showSnackBar(ambraSnack(out == 'complete' ? DefaultWords.sent(amountStr, 'BTC', secs) : DefaultWords.payCameBack));
     if (mounted) _load();
