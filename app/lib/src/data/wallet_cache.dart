@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
@@ -6,7 +7,8 @@ import '../rust/api.dart' as core;
 
 /// Caches the last-known balances and history on disk so the UI shows them
 /// instantly on launch (outdated, but not a blank loading screen) and then
-/// refreshes in the background. Single-wallet, so the keys are not per-mnemonic.
+/// refreshes in the background. The transaction list is kept under its wallet's tag; the other
+/// keys are for the one open wallet, and are cleared when it changes.
 class WalletCache {
   WalletCache._();
   static const _kBalances = 'ambra.cache.balances';
@@ -44,10 +46,31 @@ class WalletCache {
     }
   }
 
-  static Future<void> saveTxs(List<core.TxRow> txs) async {
+  static Future<void>? _txTail;
+
+  /// Runs the writes and the clearing of the kept transactions one at a time.
+  static Future<void> _txInTurn(Future<void> Function() act) {
+    final before = _txTail;
+    final done = () async {
+      if (before != null) await before;
+      await act();
+    }();
+    late final Future<void> tail;
+    tail = done.then<void>((_) {}, onError: (Object _) {}).whenComplete(() {
+      if (identical(_txTail, tail)) _txTail = null;
+    });
+    _txTail = tail;
+    return done;
+  }
+
+  /// Keeps [txs] for the wallet [tag], unless [current] says by the time of the write that
+  /// the wallet is no longer the open one.
+  static Future<void> saveTxs(String tag, List<core.TxRow> txs, {required FutureOr<bool> Function() current}) =>
+      _txInTurn(() async {
     final p = await SharedPreferences.getInstance();
+    if (!await current()) return;
     await p.setString(
-      _kTxs,
+      '$_kTxs.$tag',
       jsonEncode(txs.map((t) => {
             'id': t.txid,
             'h': t.height,
@@ -58,11 +81,11 @@ class WalletCache {
             'd': t.deltas.map((d) => {'a': d.assetId, 'v': d.atoms}).toList(),
           }).toList()),
     );
-  }
+  });
 
-  static Future<List<core.TxRow>?> loadTxs() async {
+  static Future<List<core.TxRow>?> loadTxs(String tag) async {
     final p = await SharedPreferences.getInstance();
-    final s = p.getString(_kTxs);
+    final s = p.getString('$_kTxs.$tag');
     if (s == null) return null;
     try {
       return (jsonDecode(s) as List)
@@ -249,7 +272,12 @@ class WalletCache {
   static Future<void> clear() async {
     final p = await SharedPreferences.getInstance();
     await p.remove(_kBalances);
-    await p.remove(_kTxs);
+    // Every wallet's list, and the one once kept under no tag.
+    await _txInTurn(() async {
+      for (final k in p.getKeys().where((k) => k == _kTxs || k.startsWith('$_kTxs.')).toList()) {
+        await p.remove(k);
+      }
+    });
     await p.remove(_kBtc);
     await p.remove(_kOampXfers);
     await p.remove(_kLnHistory);

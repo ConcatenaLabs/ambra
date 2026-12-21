@@ -11,6 +11,7 @@ import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'dart:ui' show AppLifecycleState;
 import 'package:flutter/services.dart';
 import 'app_store.dart';
+import 'hidden_assets.dart' show HiddenAssets;
 import 'package:ambra_secret_store/ambra_secret_store.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
@@ -243,6 +244,8 @@ class LeafService extends ChangeNotifier {
         joined = false;
       }
     }
+    // No leaf wallet is held for this phrase: nothing last read of one stands.
+    if (!joined && lastError == null && openingGen == _gen) await _dropSnapshot(m);
     try {
       operator = await savedOperator();
     } on StoreUnreadable catch (e) {
@@ -540,11 +543,13 @@ class LeafService extends ChangeNotifier {
       return _historySoon(_asking > 0 ? historyGap : historyBusy);
     }
     Object? v;
+    final generation = _gen;
     try {
       v = await run('restore_history', {'budget_ms': historySlice.inMilliseconds});
     } catch (e) {
       debugPrint('[leaves] history slice: $e');
     }
+    if (generation != _gen) return;
     if (v is! Map) return _historySoon(historyIdle);
     final left = (v['left'] as num?)?.toInt() ?? 0;
     // A library without slices answers a whole step and no `ms`: its syncs carry the history.
@@ -616,6 +621,7 @@ class LeafService extends ChangeNotifier {
     _historyTimer?.cancel();
     _historyTimer = null;
     _gen++;
+    _boardsRead = false;
     _starting = null;
     _needsReopen = false;
     _commandTail = null;
@@ -640,6 +646,10 @@ class LeafService extends ChangeNotifier {
     joined = false;
     operator = null;
     balance = null;
+    _snapshot = null;
+    _snapshotOperator = null;
+    boardTxids = {};
+    _boardsRead = false;
     coins = const [];
     participations = const [];
     schedule = null;
@@ -796,7 +806,7 @@ class LeafService extends ChangeNotifier {
     final readAt = _boardReadAt;
     if (handed || readAt == null || DateTime.now().difference(readAt) >= boardRead) {
       try {
-        balance = await run('balance') as Map<String, dynamic>?;
+        await _readBalance();
         _boardReadAt = DateTime.now();
       } catch (_) {}
     }
@@ -971,40 +981,76 @@ class LeafService extends ChangeNotifier {
 
   static const _kBoardTxids = 'ambra.leaves.boardTxids';
 
-  /// The transactions of the wallet's own boards: a move within the wallet, which History's
-  /// default mode does not list as a payment.
+  /// The transactions of the open wallet's own boards: a move within the wallet, which
+  /// History's default mode does not list as a payment.
   Set<String> boardTxids = {};
   bool _boardsRead = false;
 
-  /// [run], keeping the transaction of each board it makes ([boardTxids]).
+  /// [run], refusing the answer of a wallet closed meanwhile ([bringIn], the automatic board).
   Future<dynamic> _runKeepingBoards(String command, [Map<String, dynamic> args = const {}]) async {
     final generation = _gen;
     final r = await run(command, args);
     if (generation != _gen) throw const chain.BringRefusal('wallet-changed');
-    if (command == 'board' && r is Map && r['txid'] is String) await _keepBoards({r['txid'] as String});
     return r;
   }
 
-  Future<void> _keepBoards(Set<String> txids) async {
+  /// The board transactions kept for the wallet of [mnemonic]: read without the leaf wallet,
+  /// so History knows them from its first list.
+  Future<Set<String>> loadBoardTxids(String mnemonic) async {
     final p = await SharedPreferences.getInstance();
-    final had = (p.getStringList(_kBoardTxids) ?? const []).toSet();
-    boardTxids = {...had, ...boardTxids, ...txids};
-    if (boardTxids.length != had.length) await p.setStringList(_kBoardTxids, boardTxids.toList());
+    final key = '$_kBoardTxids.${HiddenAssets.fingerprintOf(mnemonic)}';
+    // A list once kept for no wallet in particular names no owner: dropped, never taken as
+    // this wallet's. Each wallet's own boards are read again from its operator.
+    if (p.containsKey(_kBoardTxids)) await p.remove(_kBoardTxids);
+    return (p.getStringList(key) ?? const []).toSet();
+  }
+
+  /// Keeps [txids] as boards of the wallet [tag], asked for at [generation]. An answer for a
+  /// wallet closed since changes nothing, in memory or on disk.
+  Future<void> _keepBoards(int generation, String tag, Set<String> txids) async {
+    if (generation != _gen) return;
+    try {
+      final all = await _keptInTurn(() async {
+        final p = await SharedPreferences.getInstance();
+        if (generation != _gen) return null;
+        final key = '$_kBoardTxids.$tag';
+        final had = (p.getStringList(key) ?? const []).toSet();
+        final all = {...had, ...txids};
+        if (all.length != had.length) await p.setStringList(key, all.toList());
+        return all;
+      });
+      if (all == null || generation != _gen || boardTxids.containsAll(all)) return;
+      boardTxids = {...boardTxids, ...all};
+      notifyListeners();
+    } catch (e) {
+      debugPrint('[leaves] board not kept: $e');
+    }
   }
 
   /// The wallet's board transactions, those it made before it kept them read once from the
   /// operator (`boards`: each board's status names its transaction).
   Future<Set<String>> boardTransactions() async {
-    await _keepBoards(const {});
+    final gen = _gen;
+    final m = await WalletRepository.instance.readMnemonic();
+    if (m == null || gen != _gen) return const {};
+    final tag = HiddenAssets.fingerprintOf(m);
+    // Another phrase is already written while this leaf wallet is still the open one: neither
+    // is read as the other's.
+    final session = _sessionMnemonic;
+    if (session != null && HiddenAssets.fingerprintOf(session) != tag) return const {};
+    await loadBoardTxids(m);
+    await _keepBoards(gen, tag, const {});
+    if (gen != _gen) return const {};
     if (_boardsRead || !open) return boardTxids;
     try {
       final bs = await run('boards');
+      if (gen != _gen) return const {};
       _boardsRead = true;
-      await _keepBoards(boardTxidsOf(bs));
+      await _keepBoards(gen, tag, boardTxidsOf(bs));
     } catch (e) {
       debugPrint('[leaves] boards not read: $e');
     }
-    return boardTxids;
+    return gen == _gen ? boardTxids : const {};
   }
 
   /// Logs why the automatic board did nothing, once per reason.
@@ -1193,6 +1239,7 @@ class LeafService extends ChangeNotifier {
       await AppStore.instance.write(_kOperator, jsonEncode(op.toJson()));
       await AppStore.instance.write(_kNodePassword, nodePassword);
       operator = op;
+      if (_snapshotOperator != op.server) _snapshot = null;
       joined = true;
       open = true;
       lastError = null;
@@ -1241,6 +1288,9 @@ class LeafService extends ChangeNotifier {
     if (!open) throw LeafRefusal('refused', 'the leaf wallet is not open');
     _running++;
     final t0 = DateTime.now();
+    final gen = _gen;
+    final mnemonic = _sessionMnemonic;
+    final operatorServer = operator?.server;
     try {
       final out = jsonDecode(await _nativeCommand(command, jsonEncode(args), cancelled: cancelled));
       // A command over ten seconds says where its time went (the library's own costs), so a slow
@@ -1253,6 +1303,17 @@ class LeafService extends ChangeNotifier {
       }
       final result = (out as Map)['result'];
       await _readForCatchUp(command, result);
+      if (command == 'balance') {
+        // Read for a wallet closed meanwhile: never shown, nor kept, as the next one's.
+        if (gen != _gen) throw LeafRefusal('refused', 'The wallet was closed.');
+        if (result is Map && mnemonic != null && operatorServer != null) {
+          await _keepSnapshot(gen, mnemonic, operatorServer, result);
+          if (gen != _gen) throw LeafRefusal('refused', 'The wallet was closed.');
+        }
+      }
+      if (command == 'board' && mnemonic != null && result is Map && result['txid'] is String) {
+        await _keepBoards(gen, HiddenAssets.fingerprintOf(mnemonic), {result['txid'] as String});
+      }
       return result;
     } catch (e) {
       // Every sync is an attempt at the catch-up a wait holds, one that throws too (one never made
@@ -1564,7 +1625,7 @@ class LeafService extends ChangeNotifier {
     // What the catch-up took in shows in the figures at once.
     unawaited(() async {
       try {
-        balance = await run('balance') as Map<String, dynamic>?;
+        await _readBalance();
       } catch (_) {}
       notifyListeners();
     }());
@@ -1623,7 +1684,7 @@ class LeafService extends ChangeNotifier {
       );
       if (got) {
         try {
-          balance = await run('balance') as Map<String, dynamic>?;
+          await _readBalance();
         } catch (_) {}
         notifyListeners();
         unawaited(refresh());
@@ -1720,7 +1781,7 @@ class LeafService extends ChangeNotifier {
           if (came.isNotEmpty) {
             _channelIn = DateTime.now();
             try {
-              balance = await run('balance') as Map<String, dynamic>?;
+              await _readBalance();
             } catch (_) {}
             for (final a in came) {
               arrivedCount++;
@@ -1787,7 +1848,7 @@ class LeafService extends ChangeNotifier {
         }
         if (got.isNotEmpty) {
           try {
-            balance = await run('balance') as Map<String, dynamic>?;
+            await _readBalance();
           } catch (_) {}
           notifyListeners();
         }
@@ -1900,7 +1961,7 @@ class LeafService extends ChangeNotifier {
           // What the sync took in shows in the figures at once.
           if (got.isNotEmpty) {
             try {
-              balance = await run('balance') as Map<String, dynamic>?;
+              await _readBalance();
             } catch (_) {}
             notifyListeners();
           }
@@ -2082,12 +2143,20 @@ class LeafService extends ChangeNotifier {
     }
   }
 
+  /// Reads the balance into [balance], unless the wallet closed while it was read.
+  Future<void> _readBalance() async {
+    final generation = _gen;
+    final read = await run('balance') as Map<String, dynamic>?;
+    if (generation != _gen) throw LeafRefusal('refused', 'The wallet was closed.');
+    balance = read;
+  }
+
   /// Reads balance, coins, participations and schedule again, and plans the
   /// scheduled job from the schedule.
   Future<void> refresh() async {
     if (!open) return;
     try {
-      balance = await run('balance') as Map<String, dynamic>?;
+      await _readBalance();
       coins = (await run('coins') as List?) ?? const [];
       participations = (await run('participations') as List?) ?? const [];
       schedule = await run('schedule') as Map<String, dynamic>?;
@@ -2438,6 +2507,93 @@ class LeafService extends ChangeNotifier {
 
   /// Leaf atoms per asset, as the asset's figure counts them ([leafAtomsOf]).
   Map<String, BigInt> leafAtoms() => leafAtomsOf(balance);
+
+  // -------------------------------------------------------------------------
+  // What was last read, kept for each wallet, for the launch before the leaf
+  // wallet opens
+  // -------------------------------------------------------------------------
+
+  static const _kSnapshot = 'ambra.leaves.snapshot';
+
+  /// The open wallet's leaf atoms as last read with this operator ([loadSnapshot]).
+  Map<String, BigInt>? _snapshot;
+  String? _snapshotOperator;
+
+  /// What Balance counts as held in leaves: the live reading once there is one (zero
+  /// included), and until then what was last read for this wallet ([loadSnapshot]).
+  Map<String, BigInt> shownLeafAtoms() => balance != null ? leafAtoms() : (_snapshot ?? const {});
+
+  /// Reads the open wallet's last leaf figures, kept under its own tag. One kept with
+  /// another operator than the saved one is not shown.
+  Future<void> loadSnapshot() async {
+    final gen = _gen;
+    try {
+      final m = await WalletRepository.instance.readMnemonic();
+      if (m == null) return;
+      final p = await SharedPreferences.getInstance();
+      final s = p.getString('$_kSnapshot.${HiddenAssets.fingerprintOf(m)}');
+      if (s == null) return;
+      final j = jsonDecode(s) as Map;
+      final op = await savedOperator();
+      if (gen != _gen || op == null || op.server != j['operator']) return;
+      _snapshot = {for (final e in (j['leaves'] as Map).entries) '${e.key}': BigInt.parse('${e.value}')};
+      _snapshotOperator = op.server;
+      notifyListeners();
+    } catch (e) {
+      debugPrint('[leaves] last figures not read: $e');
+    }
+  }
+
+  static Future<void>? _keptTail;
+
+  /// Runs the writes and the wipe of what is kept for each wallet one at a time, so a write
+  /// that found its wallet still open lands before the wipe of its removal, never after.
+  static Future<T> _keptInTurn<T>(Future<T> Function() act) {
+    final before = _keptTail;
+    final done = () async {
+      if (before != null) await before;
+      return act();
+    }();
+    late final Future<void> tail;
+    tail = done.then<void>((_) {}, onError: (Object _) {}).whenComplete(() {
+      if (identical(_keptTail, tail)) _keptTail = null;
+    });
+    _keptTail = tail;
+    return done;
+  }
+
+  Future<void> _keepSnapshot(int generation, String mnemonic, String operatorServer, Map read) async {
+    try {
+      final leaves = {for (final e in leafAtomsOf(read).entries) e.key: '${e.value}'};
+      await _keptInTurn(() async {
+        final p = await SharedPreferences.getInstance();
+        if (generation != _gen) return;
+        await p.setString('$_kSnapshot.${HiddenAssets.fingerprintOf(mnemonic)}',
+            jsonEncode({'operator': operatorServer, 'leaves': leaves}));
+      });
+    } catch (e) {
+      debugPrint('[leaves] figures not kept: $e');
+    }
+  }
+
+  Future<void> _dropSnapshot(String mnemonic) async {
+    _snapshot = null;
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.remove('$_kSnapshot.${HiddenAssets.fingerprintOf(mnemonic)}');
+    } catch (_) {}
+  }
+
+  /// The wallet of [mnemonic] is removed from this phone: what was kept of it goes. With no
+  /// phrase to name it by, what was kept of every wallet goes.
+  static Future<void> wipeKept(String? mnemonic) => _keptInTurn(() async {
+        final p = await SharedPreferences.getInstance();
+        final tag = mnemonic == null ? null : HiddenAssets.fingerprintOf(mnemonic);
+        for (final k in p.getKeys().toList()) {
+          final ours = k.startsWith('$_kSnapshot.') || k.startsWith('$_kBoardTxids.');
+          if (k == _kBoardTxids || (ours && (tag == null || k.endsWith('.$tag')))) await p.remove(k);
+        }
+      });
 
   // -------------------------------------------------------------------------
   // The schedule while the app runs

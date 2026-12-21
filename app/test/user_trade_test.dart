@@ -141,7 +141,7 @@ class StandIn {
     return {};
   }
 
-  UserTradeEngine engine({List<String> sources = const ['leaf-maker'], List<String> makers = const ['http://m'], required int Function() now,
+  UserTradeEngine engine({List<String> sources = const ['leaf-maker'], List<String> makers = const ['http://m'], String? paying, required int Function() now,
           Future<BigInt> Function(String)? held, void Function(String)? prepare, int? Function()? anchorDepth, int? quoteFirmMs, int? quoteReadMs}) =>
       UserTradeEngine(UserTradeDeps(
         run: run,
@@ -153,7 +153,7 @@ class StandIn {
                 'chains': {
                   'g': {
                     'pairs': [
-                      {'pay': x, 'receive': y, 'sources': sources}
+                      {'pay': paying ?? x, 'receive': y, 'sources': sources}
                     ]
                   }
                 }
@@ -488,6 +488,21 @@ void main() {
     expect(prepared, isEmpty);
     expect(UserWords.moreThanHeld('500 USDX'), 'That is more than your 500 USDX.');
     expect(UserWords.notReady('USDX'), 'Your USDX is not ready to trade yet: it is once the next Bitcoin blocks settle it. Nothing has moved.');
+  });
+
+  // #152: BTC held with none payable and none on its way in is in a payment or a move under way:
+  // never said to wait for Bitcoin's blocks.
+  test('engine: BTC held by a payment under way is busy, not waiting on blocks', () async {
+    final s = StandIn();
+    Future<BigInt> held(String a) async => BigInt.from(500000);
+    final e = s.engine(paying: kUserBtc, now: () => 0, held: held);
+    final q = await e.quote(pay: kUserBtc, receive: y, amount: BigInt.from(400000));
+    expect([q.why, q.moving], ['busy', true]);
+    final w = UserWords.busyMoving('BTC');
+    expect(w, 'Your BTC is held by a payment or a move still under way, and can be traded once that is done. Nothing has moved.');
+    expect(UserWords.all(), contains(UserWords.busyMoving('XT')));
+    expect(forbiddenIn(w), isEmpty);
+    expect(w, isNot(contains('block')));
   });
 
   test('engine: a coin not live yet settles first at every anchor depth; one a reorganisation took back is being redone', () async {

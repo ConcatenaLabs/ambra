@@ -720,7 +720,7 @@ class _UserComposerState extends State<UserComposer> {
             'own-short' => UserWords.ownShort(_amt(pay, q.most ?? BigInt.zero)),
             'no-funds' => UserWords.noFunds(p),
             'not-ready' => UserWords.notReady(p, q.soon),
-            'busy' => UserWords.busy(p),
+            'busy' => q.moving ? UserWords.busyMoving(p) : UserWords.busy(p),
             'redoing' => UserWords.redoing(p),
             'freeing' => UserWords.freeing(p, q.soon),
             'readying' => UserWords.readying(p, q.soon),
@@ -738,7 +738,9 @@ class _UserComposerState extends State<UserComposer> {
           };
           // Behind a purchase paid with BTC still to pay: priced again by itself, so the ticket comes
           // once that one is paid.
-          again = q.why == 'readying' || q.why == 'btc-moving' || q.why == 'opening' || q.why == 'btc-ahead';
+          // What the wallet itself is doing ends by itself: priced again too.
+          again = q.why == 'readying' || q.why == 'btc-moving' || q.why == 'opening' || q.why == 'btc-ahead' ||
+              (q.why == 'busy' && q.moving);
           // A pair offered a moment ago that nobody offers now (a maker reading its coins again after
           // a trade): priced again every few seconds while it was offered within the engine's window.
           againSoon = !again && q.again;

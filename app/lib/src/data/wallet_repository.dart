@@ -6,6 +6,7 @@ import 'package:local_auth/local_auth.dart';
 
 import '../rust/api.dart' as core;
 import 'app_store.dart';
+import 'leaf_service.dart';
 import 'pool_state.dart';
 import 'record_mirror.dart';
 import 'secret_import/phrase_acts.dart';
@@ -208,6 +209,11 @@ class WalletRepository extends ChangeNotifier {
   /// stays (the screen says how many), and the next start shows them.
   Future<void> removeWallet() async {
     walletGeneration++;
+    // Named now, while it can be read: its kept leaf figures and boards go once it is gone.
+    String? removed;
+    try {
+      removed = (await readMnemonic())?.trim();
+    } catch (_) {}
     if (useSecretStart) {
       String? removedKey;
       try {
@@ -241,6 +247,10 @@ class WalletRepository extends ChangeNotifier {
     } catch (_) {}
     try {
       await forgetOpenWallet();
+    } catch (_) {}
+    // After the leaf wallet closed, so nothing it was still reading is written back.
+    try {
+      await LeafService.wipeKept(removed);
     } catch (_) {}
     hasWallet = false;
     lockEnabled = false;
