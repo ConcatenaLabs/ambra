@@ -22,6 +22,12 @@ class _InvoiceCore implements RustLibApi {
     if (i.memberName == #crateApiArkBtcArkKindOf) {
       return (i.namedArguments[#destination] as String).toLowerCase().startsWith('lntb') ? 'lightning' : 'onchain';
     }
+    if (i.memberName == #crateApiArkBtcArkPayFee) {
+      return Future.value('{"fee":"3","gross":"1003","max_route_delay":40}');
+    }
+    if (i.memberName == #crateApiArkBtcArkOffboardFee) {
+      return Future.value('{"fee":"250","gross":"1250","vtxos":1}');
+    }
     if (i.memberName == #crateApiBtcConfirmed) fundingReads++;
     throw StateError('Unexpected core call: ${i.memberName}');
   }

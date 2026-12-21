@@ -98,7 +98,7 @@ class _SendTabState extends State<SendTab> {
       final generation = service.walletGeneration, wallet = _walletGeneration;
       bool current() => mounted && generation == service.walletGeneration && wallet == _walletGeneration && asset == _assetId && destination == _to;
       try {
-        final tree = _leafAtoms(asset) - service.frozenAtoms(asset);
+        final tree = service.spendableAtoms(asset);
         final money = await service.chainMoney(asset);
         if (!current()) return;
         var most = codeMost(tree: tree, chain: money?.atoms ?? BigInt.zero, minimum: money?.minimum,
@@ -1278,7 +1278,8 @@ class _SendTabState extends State<SendTab> {
     if (kind == 'lightning' && btcInvoice) {
       final msat = bolt11AmountMsat(inv);
       if (msat == null) return false; // an invoice naming no amount: the old path asks for one
-      sats = msat ~/ BigInt.from(1000);
+      // Rounded up, as the ark pays it.
+      sats = (msat + BigInt.from(999)) ~/ BigInt.from(1000);
     } else if (kind == 'ark' || (kind == 'onchain' && _isBtc)) {
       sats = parseAtoms(_amount.text, 8);
       if (sats == null || sats <= BigInt.zero) {
@@ -1301,6 +1302,33 @@ class _SendTabState extends State<SendTab> {
       _snack(DefaultWords.payTooLarge);
       return true;
     }
+    // The fee is read before the review, which is never shown without it.
+    final typed = _amount.text;
+    bool unchanged() => current() && _to == raw && _amount.text == typed;
+    final ArkQuote quote;
+    try {
+      quote = await ark.quote(kind, dest, sats);
+    } catch (e) {
+      debugPrint('[ambra-send] no fee for a payment from the ark: $e');
+      if (!unchanged()) return true;
+      // An invoice with nothing else to pay it is refused here; anything else goes the other way.
+      if (kind == 'lightning' && !LightningService.instance.configured) {
+        _snack(DefaultWords.couldNotSend);
+        return true;
+      }
+      return false;
+    }
+    if (!unchanged()) return true;
+    final fee = quote.fee;
+    if (!quote.payable || sats + fee > ark.spendable) {
+      // As above: an address the chain's own BTC covers is paid from there.
+      final chain = BigInt.tryParse(_btc?.balanceSats ?? '');
+      if (kind == 'onchain' && (chain == null || chain >= sats)) return false;
+      if (kind == 'lightning' && LightningService.instance.configured && sats <= _lnAtoms(_btcId)) return false;
+      final most = ark.spendable > fee ? ark.spendable - fee : BigInt.zero;
+      _snack(most < sats ? DefaultWords.btcUpTo(formatAtoms(most.toString(), 8)) : DefaultWords.couldNotSend);
+      return true;
+    }
     final amountStr = formatAtoms(sats.toString(), 8);
     final fast = kind != 'onchain';
     if (!mounted) return true;
@@ -1320,6 +1348,9 @@ class _SendTabState extends State<SendTab> {
           const SizedBox(height: 6),
           if (fast || _addressNote(DefaultWords.arrivesAfterBlock) == null)
             Text(fast ? DefaultWords.reviewLine : DefaultWords.arrivesAfterBlock, style: AmbraText.muted),
+          const SizedBox(height: 8),
+          Text(fee > BigInt.zero ? DefaultWords.fee(formatAtoms(fee.toString(), 8), 'BTC') : DefaultWords.noFees,
+              key: const Key('send-btc-fee'), style: AmbraText.muted),
         ]),
         actions: [
           GhostButton(label: 'Cancel', onPressed: () => Navigator.pop(context, false)),
@@ -1333,7 +1364,8 @@ class _SendTabState extends State<SendTab> {
     final messenger = ScaffoldMessenger.of(context);
     try {
       if (!current()) return true;
-      final r = await ark.send(dest, kind == 'lightning' ? null : sats);
+      // An invoice is held to the fee reviewed.
+      final r = kind == 'lightning' ? await ark.payInvoice(dest, maxFee: fee) : await ark.send(dest, sats);
       final secs = DateTime.now().difference(started).inMilliseconds / 1000;
       // An invoice whose payee holds the payment is not paid until they take it: "On its way"
       // until then, followed to its end even after this screen is left.
@@ -1349,6 +1381,11 @@ class _SendTabState extends State<SendTab> {
     } catch (e) {
       debugPrint('ark send refused: $e');
       if (mounted) setState(() => _sendingInTree = false);
+      if (kind == 'lightning' && ArkBtcService.feeRefused(e)) {
+        if (!current()) return true;
+        _snack(DefaultWords.feeChanged);
+        return _maybeArkBtc();
+      }
       // Never worse than before: an invoice or an address the ark could not pay goes the
       // way it always went; an ark address has no other way.
       if (kind != 'ark') return false;
@@ -1387,7 +1424,7 @@ class _SendTabState extends State<SendTab> {
     final service = LeafService.instance;
     final generation = service.walletGeneration;
     bool current() => mounted && walletGeneration == _walletGeneration && generation == service.walletGeneration;
-    final instant = _leafAtoms(assetId) - service.frozenAtoms(assetId);
+    final instant = service.spendableAtoms(assetId);
     BringPlan? move;
     if (!DevMode.instance.on && atoms > instant) {
       try {
