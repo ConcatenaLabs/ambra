@@ -11,6 +11,7 @@ import android.view.WindowManager
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import io.sequentia.ambra.store.ReleasedPluginGate
 
 class MainActivity : FlutterFragmentActivity() {
     // FLAG_SECURE, app-wide. The wallet renders the recovery phrase (onboarding
@@ -35,6 +36,11 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // super.configureFlutterEngine has just registered the plugins
+        // (GeneratedPluginRegistrant.registerWith(flutterEngine)). The earlier storage plugin's channel
+        // is closed right after, so its move into the encrypted store never runs on this phone
+        // (ReleasedPluginGate).
+        ReleasedPluginGate.close(flutterEngine.dartExecutor.binaryMessenger)
         // What the storage screen counts restarts by (FailureLedger): Android's boot count, which only a
         // phone restart raises, and when this install was made, which a restore of the app's data onto
         // another install does not carry. Absent (0) where Android does not give it.

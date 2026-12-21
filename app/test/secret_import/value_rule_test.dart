@@ -1,8 +1,13 @@
 // The value rule (design §1.6, §5.7) on what the released app really leaves behind, judged against the
-// released app's own next start (the oracle in properties.dart): named sequences taken from its code, then
-// every sequence of up to five of each store's operations, every kill point included.
+// released app's own next start with its stated departures (the oracle in properties.dart; ambra#300: a
+// setting or a record list held twice takes its encrypted copy): named sequences taken from its code, then
+// every sequence of up to five of each store's operations, every kill point included. Every store's
+// sequences reach a value held twice.
+
+import 'dart:convert';
 
 import 'package:ambra/src/data/secret_import/phrase_check.dart';
+import 'package:ambra/src/data/secret_import/secret_start.dart' show ImportNames, importValues;
 import 'package:ambra/src/data/secret_import/value_rule.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -295,62 +300,352 @@ void main() {
       expect(out.foundAgain.map((k) => k.id), contains('c'));
     });
 
-    test('placed orders, channel moves, the cross-chain record: the released start shows none; all found again', () {
+    test('placed orders, channel moves, the cross-chain record, each in one store: the released start shows none; all found again', () {
       final p = ReleasedPhone()
         ..put(StoreNames.placedOrders, 'a')
         ..encryptedCall()
-        ..put(StoreNames.placedOrders, 'b')
         ..put(StoreNames.channelMoves, 'm')
         ..saveCrossChain('h1');
       final out = _import(p);
       _holds(p, out);
       expect(out.liveIds(StoreNames.placedOrders), isEmpty);
       expect(out.current[StoreNames.crossChain], isNull, reason: 'nothing sits in the slot');
-      expect(out.cards().keys.map((k) => k.$2).toSet(), {'a:0', 'b:0', 'm', 'h1'});
+      expect(out.cards().keys.map((k) => k.$2).toSet(), {'a:0', 'm', 'h1'});
+      expect(out.notices, isNot(contains(Notice.earlierEntryKept)));
     });
 
     test('two versions of one record are one card', () {
-      final p = ReleasedPhone()
-        ..saveCrossChain('h1')
-        ..encryptedCall()
-        ..saveCrossChain('h1');
-      final out = _import(p);
-      _holds(p, out);
+      // A healthy start reads neither the list nor its earlier single record (both moved): one record, two
+      // versions, found again on one card.
+      final out = applyValueRule(ImportSources(e: {
+        _subswaps: '[{"id":"c","v":1}]',
+        StoreNames.tradeLists[_subswaps]!: '{"id":"c","v":2}',
+      }));
+      expect(out.liveIds(_subswaps), isEmpty);
       expect(out.cards().length, 1);
       expect(out.cards().values.single.length, 2);
     });
 
-    test('node settings as their readable entries hold them; the encrypted group kept beside, with the notice', () {
+    test('node settings in one store each: as their readable entries hold them, the encrypted group kept beside', () {
       final p = ReleasedPhone()
         ..setOrigin('https://one.example', credentials: true)
         ..encryptedCall()
-        ..setOrigin('https://two.example');
+        ..setOrigin('https://one.example');
+      // E: origin one with its credentials; R: origin one, its credentials removed. Nothing differs under a
+      // name both hold, so nothing is held twice: the released start's read stands.
       final out = _import(p);
       _holds(p, out);
-      expect(out.current[StoreNames.nodeOrigin], 'https://two.example');
+      expect(out.current[StoreNames.nodeOrigin], 'https://one.example');
       expect(out.current[StoreNames.nodePass], isNull);
+      expect(out.keptBeside.where((k) => k.store == StoreNames.nodePass).single.from, Source.encrypted);
       expect(out.notices, contains(Notice.nodeSettingsKept));
+      expect(out.notices, isNot(contains(Notice.earlierEntryKept)));
     });
 
-    test('the reference currency: the released start shows the default, so none is live; both copies kept', () {
+    test('the reference currency in the encrypted part alone: the released start shows the default; it is kept', () {
       final p = ReleasedPhone()
         ..setRefCurrency('EUR')
-        ..encryptedCall()
-        ..setRefCurrency('CHF');
+        ..encryptedCall();
       final out = _import(p);
       _holds(p, out);
       expect(out.current[StoreNames.refCurrency], isNull);
-      expect(out.keptBeside.where((k) => k.store == StoreNames.refCurrency).map((k) => k.value).toSet(), {'EUR', 'CHF'});
+      expect(out.keptBeside.where((k) => k.store == StoreNames.refCurrency).map((k) => (k.value, k.earlier)), [('EUR', false)]);
+      expect(out.notices, isNot(contains(Notice.earlierEntryKept)));
     });
 
-    test('the app lock changed in a fallback session: the readable entry, as the released start moves it', () {
+    // ---- ambra#300: an earlier entry in the fallback store never replaces the encrypted value -----------
+    test('the app lock turned off in a fallback start: it stays on, the earlier entry kept beside, the person told', () {
       final p = ReleasedPhone()
         ..createWallet(kPhraseA)
         ..setLock(true)
         ..setLock(false, fallback: true);
+      expect(p.nextStart().espValues[StoreNames.lock], '0', reason: 'the released start moves the readable entry over the encrypted one');
       final out = _import(p);
       _holds(p, out);
-      expect(out.current[StoreNames.lock], '0');
+      expect(out.current[StoreNames.lock], '1');
+      expect(out.keptBeside.where((k) => k.store == StoreNames.lock).map((k) => (k.value, k.from)), [('0', Source.readable)]);
+      expect(out.notices, contains(Notice.earlierEntryKept));
+      expect(out.earlierEntries, {StoreNames.lock});
+    });
+
+    test('the app lock turned on in a fallback start: on, the encrypted copy that says off kept beside', () {
+      final p = ReleasedPhone()
+        ..createWallet(kPhraseA)
+        ..setLock(false)
+        ..setLock(true, fallback: true);
+      final out = _import(p);
+      _holds(p, out);
+      expect(out.current[StoreNames.lock], '1');
+      expect(out.keptBeside.where((k) => k.store == StoreNames.lock).map((k) => (k.value, k.from)), [('0', Source.encrypted)]);
+      expect(out.notices, contains(Notice.earlierEntryKept));
+    });
+
+    test('the leaf wallet set up again in a fallback start: the encrypted operator and password stay live', () {
+      final p = ReleasedPhone()
+        ..createWallet(kPhraseA)
+        ..leafSetup('one')
+        ..leafSetup('three', fallback: true);
+      expect(p.nextStart().espValues[StoreNames.leafPassword], 'pw-three', reason: 'the released start would replace it');
+      final out = _import(p);
+      _holds(p, out);
+      expect(out.current[StoreNames.leafPassword], 'pw-one');
+      expect(jsonDecode(out.current[StoreNames.leafOperator]!), {'op': 'one'});
+      final kept = {for (final k in out.keptBeside) if (k.from == Source.readable) k.store: k.value};
+      expect(kept[StoreNames.leafPassword], 'pw-three');
+      expect(jsonDecode(kept[StoreNames.leafOperator]!), {'op': 'three'});
+      expect({for (final k in out.keptBeside) k.name}.every((n) => n.startsWith('kept.')), isTrue, reason: 'each under a name of its own');
+      expect(out.earlierEntries, {StoreNames.leafOperator, StoreNames.leafPassword});
+      expect(out.notices, contains(Notice.earlierEntryKept));
+    });
+
+    test('a site pairing saved in a fallback start: the encrypted pairings stay live', () {
+      final p = ReleasedPhone()
+        ..createWallet(kPhraseA)
+        ..siteSave('w1', '[1]')
+        ..siteSave('w1', '[2]', fallback: true);
+      final out = _import(p);
+      _holds(p, out);
+      expect(out.current['${StoreNames.sitesPrefix}w1'], '[1]');
+      expect(out.keptBeside.single.value, '[2]');
+      expect(out.keptBeside.single.from, Source.readable);
+      expect(out.notices, contains(Notice.earlierEntryKept));
+    });
+
+    test('nothing encrypted under the name: the readable entry is live, as the move makes it, and nothing is said', () {
+      final p = ReleasedPhone()
+        ..createWallet(kPhraseA)
+        ..leafSetup('three', fallback: true)
+        ..siteSave('w1', '[2]', fallback: true);
+      final out = _import(p);
+      _holds(p, out);
+      expect(out.current[StoreNames.leafPassword], 'pw-three');
+      expect(out.current['${StoreNames.sitesPrefix}w1'], '[2]');
+      expect(out.keptBeside, isEmpty);
+      expect(out.notices, isNot(contains(Notice.earlierEntryKept)));
+      expect(out.earlierEntries, isEmpty);
+    });
+
+    test('the same value in both: live once, nothing kept, nothing said', () {
+      final out = applyValueRule(ImportSources(
+        e: {StoreNames.lock: '1', StoreNames.leafPassword: 'pw'},
+        r: {StoreNames.lock: '1', StoreNames.leafPassword: 'pw'},
+      ));
+      expect(out.current[StoreNames.lock], '1');
+      expect(out.current[StoreNames.leafPassword], 'pw');
+      expect(out.keptBeside, isEmpty);
+      expect(out.notices, isNot(contains(Notice.earlierEntryKept)));
+    });
+
+    test('a readable entry the move would not reach (it stops first): the encrypted value is live, the copy kept, said', () {
+      final out = applyValueRule(ImportSources(
+        e: {StoreNames.leafPassword: 'pw-one'},
+        r: {StoreNames.leafPassword: 'pw-three'},
+        rNotMoved: {StoreNames.leafPassword},
+      ));
+      expect(out.current[StoreNames.leafPassword], 'pw-one');
+      expect(out.keptBeside.single.value, 'pw-three');
+      expect(out.notices, contains(Notice.earlierEntryKept));
+    });
+
+    test('a phone whose encrypted part does not open: the readable entries are live, as every released start reads them', () {
+      final p = ReleasedPhone()
+        ..createWallet(kPhraseA)
+        ..leafSetup('one')
+        ..loseMasterKey()
+        ..leafSetup('three');
+      final out = _import(p);
+      _holds(p, out);
+      expect(out.current[StoreNames.leafPassword], 'pw-three');
+      expect(out.notices, isNot(contains(Notice.earlierEntryKept)));
+      expect(out.unread.where((u) => u.raw == 'pw-one'), isNotEmpty, reason: 'the encrypted copy stays, unread');
+    });
+
+    test('two phrases: the encrypted one is never replaced; both wait for the pick and both stay on the phone', () {
+      final p = ReleasedPhone()
+        ..createWallet(kPhraseA)
+        ..createWallet(kPhraseB, fallback: true);
+      expect(p.nextStart().espValues[StoreNames.phrase], kPhraseB, reason: 'the released start would open the readable one');
+      final out = _import(p);
+      _holds(p, out);
+      expect(out.current[StoreNames.phrase], isNull);
+      expect(out.phrases.toSet(), {kPhraseA, kPhraseB});
+      expect(out.phraseChoices.singleWhere((c) => c.from == Source.encrypted).phrase, kPhraseA);
+    });
+
+    test('the import writes each earlier entry under its own kept name, with where it came from, and the notice', () {
+      final p = ReleasedPhone()
+        ..createWallet(kPhraseA)
+        ..setLock(true)
+        ..leafSetup('one')
+        ..setLock(false, fallback: true)
+        ..leafSetup('three', fallback: true);
+      final values = importValues(_import(p));
+      expect(values[StoreNames.phrase], kPhraseA);
+      expect(values[StoreNames.lock], '1');
+      expect(values[StoreNames.leafPassword], 'pw-one');
+      final kept = {
+        for (final e in values.entries)
+          if (e.key.startsWith(ImportNames.keptPrefix)) (jsonDecode(e.value) as Map)['store']: jsonDecode(e.value) as Map,
+      };
+      expect(kept[StoreNames.lock], {'store': StoreNames.lock, 'id': null, 'from': 'readable', 'value': '0', 'earlier': true});
+      expect(kept[StoreNames.leafPassword]!['value'], 'pw-three');
+      expect(jsonDecode(values[ImportNames.notices]!), contains(Notice.earlierEntryKept.name));
+    });
+
+    test('node settings held twice: the encrypted group is live whole, the fallback copy kept beside, the person told', () {
+      final p = ReleasedPhone()
+        ..setOrigin('https://one.example', credentials: true)
+        ..encryptedCall()
+        ..setOrigin('https://two.example');
+      expect(p.nextStart().node[StoreNames.nodeOrigin], 'https://two.example', reason: 'the released start reads the fallback copy');
+      final out = _import(p);
+      _holds(p, out);
+      expect({for (final n in StoreNames.nodeGroup) n: out.current[n]}, {
+        StoreNames.nodeOrigin: 'https://one.example',
+        for (final n in StoreNames.nodeGroup.skip(1)) n: '$n-for-https://one.example',
+      });
+      final earlier = out.keptBeside.where((k) => k.earlier).toList();
+      expect(earlier.map((k) => (k.store, k.value, k.from, k.id)), [(StoreNames.nodeOrigin, 'https://two.example', Source.readable, null)]);
+      expect(earlier.single.name, matches(RegExp('^kept\\.\\d+\\.${RegExp.escape(StoreNames.nodeOrigin)}\$')));
+      expect(out.earlierEntries, {StoreNames.nodeOrigin});
+      expect(out.notices, containsAll([Notice.earlierEntryKept, Notice.nodeSettingsKept]));
+    });
+
+    test('node settings held twice: a credential never goes to an origin it was not written with', () {
+      final p = ReleasedPhone()
+        ..setOrigin('https://one.example')
+        ..encryptedCall()
+        ..setOrigin('https://two.example', credentials: true);
+      final out = _import(p);
+      _holds(p, out);
+      expect(out.current[StoreNames.nodeOrigin], 'https://one.example');
+      for (final n in StoreNames.nodeGroup.skip(1)) {
+        expect(out.current[n], isNull, reason: 'written for two, it never goes to one');
+        expect(out.keptBeside.where((k) => k.store == n).map((k) => (k.value, k.earlier)), [('$n-for-https://two.example', false)]);
+      }
+      expect(out.earlierEntries, {StoreNames.nodeOrigin});
+    });
+
+    test('the reference currency held twice: the encrypted one is live, the fallback one kept beside, the person told', () {
+      final p = ReleasedPhone()
+        ..setRefCurrency('EUR')
+        ..encryptedCall()
+        ..setRefCurrency('CHF');
+      expect(p.nextStart().refCurrency, isNull, reason: 'the released start moves CHF over EUR, then reads nothing');
+      final out = _import(p);
+      _holds(p, out);
+      expect(out.current[StoreNames.refCurrency], 'EUR');
+      expect(out.keptBeside.where((k) => k.store == StoreNames.refCurrency).map((k) => (k.value, k.from, k.earlier)), [('CHF', Source.readable, true)]);
+      expect(out.notices, contains(Notice.earlierEntryKept));
+    });
+
+    test('a record list held twice: the encrypted list is live, the fallback copy kept whole beside it, its other records found again', () {
+      final p = ReleasedPhone()
+        ..put(StoreNames.placedOrders, 'a')
+        ..encryptedCall()
+        ..put(StoreNames.placedOrders, 'b');
+      expect(p.nextStart().records[StoreNames.placedOrders], isNull, reason: 'the released start reads nothing there');
+      final out = _import(p);
+      _holds(p, out);
+      expect(out.current[StoreNames.placedOrders], p.e[StoreNames.placedOrders]);
+      expect(out.liveIds(StoreNames.placedOrders), {'a:0'});
+      final earlier = out.keptBeside.singleWhere((k) => k.earlier);
+      expect((earlier.store, earlier.id, earlier.from, earlier.value), (StoreNames.placedOrders, null, Source.readable, p.r[StoreNames.placedOrders]));
+      expect(earlier.name, endsWith('.${StoreNames.placedOrders}'));
+      expect(earlier.name, startsWith('kept.'));
+      expect(out.cards().keys, [(StoreNames.placedOrders, 'b:0')], reason: 'b can still be resumed');
+      expect(out.earlierEntries, {StoreNames.placedOrders});
+      expect(out.notices, contains(Notice.earlierEntryKept));
+    });
+
+    test('a record list whose fallback copy the move would not reach: the encrypted list is still the live one', () {
+      final out = applyValueRule(ImportSources(
+        e: {StoreNames.channelMoves: '[{"id":"m1","v":1}]'},
+        r: {StoreNames.channelMoves: '[{"id":"m1","v":2}]'},
+        rNotMoved: {StoreNames.channelMoves},
+      ));
+      expect(out.liveRecords(StoreNames.channelMoves), [
+        {'id': 'm1', 'v': 1},
+      ]);
+      expect(out.keptBeside.where((k) => k.earlier).single.value, '[{"id":"m1","v":2}]');
+      expect(out.keptBeside.where((k) => k.id == 'm1').single.value, '{"id":"m1","v":2}', reason: 'its record, beside the live one');
+      expect(out.notices, contains(Notice.earlierEntryKept));
+    });
+
+    test('a trade list held twice: the encrypted list is live and the plain file is not taken over it; the newer steps are kept, not live', () {
+      final p = ReleasedPhone()
+        ..upsert(_subswaps, 'a')
+        ..encryptedCall()
+        ..upsert(_subswaps, 'a') // a newer step of a, in the fallback copy and the plain file
+        ..upsert(_subswaps, 'b'); // a trade started since, there only
+      expect(p.nextStart().lists[_subswaps], hasLength(2), reason: 'the released start takes the plain file');
+      final out = _import(p);
+      _holds(p, out);
+      expect(out.current[_subswaps], p.e[_subswaps]);
+      expect(out.liveRecords(_subswaps).map((x) => (x['id'], x['v'])), [('a', 1)]);
+      final earlier = out.keptBeside.singleWhere((k) => k.earlier);
+      expect((earlier.store, earlier.id, earlier.value), (_subswaps, null, p.r[_subswaps]));
+      expect(out.keptBeside.where((k) => k.store == _subswaps && k.id == 'a').single.value, contains('"v":2'));
+      expect(out.cards().keys, [(_subswaps, 'b')], reason: 'found again: the person can resume it');
+      expect(out.notices, contains(Notice.earlierEntryKept));
+    });
+
+    test('a trade list\'s earlier single record held twice: the encrypted one is adopted, the fallback one kept beside', () {
+      final legacy = StoreNames.tradeLists[_subswaps]!;
+      final p = ReleasedPhone()
+        ..legacyWrite(_subswaps, 'c')
+        ..encryptedCall()
+        ..legacyWrite(_subswaps, 'c');
+      expect(p.nextStart().lists[_subswaps], isNull, reason: 'the released start moves it and adopts nothing');
+      final out = _import(p);
+      _holds(p, out);
+      expect(out.liveRecords(_subswaps).map((x) => (x['id'], x['v'])), [('c', 1)]);
+      final earlier = out.keptBeside.singleWhere((k) => k.earlier);
+      expect((earlier.store, earlier.value, earlier.from), (_subswaps, p.r[legacy], Source.readable));
+      expect(earlier.name, endsWith('.$legacy'));
+      expect(out.earlierEntries, {_subswaps});
+      expect(out.notices, contains(Notice.earlierEntryKept));
+    });
+
+    test('every setting and every record list held twice: each encrypted copy live, each fallback copy an earlier entry', () {
+      final settings = [...StoreNames.nodeGroup, StoreNames.leafOperator, StoreNames.leafPassword, '${StoreNames.sitesPrefix}w1', StoreNames.refCurrency];
+      String records(int v) => jsonEncode([
+            {'id': 'x', 'hashHex': 'x', 'covTxid': 'x', 'covVout': 0, 'v': v},
+          ]);
+      final e = <String, String>{StoreNames.phrase: kPhraseA, StoreNames.lock: '1'};
+      final r = <String, String>{StoreNames.lock: '0'};
+      for (final n in settings) {
+        e[n] = '$n-encrypted';
+        r[n] = '$n-fallback';
+      }
+      for (final n in StoreNames.recordStoreKeys) {
+        e[n] = records(1);
+        r[n] = records(2);
+      }
+      for (final legacy in StoreNames.tradeLists.values) {
+        e[legacy] = jsonEncode({'id': 'x', 'v': 1}); // listed in the encrypted list: not adopted again
+        r[legacy] = jsonEncode({'id': 'x', 'v': 3});
+      }
+      expect(r.keys.every(StoreNames.encryptedFirst), isTrue);
+      final out = applyValueRule(ImportSources(e: e, r: r));
+      for (final n in [...settings, ...StoreNames.recordStoreKeys]) {
+        expect(out.current[n], e[n], reason: n);
+      }
+      expect(out.current[StoreNames.lock], '1');
+      expect(out.current[StoreNames.phrase], kPhraseA);
+      expect(out.foundAgain, isEmpty);
+      final earlier = out.keptBeside.where((k) => k.earlier).toList();
+      expect(earlier, hasLength(r.length), reason: 'one earlier entry for each fallback copy');
+      expect(earlier.every((k) => k.from == Source.readable && k.id == null && k.name.startsWith('kept.')), isTrue);
+      expect({for (final k in earlier) k.name}, hasLength(r.length), reason: 'each under a name of its own');
+      for (final x in r.entries) {
+        final store = StoreNames.recordStoreForKey(x.key) ?? x.key;
+        expect(earlier.where((k) => k.store == store && k.value == x.value && k.name.endsWith('.${x.key}')), hasLength(1), reason: x.key);
+      }
+      expect(out.earlierEntries, {...settings, StoreNames.lock, ...StoreNames.recordStoreKeys});
+      expect(out.notices, contains(Notice.earlierEntryKept));
+      final written = importValues(out);
+      expect(written.values.where((v) => v.contains('"earlier":true')), hasLength(r.length));
     });
 
     test('a legacy single record is never adopted by the released start: found again', () {
@@ -473,17 +768,17 @@ void main() {
     });
   });
 
-  var total = 0;
+  var total = 0, totalHeldTwice = 0;
   final kinds = <String, int>{};
   tearDownAll(() {
     // ignore: avoid_print
-    print('GENERATOR TOTAL: $total sequences; by the kind of the next start: '
+    print('GENERATOR TOTAL: $total sequences ($totalHeldTwice with a value held twice); by the kind of the next start: '
         '${kinds.entries.map((e) => '${e.key} ${e.value}').join(', ')}');
   });
   group('every sequence of up to five operations, one store at a time', () {
     for (final store in _stores) {
       test(store.name, () {
-        var count = 0;
+        var count = 0, heldTwice = 0;
         for (final seq in _sequences(store.ops.keys.toList(), 5)) {
           final p = ReleasedPhone();
           for (final op in seq) {
@@ -498,13 +793,18 @@ void main() {
           expect(f, isEmpty, reason: '${seq.join(' > ')}\n${f.join('\n')}');
           count++;
           total++;
+          if (out.notices.contains(Notice.earlierEntryKept)) {
+            heldTwice++;
+            totalHeldTwice++;
+          }
           final kind = (p.r.bad.isNotEmpty ? 'an entry not decrypting, ' : '') + (p.broken
               ? 'fallback at every start (master key lost)'
               : (seq.any((o) => o.contains('fallback')) ? 'healthy, after a fallback session' : 'healthy'));
           kinds[kind] = (kinds[kind] ?? 0) + 1;
         }
+        expect(heldTwice, greaterThan(0), reason: 'a value of ${store.name} is held twice in some sequence: the departure is proved there');
         // ignore: avoid_print
-        print('GENERATOR ${store.name}: $count sequences, the oracle and every property hold');
+        print('GENERATOR ${store.name}: $count sequences ($heldTwice with a value held twice), the oracle and every property hold');
       });
     }
   });

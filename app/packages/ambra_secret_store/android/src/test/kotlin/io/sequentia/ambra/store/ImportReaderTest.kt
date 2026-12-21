@@ -86,6 +86,29 @@ class ImportReaderTest {
         )
     }
 
+    /**
+     * ambra#300: a name held in both stores, as a fallback start of an earlier version leaves it, comes out
+     * twice, each copy with where it came from, the readable one marked as one the released app's next healthy
+     * start would move over the encrypted one. The value rule in Dart sees both and keeps the encrypted one live.
+     */
+    @Test fun a_name_in_both_stores_comes_out_twice_the_readable_copy_marked_as_moved_over_the_other() {
+        val both = mapOf(
+            "ambra.mnemonic" to ("esp phrase" to "fallback phrase"),
+            "ambra.lock.enabled" to ("1" to "0"),
+            "ambra.leaves.operator" to ("{\"op\":\"one\"}" to "{\"op\":\"three\"}"),
+            "ambra.leaves.node_password" to ("pw-one" to "pw-three"),
+            "ambra.sites.default" to ("[1]" to "[2]"),
+        )
+        val f = fixture(esp = both.mapValues { it.value.first }, readable = both.mapValues { it.value.second })
+        val got = read(f)
+        assertEquals(both.size * 2, got.size)
+        for ((name, copies) in both) {
+            assertEquals(Found.Value(name, esp = true, value = copies.first), got.single { it.name == name && it.esp })
+            assertEquals(Found.Value(name, esp = false, value = copies.second, moved = true), got.single { it.name == name && !it.esp })
+        }
+        assertEquals(both.keys.map { prefix + it }.toSet(), ReleasedMove.moved(PluginFiles.Doc(f.entries, emptyMap()), LegacyDecoder(SecretKeySpec(f.legacyKey, "AES"))))
+    }
+
     @Test fun a_value_that_does_not_decrypt_is_unread_never_absent() {
         val f = fixture(esp = mapOf("ambra.refccy" to "USD"), readable = mapOf("ambra.node.origin" to "https://n"))
         val bad = LinkedHashMap(f.entries)

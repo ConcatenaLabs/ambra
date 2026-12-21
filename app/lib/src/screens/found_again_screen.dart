@@ -2,6 +2,9 @@
 // (design §5.8). One card per record, every version of it on the card; nothing is acted on until the person
 // does. Resume makes a record live (never over a live one of the same id: an earlier copy of a live record
 // can only be kept); Hide hides a card and keeps its bytes in Ambra's storage (Remove keeps them too).
+// Earlier copies of a setting or a record list kept beside the one Ambra uses (ambra#300) are listed here
+// too, by kind only. The screen is reachable in default mode: no title or sentence here says a word of
+// DefaultWords.forbidden.
 
 import 'dart:convert';
 import 'dart:io' show Platform;
@@ -29,24 +32,26 @@ class FoundRecord {
   bool get holdsFunds => StoreNames.tradeLists.containsKey(store) || store == StoreNames.crossChain || store == StoreNames.channelMoves || store == StoreNames.placedOrders || store.startsWith('ambra.xchain.reverse');
 }
 
+/// Each record list's kind in words, one record and the list (default mode's words: never a storage name).
+const recordKinds = <String, (String, String)>{
+  'ambra.subasset.buys': ('An asset purchase', 'asset purchases'),
+  'ambra.subasset.sells': ('An asset sale', 'asset sales'),
+  'ambra.xrswaps': ('A bitcoin swap', 'bitcoin swaps'),
+  'ambra.bridges': ('A purchase paid in BTC', 'purchases paid in BTC'),
+  'ambra.ln.takes': ('An instant swap', 'instant swaps'),
+  'ambra.subswaps': ('A swap', 'swaps'),
+  'ambra.dex.placed': ('A resting order', 'resting orders'),
+  'ambra.dex.receipts': ('A trade receipt', 'trade receipts'),
+  'ambra.ln.channelMoves': ('A move into instant payments', 'moves into instant payments'),
+  'ambra.xchain.active': ('A cross-chain swap', 'cross-chain swaps'),
+  'ambra.xchain.reverse.active': ('An earlier reverse swap', 'reverse swaps'),
+  'ambra.xchain.reverse.orphaned': ('An earlier reverse swap', 'reverse swaps'),
+};
+
 /// A record's title in words: its kind and a short form of its id; never a storage name.
 String recordTitle(String store, String id) {
-  const kinds = {
-    'ambra.subasset.buys': 'An asset purchase',
-    'ambra.subasset.sells': 'An asset sale',
-    'ambra.xrswaps': 'A bitcoin swap',
-    'ambra.bridges': 'A Lightning transfer',
-    'ambra.ln.takes': 'A Lightning swap',
-    'ambra.subswaps': 'A swap',
-    'ambra.dex.placed': 'A resting order',
-    'ambra.dex.receipts': 'A trade receipt',
-    'ambra.ln.channelMoves': 'A channel move',
-    'ambra.xchain.active': 'A cross-chain swap',
-    'ambra.xchain.reverse.active': 'An earlier reverse swap',
-    'ambra.xchain.reverse.orphaned': 'An earlier reverse swap',
-  };
   final short = id.length <= 10 ? id : '${id.substring(0, 10)}…';
-  return '${kinds[store] ?? 'A record'} · $short';
+  return '${recordKinds[store]?.$1 ?? 'A record'} · $short';
 }
 
 /// The cards: found-again records grouped by store and id, without those dismissed.
@@ -84,6 +89,120 @@ Future<Map<(String, String), List<FoundRecord>>> liveWithCopies() async {
 
 /// Whether part of the earlier storage stays unread in the store (it is tried again at every start).
 Future<bool> partNotRead() async => (await SecretStore.names()).contains(ImportNames.unread);
+
+/// One copy of a setting or a record list kept beside the one Ambra uses: the earlier storage's fallback copy
+/// of a value it held twice, which the import did not let replace the encrypted one (ambra#300; the app lock:
+/// the copy that does not say on). Listed by its kind, never by its value (a site key or a password is a
+/// secret).
+class EarlierEntry {
+  const EarlierEntry(this.name, this.store);
+
+  /// The name it is kept under (`kept.<n>.<name>`), and the setting's or the record list's own name.
+  final String name, store;
+}
+
+/// An earlier entry in words: its kind; never a storage name or a value.
+String earlierEntryTitle(String store) {
+  final list = recordKinds[store];
+  if (list != null) return 'An earlier copy of your ${list.$2}';
+  if (store.startsWith(StoreNames.sitesPrefix)) return 'Earlier site pairings';
+  return switch (store) {
+    StoreNames.lock => 'An earlier app lock setting',
+    StoreNames.leafOperator => 'An earlier wallet connection setting',
+    StoreNames.leafPassword => 'An earlier connection password',
+    StoreNames.nodeOrigin => 'An earlier server address',
+    StoreNames.nodeToken => 'An earlier server access token',
+    StoreNames.nodeUser => 'An earlier server user name',
+    StoreNames.nodePass => 'An earlier server password',
+    StoreNames.refCurrency => 'An earlier choice of currency',
+    _ => 'An earlier setting',
+  };
+}
+
+/// Every earlier entry the import kept ([Kept.earlier]), not hidden. A kept value that does not read is left
+/// out here and stays in the store.
+Future<List<EarlierEntry>> earlierEntries() async {
+  final names = await SecretStore.names();
+  final dismissed = {for (final x in jsonDecode(await SecretStore.read(_dismissed) ?? '[]') as List) '$x'};
+  final out = <EarlierEntry>[];
+  for (final n in names.where((n) => n.startsWith(ImportNames.keptPrefix) && !n.startsWith(ImportNames.keptPhrasePrefix) && !dismissed.contains(n))) {
+    try {
+      final m = jsonDecode((await SecretStore.read(n))!) as Map;
+      if (m['earlier'] != true) continue;
+      out.add(EarlierEntry(n, '${m['store']}'));
+    } catch (_) {}
+  }
+  return out;
+}
+
+/// Told each time Found on this phone closes: what it lists may have changed (a Hide, a Resume), so every line
+/// that counts it counts again.
+final foundOnThisPhoneClosed = ValueNotifier<int>(0);
+
+/// Opens Found on this phone. Every way to it goes through here, so no count outlives what it counted.
+Future<void> openFoundOnThisPhone(BuildContext context) async {
+  await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const FoundAgainScreen()));
+  foundOnThisPhoneClosed.value++;
+}
+
+/// The line shown while an earlier copy of a setting or a record list is kept on this phone (ambra#300), with
+/// the way to it.
+class EarlierEntriesLine extends StatefulWidget {
+  const EarlierEntriesLine({super.key, this.top = 0});
+  final double top;
+
+  /// Whether this phone keeps Ambra's own store (Android only). A test sets its own.
+  static bool Function() ownStore = () => Platform.isAndroid;
+
+  @override
+  State<EarlierEntriesLine> createState() => _EarlierEntriesLineState();
+}
+
+class _EarlierEntriesLineState extends State<EarlierEntriesLine> {
+  int _count = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!EarlierEntriesLine.ownStore()) return;
+    _load();
+    foundOnThisPhoneClosed.addListener(_load);
+  }
+
+  @override
+  void dispose() {
+    foundOnThisPhoneClosed.removeListener(_load);
+    super.dispose();
+  }
+
+  void _load() {
+    earlierEntries().then((l) {
+      if (mounted) setState(() => _count = l.length);
+    }, onError: (_) {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_count == 0) return const SizedBox.shrink();
+    return Padding(
+      padding: EdgeInsets.only(top: widget.top),
+      child: AmbraCard(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text(
+            _count == 1
+                ? 'Ambra found an earlier copy of a setting or a record on this phone, beside the one it uses. The '
+                    'copy is kept aside, unchanged, and not used.'
+                : 'Ambra found $_count earlier copies of settings or records on this phone, beside the ones it uses. '
+                    'They are kept aside, unchanged, and not used.',
+            style: AmbraText.body,
+          ),
+          const SizedBox(height: 10),
+          SecondaryButton(label: 'Review', onPressed: () => openFoundOnThisPhone(context)),
+        ]),
+      ),
+    );
+  }
+}
 
 /// The line shown while part of the earlier storage does not read, with a way to try again.
 class PartNotReadLine extends StatefulWidget {
@@ -172,6 +291,7 @@ class FoundAgainScreen extends StatefulWidget {
 class _FoundAgainScreenState extends State<FoundAgainScreen> {
   Map<(String, String), List<FoundRecord>>? _cards;
   Map<(String, String), List<FoundRecord>> _live = const {};
+  List<EarlierEntry> _earlier = const [];
   String? _error;
 
   @override
@@ -184,10 +304,12 @@ class _FoundAgainScreenState extends State<FoundAgainScreen> {
     try {
       final c = await foundCards();
       final l = await liveWithCopies();
+      final e = await earlierEntries();
       if (mounted) {
         setState(() {
           _cards = c;
           _live = l;
+          _earlier = e;
         });
       }
     } catch (e) {
@@ -202,14 +324,16 @@ class _FoundAgainScreenState extends State<FoundAgainScreen> {
     await _load();
   }
 
-  Future<void> _dismissCard(List<FoundRecord> versions) async {
-    final warn = versions.first.holdsFunds;
+  Future<void> _dismissCard(List<FoundRecord> versions) => _hide([for (final v in versions) v.name], warn: versions.first.holdsFunds);
+
+  /// Hides the kept values [names] after the person confirms; their bytes stay in the store.
+  Future<void> _hide(List<String> names, {required bool warn}) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
         title: const Text('Hide this record?'),
         content: Text(warn
-            ? 'This record may hold what is needed to claim or refund coins. It is hidden, not deleted: it stays '
+            ? 'This record may hold what is needed to collect or refund coins. It is hidden, not deleted: it stays '
                 'in Ambra\'s storage on this phone, through Remove too, until the app\'s data is cleared.'
             : 'It is hidden, not deleted: it stays in Ambra\'s storage on this phone, through Remove too, until '
                 'the app\'s data is cleared.'),
@@ -220,8 +344,8 @@ class _FoundAgainScreenState extends State<FoundAgainScreen> {
       ),
     );
     if (ok != true) return;
-    for (final v in versions) {
-      await _dismiss(v.name);
+    for (final n in names) {
+      await _dismiss(n);
     }
     await _load();
   }
@@ -240,7 +364,23 @@ class _FoundAgainScreenState extends State<FoundAgainScreen> {
           const SizedBox(height: 16),
           if (_error != null) Text(_error!, style: const TextStyle(color: AmbraColors.red)),
           const PartNotReadLine(),
-          if (cards != null && cards.isEmpty && _live.isEmpty) const Text('Nothing is waiting here.', style: AmbraText.muted),
+          if (cards != null && cards.isEmpty && _live.isEmpty && _earlier.isEmpty) const Text('Nothing is waiting here.', style: AmbraText.muted),
+          for (final x in _earlier)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: AmbraCard(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  Text(earlierEntryTitle(x.store), style: AmbraText.body),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Found in Ambra\'s earlier storage beside the one Ambra uses. It is kept aside, unchanged, and not used.',
+                    style: AmbraText.sub,
+                  ),
+                  const SizedBox(height: 8),
+                  GhostButton(label: 'Hide', onPressed: () => _hide([x.name], warn: false)),
+                ]),
+              ),
+            ),
           for (final e in _live.entries)
             Padding(
               padding: const EdgeInsets.only(bottom: 12),

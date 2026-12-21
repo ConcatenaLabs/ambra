@@ -42,6 +42,15 @@ the phone, so the app can bring it over.
   as unread, never as absent; each readable-name entry says whether the earlier plugin's own next start
   would move it (its move stops at the first entry it cannot decode). `importCommit` then writes a copy of
   every one of those files, and the import's values, into a new store.
+- **The earlier plugin never runs on Android.** It stays registered (the plugin list is shared with iOS),
+  and any call of it in its encrypted mode runs its move, `checkAndMigrateToEncrypted`, which puts every
+  entry of its fallback store over the encrypted value under the same name (ambra#300). `ReleasedPluginGate`
+  answers every call on its channel with an error instead; each engine the app makes closes it right after
+  its plugins are registered: `MainActivity` in `configureFlutterEngine`, right after
+  `GeneratedPluginRegistrant.registerWith(flutterEngine)`, and `LeafSyncWorker` right after making its
+  engine, before it calls `executeDartEntrypoint`. The import is then the only move, and where both copies of
+  a setting or a record list read and differ it keeps the encrypted value live and the fallback one beside it
+  (Dart, `value_rule.dart`).
 
 Host tests run with `./gradlew :ambra_secret_store:testDebugUnitTest` from `app/android` (once
 `flutter build apk --config-only` has made the Gradle wrapper). Debug builds carry a kill hook
