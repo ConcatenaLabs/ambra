@@ -22,6 +22,12 @@ class _InvoiceCore implements RustLibApi {
     if (i.memberName == #crateApiArkBtcArkKindOf) {
       return (i.namedArguments[#destination] as String).toLowerCase().startsWith('lntb') ? 'lightning' : 'onchain';
     }
+    if (i.memberName == #crateApiArkBtcArkPayFee) {
+      return Future.value('{"fee":"3","gross":"1003","max_route_delay":40}');
+    }
+    if (i.memberName == #crateApiArkBtcArkOffboardFee) {
+      return Future.value('{"fee":"250","gross":"1250","vtxos":1}');
+    }
     if (i.memberName == #crateApiBtcConfirmed) fundingReads++;
     throw StateError('Unexpected core call: ${i.memberName}');
   }
@@ -64,7 +70,7 @@ void main() {
     await t.ensureVisible(find.byKey(const Key('send-review')));
     await t.tap(find.byKey(const Key('send-review')));
     await t.pumpAndSettle();
-    expect(find.text(DefaultWords.btcUpTo('0')), findsOneWidget);
+    expect(find.text(DefaultWords.noBtcThisWay), findsOneWidget);
     expect(find.byKey(const Key('send-btc-confirm')), findsNothing);
     expect(_InvoiceCore.fundingReads, 0);
     await t.pumpWidget(const SizedBox());

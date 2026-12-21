@@ -202,8 +202,9 @@ class WalletCache {
 
   /// Settles the payment of [hash] (a Lightning payment its payee held): done when [paid],
   /// else marked come back (`returned`), so History says it was not paid.
-  static Future<void> settleHeld(String hash, {required bool paid}) async {
+  static Future<void> settleHeld(String hash, {required bool paid, bool Function()? stillValid}) async {
     final list = List<Map<String, dynamic>>.from(await loadLnHistory());
+    if (stillValid != null && !stillValid()) return;
     var changed = false;
     for (final e in list) {
       if (e['hash'] == hash && e['pending'] == true) {
@@ -212,7 +213,7 @@ class WalletCache {
         changed = true;
       }
     }
-    if (changed) await saveLnHistory(list);
+    if (changed && (stillValid == null || stillValid())) await saveLnHistory(list);
   }
 
   /// The payments to an address out of the tree this wallet asked for (address_payments.dart):

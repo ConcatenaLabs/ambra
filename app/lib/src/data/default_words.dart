@@ -209,6 +209,9 @@ class DefaultWords {
   static String btcSentAfterBlock(String amount) => 'Sent $amount BTC. $arrivesAfterBlock';
   static String btcUpTo(String amount) => 'You can send up to $amount BTC this way now.';
   static const couldNotSend = 'This payment could not be made. Nothing was sent.';
+  static const noBtcThisWay = 'No BTC can be sent this way now. Nothing was sent.';
+  static const btcFeeShort = 'Your BTC does not cover the fee of this payment. Nothing was sent.';
+  static const feeChanged = 'The fee changed, so nothing was sent. Here it is with the fee now.';
 
   /// When the service holding BTC for instant payments stops renewing it and it would soon need
   /// renewing, the wallet moves it to its own Bitcoin address by itself (the web wallet's words).
@@ -316,7 +319,7 @@ class DefaultWords {
         rowSending, pendingNotSent('5', 'USDX'), pendingMaybeSent('5', 'USDX'), sameOnItsWay,
         redoing('5', 'USDX'), keptSafe('5', 'USDX'), received('5', 'USDX'), btcFee, feeIn('USDX'),
         arrivesAfterBlock, noFees, btcSentAfterBlock('0.001'),
-        btcUpTo('0.001'), couldNotSend, byAddress(arrivesAfterBlock), arrivesNextBlock, moving('0.001', 'BTC'),
+        btcUpTo('0.001'), couldNotSend, noBtcThisWay, btcFeeShort, feeChanged, byAddress(arrivesAfterBlock), arrivesNextBlock, moving('0.001', 'BTC'),
         byAddressLarge('1,500'), byAddressNoWay, giveCode, invoiceNoWay,
         homeLine, homeButton, homeQuoting, homeTitle, homeAsset('50', 'USDX', '0.00000145 USDX'), homeAsset('50', 'USDX', ''),
         homeWhen(37), homeWhen(0), homeConfirm, homeWorking, homeNotNow('5', 'USDX'), homeNothing,

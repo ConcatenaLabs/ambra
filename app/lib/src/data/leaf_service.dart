@@ -3892,10 +3892,6 @@ BigInt? boardFee(Object? quote) {
   return BigInt.tryParse('${fee['amount'] ?? ''}');
 }
 
-/// What of each asset is on its way to the wallet: its leaves not final yet (the
-/// balance's `arca` standing `pending`), and the coins the operator announced and has not
-/// handed over yet (the schedule's `pending_coins`, each `{asset, value}`), which no
-/// figure counts until they come.
 /// What of each asset the library marks `redoing` in [coins]: live once, then out of the chain
 /// with the Bitcoin block it rested on, being redone. Still the wallet's, and counted.
 Map<String, BigInt> redoingAtomsOf(List<dynamic>? coins) {
@@ -3923,6 +3919,11 @@ Map<String, BigInt> keptSafeAtomsOf(Map? balance) {
   return out;
 }
 
+/// What of each asset is on its way to the wallet: its leaves not final yet (the
+/// balance's `arca` standing `pending`), what a sweep took and the operator has not yet repaid
+/// (`returning`), and the coins the operator announced and has not handed over yet (the
+/// schedule's `pending_coins`, each `{asset, value}`). The first two are in the asset's figure
+/// but cannot be spent; no figure counts an announced coin until it comes.
 Map<String, BigInt> arrivingAtomsOf(Map? balance, [Map? schedule]) {
   final out = <String, BigInt>{};
   void add(Object? asset, Object? v) {
@@ -3934,7 +3935,10 @@ Map<String, BigInt> arrivingAtomsOf(Map? balance, [Map? schedule]) {
   final arca = balance?['arca'];
   if (arca is Map) {
     arca.forEach((asset, by) {
-      if (by is Map) add(asset, by['pending']);
+      if (by is Map) {
+        add(asset, by['pending']);
+        add(asset, by['returning']);
+      }
     });
   }
   final announced = schedule?['pending_coins'];

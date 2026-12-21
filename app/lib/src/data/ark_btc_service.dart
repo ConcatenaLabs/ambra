@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import '../rust/api.dart' as core;
 import '../rust/api/ark_btc.dart' as ark;
 import 'ark_limits.dart';
+import 'btc_lightning.dart' show decodeBtcInvoice;
 import 'user_onchain.dart';
 import 'move_backoff.dart';
 import 'btc_state.dart';
@@ -21,6 +22,10 @@ import 'wallet_repository.dart';
 /// What the ark can pay one address now, in sats ([ArkBtcService.moveRoomOf]): the most, its own fee
 /// paid out of what is spendable; that fee; what is spendable; and the least the address takes.
 typedef MoveRoom = ({BigInt max, BigInt fee, BigInt spendable, BigInt min});
+
+/// What one payment out of the ark costs on top of its amount, in sats, and whether the ark's
+/// coins can pay it as they stand ([ArkBtcService.quote]).
+typedef ArkQuote = ({BigInt fee, bool payable});
 
 /// BTC on the Bitcoin ark, in user mode: the wallet's BTC lives there by itself,
 /// native bitcoin the holder can always take on the chain. Confirmed BTC at the
@@ -712,6 +717,48 @@ class ArkBtcService extends ChangeNotifier {
 
   /// What a destination is to the ark wallet: `ark`, `lightning`, `onchain` or `none`.
   String kindOf(String destination) => ark.arkKindOf(destination: destination);
+
+  /// The core's `pay_fee` for a Lightning payment, read. A fee that does not read is a refusal,
+  /// never a payment reviewed as free.
+  static ArkQuote payQuoteOf(Map answer) => (fee: _quotedFee(answer), payable: true);
+
+  /// The core's `offboard_fee` for a payment to a Bitcoin address, read. With no coins found to
+  /// pay it (`vtxos` 0) the ark cannot make it now, and the fee is only the most it could be.
+  static ArkQuote offboardQuoteOf(Map answer) {
+    final vtxos = answer['vtxos'];
+    return (fee: _quotedFee(answer), payable: vtxos is int && vtxos > 0);
+  }
+
+  static BigInt _quotedFee(Map answer) {
+    final fee = moveFeeOf(answer);
+    if (fee < BigInt.zero) throw const FormatException('a negative fee');
+    return fee;
+  }
+
+  /// What paying [sats] to [destination], of [kind] ([kindOf]), costs now. A payment to another
+  /// wallet of the ark costs nothing.
+  Future<ArkQuote> quote(String kind, String destination, BigInt sats) async => switch (kind) {
+        'lightning' => payQuoteOf(jsonDecode(await ark.arkPayFee(sats: sats)) as Map),
+        'onchain' => offboardQuoteOf(jsonDecode(await ark.arkOffboardFee(destination: destination, sats: sats)) as Map),
+        'ark' => (fee: BigInt.zero, payable: true),
+        _ => throw ArgumentError.value(kind, 'kind'),
+      };
+
+  /// Whether [error] is [payInvoice] refusing a fee above the one it was held to.
+  static bool feeRefused(Object error) => '$error'.contains("refused: the payment's fee");
+
+  /// Pays [invoice] out of the ark, refused with nothing moved when its fee is over [maxFee].
+  /// The answer is [send]'s for an invoice (`state`, `payment_hash`); a payment that failed
+  /// throws.
+  Future<Map<String, dynamic>> payInvoice(String invoice, {required BigInt maxFee}) async {
+    final hash = '${decodeBtcInvoice(invoice)['payment_hash']}';
+    LeafService.instance.personActed();
+    final out = Map<String, dynamic>.from(
+        jsonDecode(await ark.arkPay(invoice: invoice, maxFeeSats: maxFee, wait: true)) as Map);
+    unawaited(refresh());
+    if (out['state'] == 'failed') throw StateError('${out['reason'] ?? 'the payment failed'}');
+    return {...out, 'payment_hash': hash};
+  }
 
   /// Pays [sats] (null: the invoice's own amount) to [destination] out of the ark. For an
   /// invoice the answer carries the payment's `state` and `payment_hash`: `complete` once the
