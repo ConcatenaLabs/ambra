@@ -585,7 +585,7 @@ void main() {
     expect(await e.records(), [prior]);
   });
 
-  final notTakenBack = throwsA(allOf(isA<StorageFullError>(), isNot(isA<LapsedError>())));
+  final notTakenBack = throwsA(allOf(isA<TakeBackError>(), isA<StorageFullError>(), isNot(isA<LapsedError>())));
 
   for (final state in [null, 'repricing']) {
     for (final followed in [false, if (state != null) true]) {
@@ -622,6 +622,34 @@ void main() {
     });
     await expectLater(e.confirm(q.choice!, q.ticket!), notTakenBack);
     expect(await e.records(), hasLength(2));
+  });
+
+  test('taking back a lapsed record trims old ended trades to fit a tight store', () async {
+    final s = DearerFee();
+    final (_, q) = await restingTicket(s);
+    final oldEnded = [
+      for (var i = 0; i < 6; i++)
+        {'id': 'ended-$i', 'at': i, 'endedAt': i, 'state': 'settled', 'source': 'leaf-resting', 'ticket': q.ticket!.toJson()},
+    ];
+    s.stored = jsonEncode(oldEnded);
+    final d = DearerFee.of(s).d;
+    var tight = false;
+    var trimmed = false;
+    final e = over(d, run: (cmd, a) async {
+      if (cmd == 'order_fill_resting') tight = true;
+      return d.run(cmd, a);
+    }, write: (v) async {
+      if (tight && (jsonDecode(v) as List).length >= oldEnded.length) {
+        trimmed = true;
+        throw Exception('no space left');
+      }
+      await d.write(v);
+    });
+    await expectLater(e.confirm(q.choice!, q.ticket!), throwsA(isA<LapsedError>()));
+    expect(trimmed, isTrue);
+    final kept = await e.records();
+    expect(kept.where((r) => r['state'] == 'confirming'), isEmpty);
+    expect(kept.length, lessThan(oldEnded.length));
   });
 }
 
