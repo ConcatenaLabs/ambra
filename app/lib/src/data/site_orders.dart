@@ -255,7 +255,7 @@ class SiteOrders {
         'no-funds' => UserWords.noFunds(_tick(pay)),
         'not-ready' => UserWords.notReady(_tick(pay), q.soon),
         'redoing' => UserWords.redoing(_tick(pay)),
-        'busy' => UserWords.busy(_tick(pay)),
+        'busy' => q.moving ? UserWords.busyMoving(_tick(pay)) : UserWords.busy(_tick(pay)),
         'freeing' => UserWords.freeing(_tick(pay), q.soon),
         'readying' => UserWords.readying(_tick(pay), q.soon),
         // More than the wallet holds, nothing of it on its way: the whole of it, named.

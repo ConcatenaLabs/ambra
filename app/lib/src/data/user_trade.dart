@@ -368,6 +368,10 @@ class UserWords {
   // ready in a minute or two.
   // Held by an order the person placed: they can act on it.
   static String busy(String pay) => 'Your $pay is held by an order you placed, and can be traded once it is filled or cancelled. Nothing has moved.';
+  /// Held by something the wallet is still doing (a payment, or a move of its own), with no
+  /// order to cancel and no time to promise.
+  static String busyMoving(String pay) =>
+      'Your $pay is held by a payment or a move still under way, and can be traded once that is done. Nothing has moved.';
   static String notReady(String pay, [bool soon = false]) => soon
       ? 'Your $pay is on its way: it is ready to trade in a minute or two. Nothing has moved.'
       : 'Your $pay is not ready to trade yet: it is once the next Bitcoin blocks settle it. Nothing has moved.';
@@ -504,6 +508,7 @@ class UserWords {
     tooSmall,
     noFunds('XT'),
     busy('XT'),
+    busyMoving('XT'),
     notReady('XT'),
     notReady('XT', true),
     redoing('XT'),
@@ -1030,6 +1035,7 @@ class QuoteResult {
   /// part-ready: what can be paid now.
   final BigInt? ready;
   /// BTC: more of what the wallet holds at its address is being moved where trades pay from.
+  /// With 'busy': held by a payment or a move under way, not by an order.
   final bool moving;
   /// What is not ready yet is ready in a minute or two (the operator's anchor depth is 0).
   final bool soon;
@@ -2425,7 +2431,10 @@ class UserTradeEngine {
           // More than the balance shows was answered above.
           return QuoteResult.no('settle-first');
         }
-        return QuoteResult.no('not-ready', soon: soonNow);
+        // BTC on its way in waits for its blocks. BTC the wallet holds with none on its way and
+        // none payable is held by a payment or a move under way.
+        if ((d.btcArriving?.call() ?? BigInt.zero) > BigInt.zero) return QuoteResult.no('not-ready', soon: soonNow);
+        return QuoteResult.no('busy', moving: true);
       }
       return QuoteResult.no('no-funds');
     }

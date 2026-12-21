@@ -392,6 +392,8 @@ class _BalanceTabState extends State<BalanceTab> {
   bool _refreshing = false;
 
   Future<void> _loadCached() async {
+    // What the leaf wallet last read, shown until it opens (this tab listens to it).
+    unawaited(LeafService.instance.loadSnapshot());
     final b = await WalletCache.loadBalances();
     final btcSats = await WalletCache.loadBtc();
     if (mounted && _sync == null) {
@@ -564,7 +566,8 @@ class _BalanceTabState extends State<BalanceTab> {
     // per row, its parts one tap away; developer mode splits it beside the row and
     // keeps the Lightning controls.
     final dev = DevMode.instance.on;
-    final leafAtoms = LeafService.instance.joined ? LeafService.instance.leafAtoms() : const <String, BigInt>{};
+    // Before the leaf wallet opens, what it last read for this wallet counts.
+    final leafAtoms = LeafService.instance.shownLeafAtoms();
     // What is on its way (developer mode shows "<amount> <TICKER> arriving" under the figure): an
     // asset with nothing yet but something arriving still gets its row.
     final arriving = LeafService.instance.joined ? LeafService.instance.arrivingAtoms() : const <String, BigInt>{};
@@ -738,7 +741,7 @@ class _BalanceTabState extends State<BalanceTab> {
                     balance: byId[h]!,
                     figure: figureOf[h],
                     dev: dev,
-                    leavesJoined: LeafService.instance.joined,
+                    leavesJoined: LeafService.instance.joined || leafAtoms.isNotEmpty,
                     frozen: LeafService.instance.joined ? LeafService.instance.frozenAtoms(h) : BigInt.zero,
                     arriving: arriving[h],
                     redoing: redoing[h],

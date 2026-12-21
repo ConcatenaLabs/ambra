@@ -115,7 +115,7 @@ void main() {
     expect(shell, contains('Timer.periodic(kChainReadEvery'));
     expect(kChainReadEvery, const Duration(seconds: 60));
     final leaves = File('lib/src/data/leaf_service.dart').readAsStringSync();
-    expect(RegExp(r"difference\(readAt\) >= boardRead\) \{\s*try \{\s*balance = await run\('balance'\)").hasMatch(leaves), isTrue);
+    expect(RegExp(r"difference\(readAt\) >= boardRead\) \{\s*try \{\s*await _readBalance\(\)").hasMatch(leaves), isTrue);
     expect(LeafService.boardRead <= const Duration(seconds: 60), isTrue);
   });
 }

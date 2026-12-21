@@ -13,6 +13,7 @@ import '../data/default_words.dart';
 import '../data/config.dart';
 import '../data/dev_mode.dart';
 import '../data/format.dart';
+import '../data/hidden_assets.dart';
 import '../data/leaf_service.dart';
 import '../data/lightning_to_ark.dart';
 import '../data/price_service.dart';
@@ -20,6 +21,7 @@ import '../data/speed_up_service.dart';
 import '../data/user_trade.dart';
 import '../data/wallet_cache.dart';
 import '../data/wallet_repository.dart';
+import '../data/wallet_switch.dart' show walletGeneration;
 import '../theme/theme.dart';
 import '../widgets/widgets.dart';
 import 'rescue_screen.dart';
@@ -34,7 +36,11 @@ class HistoryTab extends StatefulWidget {
 }
 
 class _HistoryTabState extends State<HistoryTab> {
-  List<core.TxRow>? _txs;
+  List<core.TxRow>? _txs; // every transaction; default mode leaves [_boards] out as it lists
+  Set<String> _boards = const {};
+  String? _txsTag; // the wallet [_txs] and [_boards] are of
+  int? _txsGen; // the wallet generation [_txs] and [_boards] were read for
+  int _boardsSeen = 0;
   String? _error;
   List<OampTransfer> _oamp = const []; // locally-tracked restricted transfers
   List<Map<String, dynamic>> _ln = const []; // Lightning history (written by the LN cards)
@@ -47,9 +53,10 @@ class _HistoryTabState extends State<HistoryTab> {
     super.initState();
     _loadCached(); // show last-known history at once, refresh below
     _load(); // eager: load at launch (also reloads on activation)
-    // At launch History loads before the leaf wallet opens; once it is open the list is read
-    // again, so the wallet's own boards are known and left out.
+    // Once the leaf wallet opens the list is read again, with any board it names that was not
+    // kept; a board made later leaves the list as it is kept.
     LeafService.instance.addListener(_onLeaves);
+    DevMode.instance.addListener(_onMode);
     _loadSidecars(); // restricted-transfer tracker + Lightning history
     _loadTrades();
     // While History is there, pending payments are looked up again every half minute.
@@ -61,6 +68,7 @@ class _HistoryTabState extends State<HistoryTab> {
   @override
   void dispose() {
     LeafService.instance.removeListener(_onLeaves);
+    DevMode.instance.removeListener(_onMode);
     _paymentsTimer?.cancel();
     _tradesChanged?.cancel();
     super.dispose();
@@ -80,10 +88,57 @@ class _HistoryTabState extends State<HistoryTab> {
     if (mounted) setState(() => _trades = tradeHistoryRows(r));
   }
 
+  /// Whether the wallet [tag], read at [generation], is still the open one and this list is
+  /// still on screen. Asked after every await, before anything is kept or shown.
+  Future<bool> _stillOpen(String tag, int generation) async {
+    final m = await WalletRepository.instance.readMnemonic();
+    return mounted && generation == walletGeneration && m != null && HiddenAssets.fingerprintOf(m) == tag;
+  }
+
+  /// Drops what is shown of another wallet than [tag] or an earlier generation.
+  void _showFor(String tag, int generation) {
+    if ((_txsTag != null && _txsTag != tag) || (_txsGen != null && _txsGen != generation)) {
+      setState(() {
+        _txs = null;
+        _boards = const {};
+        _error = null;
+      });
+    }
+    _txsTag = tag;
+    _txsGen = generation;
+  }
+
+  void _dropStaleWallet() {
+    if (_txsGen != null && _txsGen != walletGeneration) {
+      _txs = null;
+      _boards = const {};
+      _txsTag = null;
+      _txsGen = null;
+      _error = null;
+      _loadedWithLeaves = false;
+    }
+  }
+
   Future<void> _loadCached() async {
-    var txs = await WalletCache.loadTxs();
-    if (txs != null && !DevMode.instance.on) txs = withoutBoards(txs, LeafService.instance.boardTxids);
-    if (txs != null && mounted && _txs == null) setState(() => _txs = txs);
+    final generation = walletGeneration;
+    try {
+      final m = await WalletRepository.instance.readMnemonic();
+      if (m == null) return;
+      final tag = HiddenAssets.fingerprintOf(m);
+      // The kept boards first, so no list is shown before they are known.
+      final boards = await LeafService.instance.loadBoardTxids(m);
+      final txs = await WalletCache.loadTxs(tag);
+      if (!await _stillOpen(tag, generation)) return;
+      _showFor(tag, generation);
+      setState(() {
+        _boards = {..._boards, ...boards};
+        _txs ??= txs;
+      });
+    } catch (_) {}
+  }
+
+  void _onMode() {
+    if (mounted) setState(_dropStaleWallet);
   }
 
   /// Load (then re-derive) the restricted-transfer tracker and the Lightning
@@ -212,6 +267,7 @@ class _HistoryTabState extends State<HistoryTab> {
   @override
   void didUpdateWidget(HistoryTab oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _dropStaleWallet();
     // Re-pull when the tab is opened so newly-confirmed/received txs show up
     // without restarting the app.
     if (widget.isActive && !oldWidget.isActive) {
@@ -223,43 +279,61 @@ class _HistoryTabState extends State<HistoryTab> {
 
   bool _loadedWithLeaves = false;
   void _onLeaves() {
+    if (!mounted) return;
+    final stale = _txsGen != null && _txsGen != walletGeneration;
+    if (stale || LeafService.instance.boardTxids.length != _boardsSeen) {
+      setState(() {
+        _dropStaleWallet();
+        _boardsSeen = LeafService.instance.boardTxids.length;
+      });
+    }
     if (_loadedWithLeaves || !LeafService.instance.open || !mounted) return;
     _loadedWithLeaves = true;
     _load();
   }
 
   Future<void> _load() async {
+    final generation = walletGeneration;
+    String? tag;
     try {
       final m = await WalletRepository.instance.readMnemonic();
       if (m == null) return;
-      var txs = await core.walletTransactions(mnemonic: m, esploraUrl: Backend.esplora);
-      // A board moves the wallet's own coins into the instant part: nothing left the wallet,
-      // so default mode lists no payment for it (developer mode keeps every transaction).
-      if (!DevMode.instance.on) {
-        final boards = await LeafService.instance.boardTransactions();
-        txs = withoutBoards(txs, boards);
-      }
+      tag = HiddenAssets.fingerprintOf(m);
+      if (!await _stillOpen(tag, generation)) return;
+      _showFor(tag, generation);
+      final txs = await core.walletTransactions(mnemonic: m, esploraUrl: Backend.esplora);
+      if (!await _stillOpen(tag, generation)) return;
+      final boards = await LeafService.instance.boardTransactions();
+      if (!await _stillOpen(tag, generation)) return;
       txs.sort((a, b) {
         if (a.height == null && b.height == null) return 0;
         if (a.height == null) return -1; // unconfirmed first
         if (b.height == null) return 1;
         return b.height!.compareTo(a.height!);
       });
-      WalletCache.saveTxs(txs); // persist for the next launch
-      if (mounted) {
-        setState(() {
-          _txs = txs;
-          _error = null;
-        });
-      }
+      // Persisted for the next launch.
+      final saveTag = tag;
+      unawaited(WalletCache.saveTxs(saveTag, txs, current: () => _stillOpen(saveTag, generation))
+          .catchError((Object _) {}));
+      setState(() {
+        _boards = {..._boards, ...boards};
+        _txs = txs;
+        _error = null;
+      });
     } catch (e) {
+      if (tag != null && !await _stillOpen(tag, generation)) return;
       if (mounted && _txs == null) setState(() => _error = friendlyError(e)); // keep last-good on reload
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final txs = _txs;
+    // A board moves the wallet's own coins into the instant part: nothing left the wallet, so
+    // default mode lists no payment for it (developer mode keeps every transaction).
+    final all = _txs;
+    final txs = all == null || DevMode.instance.on
+        ? all
+        : withoutBoards(all, {..._boards, ...LeafService.instance.boardTxids});
     return RefreshIndicator(
       onRefresh: () async {
         await _load();
@@ -281,7 +355,7 @@ class _HistoryTabState extends State<HistoryTab> {
           ),
           const SizedBox(height: 16),
         ],
-        if (_error != null)
+        if (_error != null && txs == null) // the kept list stands over a failed reload
           AmbraCard(child: Text(_error!, style: const TextStyle(color: AmbraColors.red)))
         else if (txs == null)
           const Padding(padding: EdgeInsets.only(top: 40), child: Center(child: CircularProgressIndicator(color: AmbraColors.amber)))
@@ -603,8 +677,57 @@ class _TxRowView extends StatelessWidget {
     return top;
   }
 
+  /// Default mode: a payment, as any other: what happened, when, and how much.
+  Widget _payment(BuildContext context) {
+    final swap = tx.kind == 'swap' ? swapLine(tx.deltas) : null;
+    final top = swap == null ? _top() : null;
+    var amount = '';
+    var amountColor = AmbraColors.dim;
+    if (top != null) {
+      final label = SeqAssets.labelFor(top.assetId);
+      final atoms = BigInt.tryParse(top.atoms) ?? BigInt.zero;
+      amount = '${atoms.isNegative ? '' : '+'}${formatAtoms(atoms.toString(), label.precision)} ${label.ticker}';
+      amountColor = atoms.isNegative ? AmbraColors.amber2 : AmbraColors.green;
+    }
+    final waiting = tx.height != null
+        ? null
+        : (SpeedUpService.instance.isSpedUp(tx.txid) ? SpeedUpService.spedUp : DefaultWords.rowPending);
+    final small = [if (tx.timestamp != null) _fmtTime(tx.timestamp), ?waiting].join(' · ');
+    return InkWell(
+      onTap: () => _open(context),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: Row(children: [
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(_paymentTitle(tx), style: const TextStyle(color: AmbraColors.txt, fontWeight: FontWeight.w600, fontSize: 14)),
+              if (small.isNotEmpty) ...[
+                const SizedBox(height: 3),
+                Text(small, style: AmbraText.sub),
+              ],
+            ]),
+          ),
+          if (amount.isNotEmpty) ...[
+            const SizedBox(width: 10),
+            Text(amount, style: AmbraText.mono.copyWith(color: amountColor, fontWeight: FontWeight.w700, fontSize: 14)),
+          ],
+        ]),
+      ),
+    );
+  }
+
+  Future<void> _open(BuildContext context) async {
+    final rescuedTxid = await showTxDetail(context, tx);
+    if (rescuedTxid != null && context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(ambraSnack('Rescue broadcast · ${rescuedTxid.substring(0, 16)}…'));
+      onRescued();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (!DevMode.instance.on) return _payment(context);
     final (fg, bg, text) = _badgeFor(tx.kind);
     final top = _top();
     String amount = '';
@@ -621,19 +744,10 @@ class _TxRowView extends StatelessWidget {
       amount = '${neg ? '' : '+'}$formatted ${label.ticker}';
       amountColor = neg ? AmbraColors.amber2 : AmbraColors.green;
     }
-    final when = tx.height == null
-        ? (!DevMode.instance.on && SpeedUpService.instance.isSpedUp(tx.txid) ? SpeedUpService.spedUp : 'unconfirmed')
-        : 'block ${tx.height}';
+    final when = tx.height == null ? 'unconfirmed' : 'block ${tx.height}';
 
     return InkWell(
-      onTap: () async {
-        final rescuedTxid = await showTxDetail(context, tx);
-        if (rescuedTxid != null && context.mounted) {
-          ScaffoldMessenger.of(context)
-              .showSnackBar(ambraSnack('Rescue broadcast · ${rescuedTxid.substring(0, 16)}…'));
-          onRescued();
-        }
-      },
+      onTap: () => _open(context),
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 12),
         child: Row(children: [
@@ -653,6 +767,25 @@ class _TxRowView extends StatelessWidget {
       ),
     );
   }
+}
+
+/// What a transaction's row is called in default mode.
+String _paymentTitle(core.TxRow tx) {
+  final swap = tx.kind == 'swap' ? swapLine(tx.deltas) : null;
+  if (swap != null) {
+    final legs = swap.split(' → +');
+    // The paid leg without its sign: the sentence says which way it went.
+    return DefaultWords.rowSwapped(legs.first.substring(1), legs.last);
+  }
+  return switch (tx.kind) {
+    'incoming' => DefaultWords.rowReceived,
+    'outgoing' => DefaultWords.rowSent,
+    'redeposit' => DefaultWords.rowMoved,
+    'issuance' => DefaultWords.rowIssued,
+    'reissuance' => DefaultWords.rowReissued,
+    'burn' => DefaultWords.rowDestroyed,
+    _ => DefaultWords.rowTransaction,
+  };
 }
 
 /// A swap's two legs in one line, "−paid A → +got B": the asset that left the wallet (the largest
@@ -776,6 +909,7 @@ class _TxDetailSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final (fg, bg, badge) = _badgeFor(tx.kind);
+    final dev = DevMode.instance.on;
     final settled = tx.height != null;
     final showFee = tx.fee > BigInt.zero &&
         (tx.kind == 'outgoing' || tx.kind == 'burn' || tx.kind == 'issuance' || tx.kind == 'reissuance');
@@ -785,17 +919,21 @@ class _TxDetailSheet extends StatelessWidget {
         child: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             Row(children: [
-              _Badge(text: badge, fg: fg, bg: bg),
-              const SizedBox(width: 12),
-              Text(_kindTitle(tx.kind), style: AmbraText.h1),
+              if (dev) ...[
+                _Badge(text: badge, fg: fg, bg: bg),
+                const SizedBox(width: 12),
+              ],
+              Expanded(child: Text(dev ? _kindTitle(tx.kind) : _paymentTitle(tx), style: AmbraText.h1)),
             ]),
             const SizedBox(height: 18),
             AmbraCard(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
               child: Column(children: [
-                _DetailRow('Status', settled ? 'Settled · block ${tx.height} (anchor-bound to Bitcoin)' : 'Pending; not yet in a block'),
+                _DetailRow('Status', dev
+                    ? (settled ? 'Settled · block ${tx.height} (anchor-bound to Bitcoin)' : 'Pending; not yet in a block')
+                    : (settled ? DefaultWords.rowSettled : DefaultWords.rowPending)),
                 _DetailRow('Date', _fmtTime(tx.timestamp)),
-                _DetailRow('Network', 'sequentia-testnet'),
+                if (dev) _DetailRow('Network', 'sequentia-testnet'),
                 if (showFee) _DetailRow('Network fee', _feeText(tx)),
               ]),
             ),
@@ -807,20 +945,24 @@ class _TxDetailSheet extends StatelessWidget {
               child: Column(children: [for (final d in tx.deltas) _DeltaRow(delta: d)]),
             ),
             const SizedBox(height: 14),
-            const SectionLabel('Transaction ID'),
-            const SizedBox(height: 8),
-            SelectableText(tx.txid, style: AmbraText.mono.copyWith(fontSize: 13)),
-            const SizedBox(height: 16),
+            if (dev) ...[
+              const SectionLabel('Transaction ID'),
+              const SizedBox(height: 8),
+              SelectableText(tx.txid, style: AmbraText.mono.copyWith(fontSize: 13)),
+              const SizedBox(height: 16),
+            ],
             SecondaryButton(label: 'View in explorer', icon: Icons.open_in_new, onPressed: () => _openExplorer(context)),
-            const SizedBox(height: 10),
-            SecondaryButton(
-              label: 'Copy transaction id',
-              icon: Icons.copy,
-              onPressed: () {
-                Clipboard.setData(ClipboardData(text: tx.txid));
-                showAmbraToast(context, 'Transaction id copied');
-              },
-            ),
+            if (dev) ...[
+              const SizedBox(height: 10),
+              SecondaryButton(
+                label: 'Copy transaction id',
+                icon: Icons.copy,
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: tx.txid));
+                  showAmbraToast(context, 'Transaction id copied');
+                },
+              ),
+            ],
             // Developer mode offers the rescues; default mode speeds up by itself.
             if (!settled && DevMode.instance.on) ...[
               const SizedBox(height: 10),

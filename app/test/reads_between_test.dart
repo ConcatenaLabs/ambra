@@ -48,7 +48,7 @@ void main() {
     final pay = body('Future<dynamic> pay(String command,', '/// Reads balance, coins, participations and schedule again');
     expect(pay, contains('hold(w == null);'), reason: 'the hold lets go while the command waits (ambra#244)');
     expect(pay, contains('hold(false);'));
-    expect(pay, contains("balance = await run('balance')"));
+    expect(pay, contains('await _readBalance()'));
     expect(pay.contains('_asking++'), isFalse, reason: 'only hold() moves the count');
   });
 

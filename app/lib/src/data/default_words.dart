@@ -274,6 +274,18 @@ class DefaultWords {
       ? '$amount $ticker on its way to your own address: it arrives in about $hours hours, once this wallet is open.'
       : '$amount $ticker on its way to your own address.';
 
+  /// History's rows for what the chain holds: a payment, never its transaction id or block.
+  static const rowReceived = 'Received';
+  static const rowSent = 'Sent';
+  static const rowPending = 'Pending';
+  static const rowSettled = 'Settled';
+  static const rowMoved = 'Moved within your wallet';
+  static const rowIssued = 'Asset issued';
+  static const rowReissued = 'More of an asset issued';
+  static const rowDestroyed = 'Destroyed';
+  static const rowTransaction = 'Transaction';
+  static String rowSwapped(String paid, String got) => 'Swapped $paid for $got';
+
   /// The words no default-mode screen says (the contract's list).
   static const forbidden = [
     'rail', 'round', 'leaf', 'operator', 'tree', 'board', 'covenant', 'expiry', 'atom', 'sat', 'forfeit',
@@ -284,6 +296,8 @@ class DefaultWords {
 
   /// Every sentence above, filled with sample values: what the test reads.
   static List<String> all() => [
+        rowReceived, rowSent, rowPending, rowSettled, rowMoved, rowIssued, rowReissued, rowDestroyed,
+        rowTransaction, rowSwapped('5 XT', '3 YT'),
         newCode, amountInBtc, amountOptional,
         receiveLine, copy, moreOptions, fewerOptions, requestAmount, receiveWait, receiveTipConf, paymentArriving,
         restrictedReceive, restrictedLine, accountId, depositFor('USDX'),
