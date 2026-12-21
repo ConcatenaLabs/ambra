@@ -14,6 +14,7 @@ import 'seqln_keys.dart' as lnkeys;
 import 'ark_btc_service.dart';
 import 'config.dart';
 import 'dev_mode.dart';
+import 'hidden_assets.dart';
 import 'leaf_service.dart';
 import 'ln_max_payment.dart';
 import 'ln_payment_limit.dart';
@@ -48,7 +49,57 @@ import 'wallet_repository.dart';
 /// the web wallet's and Ambra browser's `lightning-to-ark.js`.
 class LightningToArk extends ChangeNotifier {
   LightningToArk._();
-  static final LightningToArk instance = LightningToArk._();
+  static LightningToArk? _instance;
+  // Screens keep their subscription while each wallet gets separate mutable state.
+  // Old continuations can only touch their abandoned instance.
+  static final ChangeNotifier _changes = ChangeNotifier();
+  final _guard = _MoveWallet();
+  static LightningToArk get instance {
+    if (_instance == null || !_instance!._guard.current) _instance = LightningToArk._();
+    return _instance!;
+  }
+  @override
+  void addListener(VoidCallback listener) => _changes.addListener(listener);
+  @override
+  void removeListener(VoidCallback listener) => _changes.removeListener(listener);
+  @override
+  void notifyListeners() {
+    if (_guard.current) _changes.notifyListeners();
+  }
+  String _key(String base) => '$base.${_guard.tag}';
+
+  Future<void>? _migration;
+  Future<SharedPreferences> _preferences() async {
+    final p = await _guard.wait(() => SharedPreferences.getInstance());
+    if (_guard.tag != null) {
+      try {
+        await _guard.wait(() => _migration ??= _migrate(p));
+      } catch (_) {
+        _migration = null;
+        rethrow;
+      }
+    }
+    return p;
+  }
+
+  Future<void> _migrate(SharedPreferences p) async {
+    for (final base in [_kPaid, _kOwnInvoices, _kGivenUp, _kClosed]) {
+      _guard.check();
+      if (!p.containsKey(base)) continue;
+      final key = _key(base);
+      final bool saved;
+      if (base == _kClosed) {
+        final legacy = jsonDecode(p.getString(base)!) as Map;
+        final tagged = jsonDecode(p.getString(key) ?? '{}') as Map;
+        saved = await _guard.wait(() => p.setString(key, jsonEncode({...legacy, ...tagged})));
+      } else {
+        final entries = {...?p.getStringList(base), ...?p.getStringList(key)};
+        saved = await _guard.wait(() => p.setStringList(key, entries.toList()));
+      }
+      if (!saved) throw StateError('Could not keep wallet records.');
+      await _guard.wait(() => p.remove(base));
+    }
+  }
 
   /// The least worth moving, in sats: below it the routing fee is too large a share.
   static const minMove = 5000;
@@ -122,39 +173,42 @@ class LightningToArk extends ChangeNotifier {
     final ark = ArkBtcService.instance;
     final ln = LightningService.instance;
     // Nothing moves before the ark's server has said its limits.
-    if (_running || DevMode.instance.on || !ark.open || !ark.limitsRead || !ln.configured || LeafService.instance.personBusy) return;
-    await _checkClosed();
-    final last = _lastTry;
-    if (last != null && DateTime.now().difference(last) < retry) return;
-    final m = await WalletRepository.instance.readMnemonic();
-    if (m == null) return;
+    if (!_guard.current || _guard.tag == null || _running || DevMode.instance.on || !ark.open || !ark.limitsRead || !ln.configured || LeafService.instance.personBusy) return;
     _running = true;
     try {
-      final st = await ln.getStatus(nodes: [lnkeys.ownNodeKeyForBtc(m)]);
+      await _guard.wait(() => _checkClosed());
+      final last = _lastTry;
+      if (last != null && DateTime.now().difference(last) < retry) return;
+      final m = await _guard.wait(() => WalletRepository.instance.readMnemonic());
+      if (m == null) return;
+      if (HiddenAssets.fingerprintOf(m) != _guard.tag) return;
+      final st = await _guard.wait(() => ln.getStatus(nodes: [lnkeys.ownNodeKeyForBtc(m)]));
       // Only a channel locked in can pay: one still opening is counted in the figure, not paid from.
       final all = ((st.raw['channels'] as List?) ?? const []).whereType<Map>().toList();
       final channels = all.where(channelLockedIn).toList();
       final spendable = legLiquidity(channels, RailTarget.btc()).spendable;
       final amount = withinArk(
-          withinAllowance(amountToMove(spendable), await LnPaymentLimit.instance.allowanceAtoms(LnPaymentLimit.kBtcKey)), ark.maxBoard);
+          withinAllowance(amountToMove(spendable), await _guard.wait(() => LnPaymentLimit.instance.allowanceAtoms(LnPaymentLimit.kBtcKey))), ark.maxBoard);
       if (amount == null) {
-        if (amountToMove(spendable) == null) await _closeEmptied(m, 'BTC', all, min: BigInt.from(minMove));
+        if (amountToMove(spendable) == null) await _guard.wait(() => _closeEmptied(m, 'BTC', all, min: BigInt.from(minMove)));
         return;
       }
       _lastTry = DateTime.now();
-      final invoice = await ark.invoice(amount);
-      await _markOwnInvoice(invoice);
+      final invoice = await _guard.wait(() => ark.invoice(amount));
+      await _guard.wait(() => _markOwnInvoice(invoice));
       moving = amount;
       notifyListeners();
       debugPrint('[ambra-ln-ark] moving $amount sat of $spendable from the channel to the ark');
-      final r = await ln.payInvoice(bolt11: invoice, asset: kLnBtc);
+      final r = await _guard.wait(() => ln.payInvoice(bolt11: invoice, asset: kLnBtc, checkWallet: _guard.check));
       debugPrint('[ambra-ln-ark] paid: ${r.paid}');
-      await ark.refresh();
+      await _guard.wait(() => ark.refresh());
       if (r.paid) {
         moving = null;
-        final again = await ln.getStatus(nodes: [lnkeys.ownNodeKeyForBtc(m)]);
-        await _closeEmptied(m, 'BTC', ((again.raw['channels'] as List?) ?? const []).whereType<Map>().toList(),
-            min: BigInt.from(minMove));
+        final again = await _guard.wait(() => ln.getStatus(nodes: [lnkeys.ownNodeKeyForBtc(m)]));
+        final fresh = ((again.raw['channels'] as List?) ?? const []).whereType<Map>().toList();
+        if (legLiquidity(fresh, RailTarget.btc()).balance <= legLiquidity(all, RailTarget.btc()).balance - amount) {
+          await _guard.wait(() => _closeEmptied(m, 'BTC', fresh, min: BigInt.from(minMove)));
+        }
       }
     } catch (e) {
       // A payment over what the phone's daily limit leaves is tried again once the day has
@@ -173,28 +227,29 @@ class LightningToArk extends ChangeNotifier {
   Future<void> tickAssets() async {
     final leaves = LeafService.instance;
     final ln = LightningService.instance;
-    if (_assetsRunning || DevMode.instance.on) return;
+    if (!_guard.current || _guard.tag == null || _assetsRunning || DevMode.instance.on) return;
     if (!leaves.open || !ln.configured || leaves.personBusy) {
       return _why(!leaves.open ? 'the leaf wallet is not open' : (!ln.configured ? 'no Lightning here' : 'a person asked for something'));
     }
     _assetsRunning = true;
     try {
-      final receives = await _receives(leaves);
-      _setMoving(receives, leaves.coins);
+      final receives = await _guard.wait(() => _receives(leaves));
+      await _guard.wait(() => _setMoving(receives, leaves.coins));
       final last = _lastAssetTry;
       if (last != null && DateTime.now().difference(last) < const Duration(minutes: 2)) return;
       _lastAssetTry = DateTime.now();
       final legs = lightningLegs(leaves.info);
       if (legs.isEmpty) return _why('the operator receives no asset over Lightning');
-      final m = await WalletRepository.instance.readMnemonic();
+      final m = await _guard.wait(() => WalletRepository.instance.readMnemonic());
       if (m == null) return;
+      if (HiddenAssets.fingerprintOf(m) != _guard.tag) return;
       final nodes = [for (final a in legs) lnkeys.ownNodeKeyForAsset(m, a)];
-      final givenUp = await _givenUp();
-      final st = await ln.getStatus(nodes: nodes);
+      final givenUp = await _guard.wait(() => _givenUp());
+      final st = await _guard.wait(() => ln.getStatus(nodes: nodes));
       // Only a channel locked in can pay: one still opening is counted in the figure, not paid from.
       final all = ((st.raw['channels'] as List?) ?? const []).whereType<Map>().toList();
       final channels = all.where(channelLockedIn).toList();
-      await _checkClosed();
+      await _guard.wait(() => _checkClosed());
       for (final asset in legs) {
         if (leaves.personBusy) break;
         final a8 = asset.substring(0, 8);
@@ -209,12 +264,14 @@ class LightningToArk extends ChangeNotifier {
         }
         final spendable = legLiquidity(channels, RailTarget.asset(hex: asset)).spendable;
         final min = minLeaves(leaves.info)[asset];
-        if (amountToMove(spendable, min: min) == null) await _closeEmptied(m, asset, all, min: min ?? BigInt.one);
+        if (amountToMove(spendable, min: min) == null) {
+          await _closeAsset(m, asset, all, min: min ?? BigInt.one);
+        }
         if (spendable <= BigInt.zero) {
           _why('$a8: nothing to pay from a channel that is locked in');
           continue;
         }
-        final allowance = await LnPaymentLimit.instance.allowanceAtoms(asset);
+        final allowance = await _guard.wait(() => LnPaymentLimit.instance.allowanceAtoms(asset));
         var amount = withinAllowance(amountToMove(spendable, min: min), allowance, min: min);
         if (amount == null) {
           _why('$a8: $spendable in the channel, too little to move (smallest leaf $min, the day\'s limit $allowance)');
@@ -232,13 +289,13 @@ class LightningToArk extends ChangeNotifier {
         }
         try {
           movingFrom[asset] = legLiquidity(channels, RailTarget.asset(hex: asset)).balance;
-          await _moveAsset(leaves, ln, asset, amount, spendable);
+          await _guard.wait(() => _moveAsset(leaves, ln, asset, amount!, spendable));
         } catch (e) {
           _assetRefused[asset] = DateTime.now();
           debugPrint('[ambra-ln-ark] ${asset.substring(0, 8)} not moved now: $e');
         }
       }
-      _setMoving(await _receives(leaves), leaves.coins);
+      await _guard.wait(() async => _setMoving(await _guard.wait(() => _receives(leaves)), leaves.coins));
     } catch (e) {
       debugPrint('[ambra-ln-ark] asset channels not read now: $e');
     } finally {
@@ -248,7 +305,7 @@ class LightningToArk extends ChangeNotifier {
 
   // ---- emptied channels: closed when that is cheap and safe, or kept with the reason ----
 
-  /// A close is made only when what comes back is at least this many times its fee.
+  /// A close is made only when what comes back is more than this many times its fee.
   static const closeWorth = 4;
 
   /// How long what a close paid stays in the figure at most, waiting for the wallet's scan.
@@ -274,9 +331,9 @@ class LightningToArk extends ChangeNotifier {
 
   Future<void> _loadClosed() async {
     if (_closedLoaded) return;
-    final p = await SharedPreferences.getInstance();
+    final p = await _preferences();
     try {
-      final j = jsonDecode(p.getString(_kClosed) ?? '{}');
+      final j = jsonDecode(p.getString(_key(_kClosed)) ?? '{}');
       if (j is Map) _closed = {for (final e in j.entries) if (e.value is Map) '${e.key}': Map<String, dynamic>.from(e.value as Map)};
     } catch (_) {}
     _closedLoaded = true;
@@ -287,8 +344,8 @@ class LightningToArk extends ChangeNotifier {
     // Records past the hold are no longer needed for the figure; a day of them keeps a channel
     // from being closed twice.
     _closed.removeWhere((_, v) => now - ((v['at'] as num?)?.toInt() ?? 0) > const Duration(days: 1).inMilliseconds);
-    final p = await SharedPreferences.getInstance();
-    await p.setString(_kClosed, jsonEncode(_closed));
+    final p = await _preferences();
+    await _guard.wait(() => p.setString(_key(_kClosed), jsonEncode(_closed)));
   }
 
   /// What cooperative closes paid the wallet that its own scan does not count yet, in [kind]'s
@@ -300,13 +357,58 @@ class LightningToArk extends ChangeNotifier {
   /// Closes each emptied channel of [kind] in [channels] when that is cheap and safe; otherwise
   /// says why it stays ([closeWhy]). [min] is the least a move is in that kind.
   Future<void> _closeEmptied(String mnemonic, String kind, List<Map> channels, {required BigInt min}) async {
-    if (_closing || DevMode.instance.on) return;
-    await _loadClosed();
+    _guard.check();
+    if (_closing || DevMode.instance.on || HiddenAssets.fingerprintOf(mnemonic) != _guard.tag) return;
+    _closing = true;
+    try {
+      await _guard.wait(() => _closeEmptiedChecked(mnemonic, kind, channels, min: min));
+    } finally {
+      _closing = false;
+    }
+  }
+
+  Future<void> _closeAsset(String mnemonic, String asset, List<Map> channels, {required BigInt min}) async {
+    try {
+      await _guard.wait(() => _closeEmptied(mnemonic, asset, channels, min: min));
+    } catch (e) {
+      _guard.check();
+      _why('${asset.substring(0, 8)}: close check unavailable: $e');
+    }
+  }
+
+  @visibleForTesting
+  Future<void> closeAssetForTest(String mnemonic, String asset, List<Map> channels, {required BigInt min}) =>
+      _closeAsset(mnemonic, asset, channels, min: min);
+  @visibleForTesting
+  Future<NodePayResult> Function(String, String)? debugPay;
+  @visibleForTesting
+  Future<void> moveAssetForTest(String asset, BigInt amount) =>
+      _moveAsset(LeafService.instance, LightningService.instance, asset, amount, amount);
+
+  @visibleForTesting
+  Future<BigInt?> Function(String)? debugCloseFee;
+  @visibleForTesting
+  String Function(String, String)? debugOwnNode;
+  @visibleForTesting
+  Future<CloseResult> Function(String, String, Map)? debugClose;
+  @visibleForTesting
+  Future<void> closeEmptiedForTest(String mnemonic, String kind, List<Map> channels, {required BigInt min}) =>
+      _closeEmptied(mnemonic, kind, channels, min: min);
+
+  Future<void> _closeEmptiedChecked(String mnemonic, String kind, List<Map> channels, {required BigInt min}) async {
+    if (kind != 'BTC') {
+      final receives = await _guard.wait(() => _receives(LeafService.instance));
+      final givenUp = await _guard.wait(_givenUp);
+      if (receivesUnderWay(receives, kind, DateTime.now(), givenUp: givenUp)) return;
+    }
+    await _guard.wait(() => _loadClosed());
     final btc = kind == 'BTC';
     final target = btc ? RailTarget.btc() : RailTarget.asset(hex: kind);
     final moving = btc ? this.moving != null : movingAssets.containsKey(kind);
     for (final c in channels) {
-      if ('${c['node_key'] ?? ''}'.isEmpty || !channelMatches(c, target)) continue;
+      _guard.check();
+      final own = debugOwnNode?.call(mnemonic, kind) ?? (btc ? lnkeys.ownNodeKeyForBtc(mnemonic) : lnkeys.ownNodeKeyForAsset(mnemonic, kind));
+      if (c['node_key'] != own || !channelMatches(c, target)) continue;
       final id = '${c['short_channel_id'] ?? c['scid'] ?? c['node_key']}';
       final was = _closed[id];
       if (was != null &&
@@ -317,44 +419,30 @@ class LightningToArk extends ChangeNotifier {
       final left = _big(c['balance_units'] ?? c['spendable_units'] ?? 0);
       BigInt? fee;
       try {
-        fee = await _closeFee(kind);
+        fee = await _guard.wait(() => _closeFee(kind));
       } catch (_) {}
+      _guard.check();
       final v = closeVerdict(channel: c, left: left, spendable: _big(c['spendable_units'] ?? 0), fee: fee, min: min, moving: moving);
       closeWhy[id] = v.why;
       if (!v.close) {
         _why('${kind.length > 8 ? kind.substring(0, 8) : kind} channel $id stays open: ${v.why}');
         continue;
       }
-      _closing = true;
       // Held in the figure from the moment the channel leaves the service's list, before its
       // close has answered.
       _closed[id] = {'at': DateTime.now().millisecondsSinceEpoch, 'txid': null, 'type': 'closing', 'kind': kind, 'left': '$left'};
-      await _saveClosed();
+      await _guard.wait(() => _saveClosed());
       notifyListeners();
       try {
         debugPrint('[ambra-ln-ark] closing the emptied ${btc ? 'BTC' : kind.substring(0, 8)} channel $id, $left left in it, fee about $fee');
-        final chain = btc ? 'btc' : 'seq';
-        final nodeKey = await LightningService.instance.connectNode(mnemonic, chain: chain, asset: btc ? null : kind);
-        final dest = (await core.receiveAddressAt(mnemonic: mnemonic, index: BtcState.instance.unifiedNext, confidential: false)).address;
-        // The device refuses a close of this side's balance to any script it was not told is ours.
-        await LightningService.instance.approveCloseDestination(nodeKey, await core.addressScriptPubkey(address: dest));
-        final scid = '${c['short_channel_id'] ?? c['scid'] ?? ''}';
-        final r = await LspClient.channelClose(
-            chain: chain,
-            destination: dest,
-            asset: btc ? null : kind,
-            node: nodeKey,
-            scid: scid.isEmpty ? null : scid,
-            unilateraltimeout: closeUnilateralSeconds,
-            // The service answers once the peer has signed, or after the unilateral timeout.
-            timeout: const Duration(seconds: closeUnilateralSeconds + 60));
+        final r = await _guard.wait(() => _cooperativeClose(mnemonic, kind, c));
         _closed[id] = {
           'at': DateTime.now().millisecondsSinceEpoch,
           'txid': r.closingTxid,
           'type': r.type,
           'kind': kind,
           'left': '$left',
-          'address': r.destination ?? dest,
+          'address': r.destination,
         };
         closeWhy[id] = null;
         debugPrint('[ambra-ln-ark] closed $id: ${r.type ?? ''} ${r.closingTxid ?? ''}');
@@ -368,19 +456,41 @@ class LightningToArk extends ChangeNotifier {
         closeWhy[id] = 'its close was refused now, and is tried again later: $e';
         debugPrint('[ambra-ln-ark] close of $id refused: $e');
       } finally {
-        await _saveClosed();
-        _closing = false;
+        await _guard.wait(() => _saveClosed());
         notifyListeners();
       }
     }
+  }
+
+  Future<CloseResult> _cooperativeClose(String mnemonic, String kind, Map c) async {
+    if (debugClose != null) return _guard.wait(() => debugClose!(mnemonic, kind, c));
+    final btc = kind == 'BTC';
+    final chain = btc ? 'btc' : 'seq';
+    final nodeKey = await _guard.wait(() => LightningService.instance.connectNode(mnemonic, chain: chain, asset: btc ? null : kind, checkWallet: _guard.check));
+    if (nodeKey != c['node_key']) throw StateError('The channel belongs to a different node.');
+    final dest = (await _guard.wait(() => core.receiveAddressAt(mnemonic: mnemonic, index: BtcState.instance.unifiedNext, confidential: false))).address;
+    // The device refuses a close of this side's balance to any script it was not told is ours.
+    final script = await _guard.wait(() => core.addressScriptPubkey(address: dest));
+    await _guard.wait(() => LightningService.instance.approveCloseDestination(nodeKey, script));
+    final scid = '${c['short_channel_id'] ?? c['scid'] ?? ''}';
+    return await _guard.wait(() => LspClient.channelClose(
+        chain: chain,
+        destination: dest,
+        asset: btc ? null : kind,
+        node: nodeKey,
+        scid: scid.isEmpty ? null : scid,
+        unilateraltimeout: closeUnilateralSeconds,
+        // The service answers once the peer has signed, or after the unilateral timeout.
+        timeout: const Duration(seconds: closeUnilateralSeconds + 60)));
   }
 
   /// What closing a channel of [kind] costs this side, in its atoms: about 200 vB at the
   /// default fee rate (2 sat/vB on testnet4; 2 of the policy unit per vB on Sequentia, valued in
   /// the asset at the fee exchange rates). Null when the asset has no rate now.
   Future<BigInt?> _closeFee(String kind) async {
+    if (debugCloseFee != null) return _guard.wait(() => debugCloseFee!(kind));
     if (kind == 'BTC') return BigInt.from(400);
-    final rates = await ApiClient.feeRates();
+    final rates = await _guard.wait(() => ApiClient.feeRates());
     final rate = rates[kind] ?? rates[SeqAssets.labelFor(kind).ticker];
     if (rate == null || rate <= BigInt.zero) return null;
     final policy = BigInt.from(400) * BigInt.from(100000000);
@@ -390,7 +500,7 @@ class LightningToArk extends ChangeNotifier {
   /// Asks the chain whether each close's payment is there, and marks it counted once the
   /// wallet's own scan of that chain ran after it was first seen there.
   Future<void> _checkClosed() async {
-    await _loadClosed();
+    await _guard.wait(() => _loadClosed());
     var changed = false;
     final now = DateTime.now().millisecondsSinceEpoch;
     for (final v in _closed.values) {
@@ -400,7 +510,7 @@ class LightningToArk extends ChangeNotifier {
       final btc = v['kind'] == 'BTC';
       if (v['found'] == null) {
         try {
-          final r = await http.get(Uri.parse('${btc ? Backend.testnet4 : Backend.esplora}/tx/$txid/status'), headers: Backend.authHeaders)
+          final r = await _guard.wait(() => http.get(Uri.parse('${btc ? Backend.testnet4 : Backend.esplora}/tx/$txid/status'), headers: Backend.authHeaders))
               .timeout(const Duration(seconds: 15));
           if (r.statusCode != 200) continue;
         } catch (_) {
@@ -416,7 +526,7 @@ class LightningToArk extends ChangeNotifier {
       }
     }
     if (changed) {
-      await _saveClosed();
+      await _guard.wait(() => _saveClosed());
       notifyListeners();
     }
   }
@@ -433,19 +543,23 @@ class LightningToArk extends ChangeNotifier {
   Future<void> _moveAsset(LeafService leaves, LightningService ln, String asset, BigInt amount, BigInt spendable) async {
     // What the operator charges and what the claim's margins take is the library's to check
     // (its bound refuses more); a quote refused says why nothing moves.
-    await leaves.run('lightning_receive_quote', {'asset': asset, 'amount': '$amount'});
-    final r = await leaves.run('lightning_receive', {'asset': asset, 'amount': '$amount', 'description': 'Ambra: from the channel to the tree'})
+    await _guard.wait(() => leaves.run('lightning_receive_quote', {'asset': asset, 'amount': '$amount'}));
+    final r = await _guard.wait(() => leaves.run('lightning_receive', {'asset': asset, 'amount': '$amount', 'description': 'Ambra: from the channel to the tree'}))
         as Map;
     final hash = '${r['payment_hash']}';
-    await _markPaid(hash);
+    await _guard.wait(() => _markPaid(hash));
     final ticker = SeqAssets.labelFor(asset).ticker;
     debugPrint('[ambra-ln-ark] moving $amount of $spendable $ticker (${asset.substring(0, 8)}) from the channel to the tree, '
         'leaf ${r['value']}, fee ${r['fee']}, hash $hash');
-    _setMoving(await _receives(leaves), leaves.coins);
+    try {
+      await _guard.wait(() async => _setMoving(await _guard.wait(() => _receives(leaves)), leaves.coins));
+    } catch (_) {
+      _guard.check();
+    }
     try {
       // Held by the operator until the leaf's round: the call may outlast its wait, and the
       // payment goes on; the leaf wallet's sync claims the leaf and settles it.
-      final p = await ln.payInvoice(bolt11: '${r['invoice']}', asset: asset);
+      final p = await _guard.wait(() => debugPay?.call('${r['invoice']}', asset) ?? ln.payInvoice(bolt11: '${r['invoice']}', asset: asset, checkWallet: _guard.check));
       debugPrint('[ambra-ln-ark] ${asset.substring(0, 8)} paid: ${p.paid}');
     } on TimeoutException catch (e) {
       debugPrint('[ambra-ln-ark] ${asset.substring(0, 8)} payment still on its way: $e (the receive is followed by its hash)');
@@ -453,17 +567,15 @@ class LightningToArk extends ChangeNotifier {
       // Refused before anything left the channel (no route, the phone's limit): the receive is
       // given up, and nothing is moving.
       debugPrint('[ambra-ln-ark] ${asset.substring(0, 8)} not moved now: $e');
-      await _unmarkPaid(hash);
+      await _guard.wait(() => _unmarkPaid(hash));
       _assetRefused[asset] = LnPaymentLimit.isRefusal(e) ? DateTime.now().add(limitWait - retry) : DateTime.now();
     }
   }
 
   Future<Map> _receives(LeafService leaves) async {
-    try {
-      return ((await leaves.run('lightning_receives')) as Map?) ?? const {};
-    } catch (_) {
-      return const {};
-    }
+    final read = await _guard.wait(() => leaves.run('lightning_receives'));
+    if (read is! Map) throw StateError('Receives could not be read.');
+    return read;
   }
 
   static const _kOwnInvoices = 'ambra.lnToArk.invoices';
@@ -471,44 +583,44 @@ class LightningToArk extends ChangeNotifier {
   /// The ark invoices this wallet paid from its own channel: a move within the wallet, which
   /// History does not list as money received.
   Future<Set<String>> ownInvoices() async {
-    final p = await SharedPreferences.getInstance();
-    return (p.getStringList(_kOwnInvoices) ?? const []).toSet();
+    final p = await _preferences();
+    return (p.getStringList(_key(_kOwnInvoices)) ?? const []).toSet();
   }
 
   Future<void> _markOwnInvoice(String invoice) async {
-    final p = await SharedPreferences.getInstance();
-    final l = p.getStringList(_kOwnInvoices) ?? <String>[];
-    await p.setStringList(_kOwnInvoices, [...l.length > 50 ? l.sublist(l.length - 50) : l, invoice]);
+    final p = await _preferences();
+    final l = p.getStringList(_key(_kOwnInvoices)) ?? <String>[];
+    await _guard.wait(() => p.setStringList(_key(_kOwnInvoices), [...l.length > 50 ? l.sublist(l.length - 50) : l, invoice]));
   }
 
   Future<Set<String>> _paid() async {
-    final p = await SharedPreferences.getInstance();
-    return (p.getStringList(_kPaid) ?? const []).toSet();
+    final p = await _preferences();
+    return (p.getStringList(_key(_kPaid)) ?? const []).toSet();
   }
 
   Future<void> _markPaid(String hash) async {
-    final p = await SharedPreferences.getInstance();
-    final l = p.getStringList(_kPaid) ?? <String>[];
-    if (!l.contains(hash)) await p.setStringList(_kPaid, [...l.length > 50 ? l.sublist(l.length - 50) : l, hash]);
+    final p = await _preferences();
+    final l = p.getStringList(_key(_kPaid)) ?? <String>[];
+    if (!l.contains(hash)) await _guard.wait(() => p.setStringList(_key(_kPaid), [...l.length > 50 ? l.sublist(l.length - 50) : l, hash]));
   }
 
   /// A receive whose payment was refused: neither moving nor under way.
   Future<void> _unmarkPaid(String hash) async {
-    final p = await SharedPreferences.getInstance();
-    await p.setStringList(_kPaid, [...(p.getStringList(_kPaid) ?? const <String>[]).where((h) => h != hash)]);
-    final g = p.getStringList(_kGivenUp) ?? <String>[];
-    await p.setStringList(_kGivenUp, [...g.length > 50 ? g.sublist(g.length - 50) : g, hash]);
+    final p = await _preferences();
+    await _guard.wait(() => p.setStringList(_key(_kPaid), [...(p.getStringList(_key(_kPaid)) ?? const <String>[]).where((h) => h != hash)]));
+    final g = p.getStringList(_key(_kGivenUp)) ?? <String>[];
+    await _guard.wait(() => p.setStringList(_key(_kGivenUp), [...g.length > 50 ? g.sublist(g.length - 50) : g, hash]));
   }
 
   static const _kGivenUp = 'ambra.lnToArk.givenUp';
 
   Future<Set<String>> _givenUp() async {
-    final p = await SharedPreferences.getInstance();
-    return (p.getStringList(_kGivenUp) ?? const []).toSet();
+    final p = await _preferences();
+    return (p.getStringList(_key(_kGivenUp)) ?? const []).toSet();
   }
 
   Future<void> _setMoving(Map receives, List<dynamic> coins) async {
-    final next = movingOf(receives, coins, await _paid());
+    final next = movingOf(receives, coins, await _guard.wait(() => _paid()));
     movingFrom.removeWhere((a, _) => !next.containsKey(a));
     if (!mapEquals(next, movingAssets)) {
       movingAssets = next;
@@ -589,7 +701,7 @@ bool channelLockedIn(Map c) => '${c['state'] ?? ''}'.toUpperCase() == 'CHANNELD_
   if (LightningToArk.amountToMove(spendable, min: min) != null) return (close: false, why: 'it still holds enough to move');
   if (left <= BigInt.zero) return (close: false, why: 'nothing of this wallet’s is left in it');
   if (fee == null) return (close: false, why: 'its closing fee cannot be priced now');
-  if (left < fee * BigInt.from(LightningToArk.closeWorth)) {
+  if (left <= fee * BigInt.from(LightningToArk.closeWorth)) {
     return (close: false, why: 'closing it would cost too much of the $left left in it (about $fee)');
   }
   return (close: true, why: null);
@@ -617,4 +729,22 @@ BigInt closingOf(Map<String, Map<String, dynamic>> closed, String kind, List<Map
     n += BigInt.tryParse('${v['left'] ?? ''}') ?? BigInt.zero;
   });
   return n;
+}
+
+/// A move belongs to one wallet, including every continuation after a wait.
+class _MoveWallet {
+  final generation = LeafService.instance.walletGeneration;
+  final tag = DevMode.instance.tag;
+  bool get current => generation == LeafService.instance.walletGeneration && tag == DevMode.instance.tag;
+  void check() {
+    if (!current) throw StateError('The wallet changed.');
+  }
+  Future<T> wait<T>(Future<T> Function() work) async {
+    check();
+    try {
+      return await work();
+    } finally {
+      check();
+    }
+  }
 }

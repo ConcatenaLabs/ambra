@@ -2161,7 +2161,9 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
         ark: ArkBtcService.instance.open ? ArkBtcService.instance.held : null,
         target: h == kBtcSentinel ? RailTarget.btc() : RailTarget.asset(hex: h, ticker: SeqAssets.labelFor(h).ticker));
     return UserComposer(
-      key: ValueKey('userComposer-$tag'),
+      key: ValueKey('userComposer-$tag-$_userGeneration'),
+      waitForLiveWallet: true,
+      isActive: widget.isActive,
       engine: _userEngine!,
       draftKey: 'ambra.usercomposer.draft.$tag',
       // What the person can pay with: BTC always, and every other asset only once the wallet

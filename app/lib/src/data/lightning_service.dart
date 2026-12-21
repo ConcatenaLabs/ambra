@@ -315,7 +315,8 @@ class LightningService extends ChangeNotifier {
   /// Idempotent per node_key: a live signer is reused. Returns the LSP registry node_key. Throws a
   /// clean message when Lightning is not [configured] (dormant) or the signer cannot come online.
   /// Mirrors seqln.js provisionAndConnect.
-  Future<String> connectNode(String mnemonic, {String chain = 'seq', String? asset}) async {
+  Future<String> connectNode(String mnemonic, {String chain = 'seq', String? asset, void Function()? checkWallet}) async {
+    checkWallet?.call();
     if (!configured) throw Exception('Lightning is not enabled on this node.');
     final btc = chain == 'btc';
     if (!btc && (asset == null || asset.isEmpty)) throw Exception('connectNode: an asset id is required.');
@@ -328,6 +329,7 @@ class LightningService extends ChangeNotifier {
       chain: btc ? 'btc' : 'seq',
       label: label,
     );
+    checkWallet?.call();
     final nodeKey = node.key.isNotEmpty
         ? node.key
         : (btc ? keys.ownNodeKeyForBtc(mnemonic) : keys.ownNodeKeyForAsset(mnemonic, asset!));
@@ -343,6 +345,7 @@ class LightningService extends ChangeNotifier {
     try {
       await LspClient.waitNodeReady(nodeKey);
     } catch (_) {/* the signer connect below surfaces a link error if it truly isn't up */}
+    checkWallet?.call();
     final wsUrl = _wsBaseFor() + wsPath;
     // The node's LN identity comes from the per-node DERIVED signing seed (id.signingSeed), NOT the raw
     // mnemonic — so each own node has a distinct node_id and a seed imported into the web wallet presents
@@ -353,7 +356,10 @@ class LightningService extends ChangeNotifier {
     await LnPaymentLimit.instance.applyTo(signer, [btc ? LnPaymentLimit.kBtcKey : asset!]);
     // The wallet's own close destinations this node may already be closing to: the device keeps
     // none across a start.
-    for (final hex in await CloseDestinations.forNode(nodeKey)) {
+    checkWallet?.call();
+    final destinations = await CloseDestinations.forNode(nodeKey);
+    checkWallet?.call();
+    for (final hex in destinations) {
       try {
         signer.approveCloseDestination(_hexBytes(hex));
       } catch (_) {}
@@ -373,10 +379,13 @@ class LightningService extends ChangeNotifier {
         hostStaticPubkey: _hexBytes(hostPub),
         deviceStaticPrivkey: id.transportPrivkey,
       );
+      checkWallet?.call();
       own.nodeId = await signer.whenNodeId(timeout: const Duration(seconds: 30));
+      checkWallet?.call();
       own.connected = true;
       notifyListeners();
     } catch (e) {
+      await signer.disconnect();
       own.signer = null;
       own.connected = false;
       throw Exception(
@@ -419,11 +428,14 @@ class LightningService extends ChangeNotifier {
   /// Pay [bolt11] from the user's OWN hosted [asset] node (the device co-signs each HTLC). [asset]
   /// selects which node pays, mirroring the web wallet's pay-from-asset dropdown. Throws a clean
   /// message when Lightning is dormant.
-  Future<NodePayResult> payInvoice({required String bolt11, required String asset}) async {
+  Future<NodePayResult> payInvoice({required String bolt11, required String asset, void Function()? checkWallet}) async {
+    checkWallet?.call();
     final m = await WalletRepository.instance.readMnemonic();
+    checkWallet?.call();
     if (m == null) throw Exception('Your wallet is locked; unlock it and try again.');
     final nodeKey =
-        asset == kLnBtc ? await connectNode(m, chain: 'btc') : await connectNode(m, asset: asset);
+        asset == kLnBtc ? await connectNode(m, chain: 'btc', checkWallet: checkWallet) : await connectNode(m, asset: asset, checkWallet: checkWallet);
+    checkWallet?.call();
     try {
       return await LspClient.nodePay(nodeKey: nodeKey, bolt11: bolt11);
     } catch (e) {
