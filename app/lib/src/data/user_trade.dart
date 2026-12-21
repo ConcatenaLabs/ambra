@@ -1069,6 +1069,10 @@ class LapsedError implements Exception {
   String toString() => 'the price is no longer held';
 }
 
+/// The terms lapsed before anything was signed, but the store refused to take back the record
+/// written for them: it is still there, so this is no [LapsedError].
+class TakeBackError extends StorageFullError {}
+
 /// What the engine needs from the app.
 class UserTradeDeps {
   UserTradeDeps({
@@ -1296,8 +1300,10 @@ class UserTradeEngine {
   /// then with none; one that refuses even that refuses the trade ([StorageFullError]): [confirm]
   /// writes the record before anything is signed, so a trade whose record cannot be kept is never
   /// signed. A record's first write in an ended state stamps when it ended (`endedAt`).
-  Future<Map<String, dynamic>> _put(Map<String, dynamic> rec) {
-    final f = (_writes ?? Future<void>.value()).then((_) => _putNow(rec));
+  Future<Map<String, dynamic>> _put(Map<String, dynamic> rec) => _inTurn(() => _putNow(rec));
+
+  Future<T> _inTurn<T>(Future<T> Function() write) {
+    final f = (_writes ?? Future<void>.value()).then((_) => write());
     final tail = f.then<void>((_) {}, onError: (_) {});
     _writes = tail;
     unawaited(tail.whenComplete(() { if (identical(_writes, tail)) _writes = null; }));
@@ -1305,6 +1311,20 @@ class UserTradeEngine {
   }
 
   Future<void>? _writes;
+
+  /// How many times this engine changed each record: a read that a change overtook is made again.
+  final _rev = <String, int>{};
+  void _changed(Object? id) => _rev.update('$id', (n) => n + 1, ifAbsent: () => 1);
+
+  /// Hands [go] the record [id] as the store holds it (null: none), never a copy that a write or a
+  /// take-back overtook while it was being read. [go] starts in the same turn as that is checked.
+  Future<T> _asStored<T>(String id, FutureOr<T> Function(Map<String, dynamic>? stored) go) async {
+    while (true) {
+      final rev = _rev[id];
+      final stored = (await records()).where((r) => '${r['id']}' == id).firstOrNull;
+      if (_rev[id] == rev) return go(stored);
+    }
+  }
 
   Future<Map<String, dynamic>> _putNow(Map<String, dynamic> rec) async {
     if (kEndedStates.contains(rec['state']) && rec['endedAt'] == null) rec['endedAt'] = d.now();
@@ -1320,23 +1340,48 @@ class UserTradeEngine {
     } else {
       l.add(rec);
     }
+    await _writeList(l);
+    _changed(rec['id']);
+    _changes.add(null);
+    return rec;
+  }
+
+  /// Writes the list, with fewer ended trades kept if the store refuses it ([StorageFullError]).
+  Future<void> _writeList(List<Map<String, dynamic>> l) async {
     final keep = d.keepEnded ?? kKeepEnded, bytes = d.keepBytes ?? kKeepBytes;
     Object? refused;
     for (final (k, b) in [(keep, bytes), (keep ~/ 4, bytes ~/ 4), (0, 0)]) {
       try {
         await d.write(jsonEncode(boundedRecords(l, k, b)));
-        refused = null;
-        break;
+        return;
       } catch (e) {
         refused = e;
       }
     }
-    if (refused != null) {
-      d.log('[user trade] the trade records could not be written: $refused');
-      throw StorageFullError();
+    d.log('[user trade] the trade records could not be written: $refused');
+    throw StorageFullError();
+  }
+
+  /// Takes back what a confirm wrote under [id] when it lapsed before anything was signed: nothing
+  /// was attempted, so the store holds what it held before ([before]), or no record at all.
+  /// [TakeBackError]: the store refused, and still holds the confirm's record.
+  Future<void> _takeBack(String id, Map<String, dynamic>? before) async {
+    try {
+      if (before != null) {
+        await _put(before);
+      } else {
+        await _inTurn(() async {
+          final l = await records();
+          l.removeWhere((r) => r['id'] == id);
+          await _writeList(l);
+          _changed(id);
+          _changes.add(null);
+        });
+      }
+    } catch (e) {
+      d.log('[user trade] a lapsed trade\'s record could not be taken back: $e');
+      throw TakeBackError();
     }
-    _changes.add(null);
-    return rec;
   }
 
   final _changes = StreamController<void>.broadcast(sync: false);
@@ -2550,6 +2595,19 @@ class UserTradeEngine {
     }
   }
 
+  /// Whether the firm offer behind [c] (of a composed trade, its first step's) has run out, or is
+  /// too close to it to be signed.
+  bool _offerLapsed(Candidate c) {
+    final first = c.composed?.first ?? c;
+    final offer = switch (first.source) {
+      'leaf-maker' => first.offer,
+      'btc-gateway' => first.btc?.offer,
+      _ => null,
+    };
+    final exp = int.tryParse('${offer?['expires_at'] ?? ''}');
+    return exp != null && exp * 1000 - d.now() < kFirmMarginMs;
+  }
+
   /// Trades this engine is confirming now: their records read `confirming` while the step is taken,
   /// and following them ([advance]) waits until it is.
   final _confirmingNow = <String>{};
@@ -2561,20 +2619,38 @@ class UserTradeEngine {
   ///
   /// [prior]: a trade priced again ('repricing') goes on in its own record, so it is never made twice;
   /// what it paid already ([paidAlready]) is counted in what it pays and in its fees.
+  ///
+  /// [LapsedError]: the terms no longer hold and nothing was signed. No trade came of it: the store
+  /// holds no record of it, and [prior] stays as it was. An offer already run out is refused before
+  /// anything is written, and [started] is not called; terms found changed at the step itself take
+  /// back the record written for it. [TakeBackError] when the store refuses that.
   Future<Map<String, dynamic>> confirm(Candidate c, Ticket t, {void Function(String id)? started, Map<String, dynamic>? prior, Map<String, dynamic>? extra}) async {
     // What the wallet can pay changes with this trade: the next quote reads it afresh.
     if (d.current?.call() == false) throw const BringRefusal('wallet-changed');
     _holdings = null;
+    if (_offerLapsed(c)) {
+      drop(c);
+      throw LapsedError();
+    }
     final id = extra?['id'] as String? ?? (prior != null ? '${prior['id']}' : '${d.now()}-${d.now().hashCode.toRadixString(16)}${(await records()).length}');
     final tj = t.toJson();
     if (c.composed != null) {
       final cc = c.composed!;
-      final rec = await _put({'id': id, 'at': d.now(), 'source': 'composed', 'state': 'confirming', 'ticket': tj,
-        'via': cc.via, 'viaAtoms': '${cc.viaAtoms}', 'moveFee': '${cc.moveFee}', 'secondFee': '${cc.secondFee}', 'secondFeeAsset': cc.secondFeeAsset});
-      started?.call(id);
-      final first = await confirm(cc.first, cc.firstTicket, extra: {'id': '$id.1', 'partOf': id});
-      rec['first'] = first['id']; rec['state'] = ['failed', 'returned', 'undone'].contains(first['state']) ? 'returned' : 'sent';
-      return _put(rec);
+      // Not followed while its first step is being taken.
+      _confirmingNow.add(id);
+      try {
+        final rec = await _put({'id': id, 'at': d.now(), 'source': 'composed', 'state': 'confirming', 'ticket': tj,
+          'via': cc.via, 'viaAtoms': '${cc.viaAtoms}', 'moveFee': '${cc.moveFee}', 'secondFee': '${cc.secondFee}', 'secondFeeAsset': cc.secondFeeAsset});
+        started?.call(id);
+        final first = await confirm(cc.first, cc.firstTicket, extra: {'id': '$id.1', 'partOf': id});
+        rec['first'] = first['id']; rec['state'] = ['failed', 'returned', 'undone'].contains(first['state']) ? 'returned' : 'sent';
+        return await _put(rec);
+      } on LapsedError {
+        await _takeBack(id, null);
+        rethrow;
+      } finally {
+        _confirmingNow.remove(id);
+      }
     }
     // A ticket accepted while what it pays waits for a round: the trade is written waiting for those
     // coins, bound to the least the ticket names, and goes by itself once they are through
@@ -2609,7 +2685,9 @@ class UserTradeEngine {
     }
     _confirmingNow.add(id);
     final Map<String, dynamic> rec;
+    final Map<String, dynamic>? before;
     try {
+      before = (await records()).where((r) => r['id'] == id).firstOrNull ?? prior;
       rec = await _put({
         'id': id,
         'at': prior?['at'] ?? d.now(),
@@ -2632,6 +2710,9 @@ class UserTradeEngine {
     started?.call(id);
     try {
       return await _confirm(c, rec);
+    } on LapsedError {
+      await _takeBack(id, before);
+      rethrow;
     } finally {
       _confirmingNow.remove(id);
       _changes.add(null);
@@ -2665,9 +2746,6 @@ class UserTradeEngine {
       if (c.source == 'leaf-maker') {
         final exp = int.tryParse('${c.offer!['expires_at'] ?? ''}');
         if (exp != null && exp * 1000 - d.now() < kFirmMarginMs) {
-          rec['state'] = 'failed';
-          rec['error'] = 'the firm offer lapsed before it was confirmed';
-          await _put(rec);
           release(c.entry.maker, '${c.offer!['swap']}');
           throw LapsedError();
         }
@@ -2730,7 +2808,8 @@ class UserTradeEngine {
       if (c.source == 'btc-gateway') return await _btcT.confirm(c.entry.maker!, c.btc!, rec);
       throw StateError('no such source');
     } catch (e) {
-      if (e is BtcLapsed) throw LapsedError();
+      // Nothing was signed: no failure to record ([confirm] takes the record back).
+      if (e is BtcLapsed || e is LapsedError) throw LapsedError();
       // What it pays waits only for a round (the library's `settle_first`, or its coins of the asset
       // not live yet: just received, still arriving): nothing moved. The trade is kept, with the
       // price the person accepted as its bound, while those coins go through the next round; then it
@@ -2804,7 +2883,7 @@ class UserTradeEngine {
       }
       // A BTC trade's step that did not answer may still have been made (the library completes it
       // at its next sync): it is looked for, and called failed only if it never shows.
-      if (rec['state'] == 'confirming' && c.source == 'btc-gateway' && e is! BtcLapsed && !RegExp(r'^(Exception: )?refused\b', caseSensitive: false).hasMatch('$e')) {
+      if (rec['state'] == 'confirming' && c.source == 'btc-gateway' && !RegExp(r'^(Exception: )?refused\b', caseSensitive: false).hasMatch('$e')) {
         rec['uncertain'] = true;
         rec['uncertainAt'] = d.now();
         rec['error'] = '$e';
@@ -2841,16 +2920,19 @@ class UserTradeEngine {
   Future<Map<String, dynamic>> advance(Map<String, dynamic> rec) {
     final id = '${rec['id']}';
     // The callback returns nothing: returning the removed future would wait on itself.
-    return _advancing[id] ??= () async {
-      final cur = (await records()).where((r) => '${r['id']}' == id).firstOrNull ?? rec;
+    return _advancing[id] ??= _asStored(id, (stored) async {
+      // A record being confirmed is always stored: one that is gone was taken back (its confirm
+      // lapsed), and a copy read before that is never written back.
+      if (stored == null && rec['state'] == 'confirming') return rec;
+      final cur = stored ?? rec;
       if (cur['source'] == 'composed') {
-        return await claimComposed(id, () async {
-          final fresh = (await records()).where((r) => r['id'] == id).firstOrNull ?? cur;
-          return _advance(fresh);
-        }) ?? cur;
+        return await claimComposed(id, () => _asStored(id, (fresh) async {
+          if (fresh == null && cur['state'] == 'confirming') return cur;
+          return _advance(fresh ?? cur);
+        })) ?? cur;
       }
       return _advance(cur);
-    }().whenComplete(() {
+    }).whenComplete(() {
       _advancing.remove(id);
     });
   }
@@ -3254,7 +3336,19 @@ class UserTradeEngine {
       return await confirm(q.choice!, q.ticket!, prior: stored);
     } catch (e) {
       d.log('[user trade] going ahead again: $e');
-      return (await records()).where((r) => r['id'] == rec['id']).firstOrNull ?? rec;
+      // The trade's record could not be put back as it was: not a trade standing as before.
+      if (e is TakeBackError) rethrow;
+      final now = (await records()).where((r) => r['id'] == rec['id']).firstOrNull;
+      // The terms lapsed before anything was signed: the trade stands as it was and is priced again
+      // at the next advance, within the same time.
+      if (e is LapsedError && now != null && now['state'] == state && d.now() - since > mostMs) {
+        rec = now;
+        rec['state'] = 'returned';
+        rec['whyKind'] = 'moved';
+        rec['error'] = 'the price was not held long enough to go ahead';
+        return back();
+      }
+      return now ?? rec;
     }
   }
 

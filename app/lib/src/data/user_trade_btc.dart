@@ -412,13 +412,12 @@ class BtcTrades {
   }
 
   /// Takes the one step of a confirmed BTC trade; the record is written before anything is signed.
+  /// [BtcLapsed]: nothing was signed, the offer and the invoice are let go of, and the record is the
+  /// caller's to take back.
   Future<Map<String, dynamic>> confirm(String maker, BtcTerms t, Map<String, dynamic> rec) async {
     final o = t.offer;
     final exp = int.tryParse('${o['expires_at'] ?? ''}');
     if (exp != null && exp * 1000 - now() < firmMarginMs) {
-      rec['state'] = 'failed';
-      rec['error'] = 'the firm offer lapsed before it was confirmed';
-      await put(rec);
       release(maker, '${o['swap']}');
       if (t.invoice != null) _cancel(_forTerms(t), '${t.invoice!['payment_hash']}');
       throw const BtcLapsed();
@@ -446,9 +445,6 @@ class BtcTrades {
         // meanwhile: a coin arrived or settled, and another one is chosen): nothing was signed, and
         // the price is asked again and shown, never paid on terms nobody saw.
         if (!'$e'.contains('changed since it was shown')) rethrow;
-        rec['state'] = 'failed';
-        rec['error'] = 'what the payment spends changed before it was confirmed';
-        await put(rec);
         release(maker, '${o['swap']}');
         if (t.invoice != null) _cancel(_forTerms(t), '${t.invoice!['payment_hash']}');
         throw const BtcLapsed();
@@ -485,7 +481,14 @@ class BtcTrades {
     final r =
         (await run('lightning_receive', {'asset': rec['receiveAsset'], 'amount': t.receiveQuote!['amount'], 'hash': rec['hash'], 'max_fee_ppm': maxFeePpm}))
             as Map;
-    if (r['fee'] != t.receiveQuote!['fee'] || r['value'] != t.receiveQuote!['value']) throw Exception('the receive changed since it was shown');
+    // A receive on other terms than the ticket's: the maker is never asked to lock for it and no BTC
+    // is paid, so the price is asked again and shown.
+    if (r['fee'] != t.receiveQuote!['fee'] || r['value'] != t.receiveQuote!['value']) {
+      log('[user trade] the receive changed since it was shown');
+      release(maker, '${o['swap']}');
+      if (t.invoice != null) _cancel(_forTerms(t), '${t.invoice!['payment_hash']}');
+      throw const BtcLapsed();
+    }
     rec['invoiceX'] = r['invoice'];
     // Nothing of the wallet's is locked until it pays the BTC, which waits for its leaf. From here
     // the trade is under way whatever the maker answers now: a lock it refused is asked for again

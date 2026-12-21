@@ -838,8 +838,7 @@ class _UserComposerState extends State<UserComposer> {
         _reset();
         _busy = false;
       });
-      await _review();
-      if (mounted && _ticket != null) setState(() => _note = UserWords.priceMoved);
+      await _priceAgain();
       return;
     }
     if (first is Object && first is! Map && first != #later) {
@@ -856,6 +855,7 @@ class _UserComposerState extends State<UserComposer> {
       await _loadTrades();
       return;
     }
+    final asked = _amount.text, pay = _pay, get = _get;
     setState(() {
       _reset();
       _busy = false;
@@ -869,11 +869,23 @@ class _UserComposerState extends State<UserComposer> {
         debugPrint('[user composer] confirm: step taken in ${DateTime.now().difference(t0).inMilliseconds} ms'
             '${r is Map ? '' : ': $r'}');
         if (mounted) await _loadTrades();
+        // Lapsed after the screen was freed: no trade came of it, so the price is asked again,
+        // unless the person has moved on to something else.
+        if (r is LapsedError && _currentWallet && !_busy && _ticket == null && _pay == pay && _get == get && _amount.text.isEmpty && _receive.text.isEmpty) {
+          _amount.text = asked;
+          await _priceAgain();
+        }
         _follow();
       }));
     } else {
       _follow();
     }
+  }
+
+  /// The terms shown no longer held: priced again, and said.
+  Future<void> _priceAgain() async {
+    await _review();
+    if (mounted && _ticket != null) setState(() => _note = UserWords.priceMoved);
   }
 
   /// Open trades move on every few seconds while any is young, waits, or settles ([followFast]), and
