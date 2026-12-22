@@ -36,7 +36,7 @@ import '../widgets/ln_cards.dart';
 import '../widgets/widgets.dart';
 import 'scan_screen.dart';
 import '../data/payment_name_service.dart';
-import '../data/lnaddr.dart' show parseLnAddress, resolveLnAddress, resolveLnurlPay, lnurlOfSendInput, lnurlPayUrl, lnurlName, LnAddressError, NamePin, commitNamePin;
+import '../data/lnaddr.dart' show parseLnAddress, resolveLnAddress, resolveLnurlPay, lnurlOfSendInput, lnurlPayUrl, lnurlName, LnAddressError, NamePin, commitNamePin, firstPaymentNote;
 import '../data/confidential_pay.dart';
 import '../data/on_chain_need.dart';
 import '../data/address_payments.dart';
@@ -167,7 +167,24 @@ class _SendTabState extends State<SendTab> {
   String get _to => _route ?? _addr.text.trim();
 
   /// The name key this review would pay. Written only once the person confirms, before anything is signed.
+  /// Null when this wallet has already paid the name, or when the payment keeps no key.
   NamePin? _namePin;
+
+  /// What the confirm sheet says when [_namePin] is a first payment. Null otherwise.
+  String? get _namePinNote => firstPaymentNote(_namePin);
+
+  /// [text] as the review shows it, with the first-payment mark under it when this name is new.
+  /// Without a mark, the widget is the same text the review showed before.
+  Widget _reviewWords(String text) {
+    final pin = _namePinNote;
+    final body = Text(text, style: AmbraText.muted);
+    if (pin == null) return body;
+    return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+      body,
+      const SizedBox(height: 8),
+      Text(pin, key: const Key('send-name-pin'), style: AmbraText.muted),
+    ]);
+  }
 
   /// Keeps [_namePin] before a confirmed payment is signed or sent. A sentence means stop, and nothing was written
   /// when the store refused. Null when this payment keeps no key, or the key is now kept.
@@ -778,7 +795,8 @@ class _SendTabState extends State<SendTab> {
     final invoice = bolt11Of(_to);
     if (invoice != null && LightningService.instance.configured) {
       if (!mounted || !current()) return;
-      await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => LnPayScreen(invoice: invoice, beforePay: _keepNamePin)));
+      await Navigator.of(context).push(MaterialPageRoute<void>(
+          builder: (_) => LnPayScreen(invoice: invoice, beforePay: _keepNamePin, pinNote: _namePinNote)));
       if (!mounted || !current()) return;
       return;
     }
@@ -959,6 +977,7 @@ class _SendTabState extends State<SendTab> {
         feeLabel: _feeLabel,
         feeRateSatKvb: feeRateSatKvb,
         note: note.isEmpty ? null : note,
+        pinNote: _namePinNote,
         beforeSend: _keepNamePin,
       ),
     );
@@ -1006,6 +1025,7 @@ class _SendTabState extends State<SendTab> {
         feeRateSatKvb: null,
         drain: true,
         note: _addressNote(DefaultWords.arrivesNextBlock),
+        pinNote: _namePinNote,
         beforeSend: _keepNamePin,
         // Max read again at Review: when the drain pays another amount now, the field shows it.
         onDrainAmount: (amount) {
@@ -1074,6 +1094,7 @@ class _SendTabState extends State<SendTab> {
         amountStr: formatAtoms(atoms.toString(), 8),
         feeRate: feeRate,
         note: _addressNote(DefaultWords.arrivesAfterBlock),
+        pinNote: _namePinNote,
         beforeSend: _keepNamePin,
       ),
     );
@@ -1200,6 +1221,10 @@ class _SendTabState extends State<SendTab> {
           if (feeAtoms > BigInt.zero) ...[
             const SizedBox(height: 8),
             Text(DefaultWords.fee(formatAtoms(feeAtoms.toString(), label.precision), label.ticker), style: AmbraText.muted),
+          ],
+          if (_namePinNote != null) ...[
+            const SizedBox(height: 8),
+            Text(_namePinNote!, key: const Key('send-name-pin'), style: AmbraText.muted),
           ],
         ]),
         actions: [
@@ -1384,6 +1409,10 @@ class _SendTabState extends State<SendTab> {
           const SizedBox(height: 8),
           Text(fee > BigInt.zero ? DefaultWords.fee(formatAtoms(fee.toString(), 8), 'BTC') : DefaultWords.noFees,
               key: const Key('send-btc-fee'), style: AmbraText.muted),
+          if (_namePinNote != null) ...[
+            const SizedBox(height: 8),
+            Text(_namePinNote!, key: const Key('send-name-pin'), style: AmbraText.muted),
+          ],
         ]),
         actions: [
           GhostButton(label: 'Cancel', onPressed: () => Navigator.pop(context, false)),
@@ -1498,8 +1527,8 @@ class _SendTabState extends State<SendTab> {
       builder: (_) => AlertDialog(
         backgroundColor: AmbraColors.panel,
         title: Text(DefaultWords.review(amountStr, label.ticker), style: AmbraText.title),
-        content: Text(move == null ? (quotedFee == null ? DefaultWords.reviewLine : '${DefaultWords.reviewLine}\n${DefaultWords.fee(formatAtoms(quotedFee.toString(), label.precision), label.ticker)}') :
-          '${DefaultWords.bringIn(move.minutes)}\n${DefaultWords.bringFees(formatAtoms(move.margin.toString(), label.precision), label.ticker)}\n${DefaultWords.bringTotal(formatAtoms((atoms + move.margin).toString(), label.precision), label.ticker)}', style: AmbraText.muted),
+        content: _reviewWords(move == null ? (quotedFee == null ? DefaultWords.reviewLine : '${DefaultWords.reviewLine}\n${DefaultWords.fee(formatAtoms(quotedFee.toString(), label.precision), label.ticker)}') :
+          '${DefaultWords.bringIn(move.minutes)}\n${DefaultWords.bringFees(formatAtoms(move.margin.toString(), label.precision), label.ticker)}\n${DefaultWords.bringTotal(formatAtoms((atoms + move.margin).toString(), label.precision), label.ticker)}'),
         actions: [
           GhostButton(label: 'Cancel', onPressed: () => Navigator.pop(context, false)),
           TextButton(key: const Key('send-code-confirm'), onPressed: () => Navigator.pop(context, true), child: const Text('Send')),
@@ -1573,6 +1602,7 @@ class _SendTabState extends State<SendTab> {
         atoms: atoms,
         ticker: label.ticker,
         amountStr: formatAtoms(atoms.toString(), label.precision),
+        pinNote: _namePinNote,
         beforeSend: _keepNamePin,
       ),
     );
@@ -1834,6 +1864,7 @@ class _ReviewSheet extends StatefulWidget {
     required this.feeLabel,
     required this.feeRateSatKvb,
     this.note,
+    this.pinNote,
     this.extra = const [],
     this.dev,
     this.drain = false,
@@ -1849,6 +1880,8 @@ class _ReviewSheet extends StatefulWidget {
   final List<core.Recipient> extra;
   /// A plain sentence over the figures (a receive code paid at its address, and why).
   final String? note;
+  /// Said when this payment is the first to a name. Null when the name was paid before, or is not a name.
+  final String? pinNote;
   final String address;
   final String assetId;
   final BigInt atoms;
@@ -1888,9 +1921,10 @@ Widget maxReviewSheetForTest({required String amountStr, required void Function(
 
 /// The review of a payment on the chain from the wallet's own coins, for a widget test.
 @visibleForTesting
-Widget chainReviewSheetForTest({required String address, required String amountStr, required String ticker, required bool dev}) =>
+Widget chainReviewSheetForTest(
+        {required String address, required String amountStr, required String ticker, required bool dev, String? pinNote}) =>
     _ReviewSheet(extra: const [], address: address, assetId: '00' * 32, atoms: BigInt.one, ticker: ticker, amountStr: amountStr,
-        feeAsset: null, feeLabel: ticker, feeRateSatKvb: null, dev: dev);
+        feeAsset: null, feeLabel: ticker, feeRateSatKvb: null, dev: dev, pinNote: pinNote);
 
 class _ReviewSheetState extends State<_ReviewSheet> {
   bool _busy = false; // signing + broadcasting
@@ -2045,6 +2079,10 @@ class _ReviewSheetState extends State<_ReviewSheet> {
             Text(widget.note!, key: const Key('send-by-address-note'), style: AmbraText.sub)
           else
             const Text(DefaultWords.arrivesNextBlock, style: AmbraText.sub),
+          if (widget.pinNote != null) ...[
+            const SizedBox(height: 8),
+            Text(widget.pinNote!, key: const Key('send-name-pin'), style: AmbraText.sub),
+          ],
           if (_drainChanged) ...[
             const SizedBox(height: 8),
             const Text(DefaultWords.maxAmountChanged, key: Key('send-max-changed'), style: AmbraText.sub),
@@ -2090,6 +2128,10 @@ class _ReviewSheetState extends State<_ReviewSheet> {
             const SizedBox(height: 10),
             Text(widget.note!, key: const Key('send-by-address-note'), style: AmbraText.sub),
           ],
+          if (widget.pinNote != null) ...[
+            const SizedBox(height: 8),
+            Text(widget.pinNote!, key: const Key('send-name-pin'), style: AmbraText.sub),
+          ],
           const SizedBox(height: 18),
           AmbraCard(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -2127,10 +2169,13 @@ class _BtcReviewSheet extends StatefulWidget {
     required this.amountStr,
     required this.feeRate,
     this.note,
+    this.pinNote,
     this.beforeSend,
   });
   /// A plain sentence over the figures (a receive code paid at its address, and why).
   final String? note;
+  /// Said when this payment is the first to a name. Null when the name was paid before, or is not a name.
+  final String? pinNote;
   final String address;
   final BigInt amountSats;
   final String amountStr;
@@ -2243,6 +2288,10 @@ class _BtcReviewSheetState extends State<_BtcReviewSheet> {
             const SizedBox(height: 10),
             Text(widget.note!, key: const Key('send-btc-by-address-note'), style: AmbraText.sub),
           ],
+          if (widget.pinNote != null) ...[
+            const SizedBox(height: 8),
+            Text(widget.pinNote!, key: const Key('send-name-pin'), style: AmbraText.sub),
+          ],
           const SizedBox(height: 18),
           AmbraCard(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -2283,6 +2332,7 @@ class _OpenampReviewSheet extends StatefulWidget {
     required this.atoms,
     required this.ticker,
     required this.amountStr,
+    this.pinNote,
     this.beforeSend,
   });
   final String recipientAid;
@@ -2290,6 +2340,8 @@ class _OpenampReviewSheet extends StatefulWidget {
   final BigInt atoms;
   final String ticker;
   final String amountStr;
+  /// Said when this payment is the first to a name. Null when the name was paid before, or is not a name.
+  final String? pinNote;
   /// Called after the person confirms and before the transfer is signed. A sentence stops it.
   final Future<String?> Function()? beforeSend;
 
@@ -2409,6 +2461,10 @@ class _OpenampReviewSheetState extends State<_OpenampReviewSheet> {
         padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           const Text('Confirm transfer', style: AmbraText.h1),
+          if (widget.pinNote != null) ...[
+            const SizedBox(height: 8),
+            Text(widget.pinNote!, key: const Key('send-name-pin'), style: AmbraText.sub),
+          ],
           const SizedBox(height: 18),
           if (_loading)
             const Padding(

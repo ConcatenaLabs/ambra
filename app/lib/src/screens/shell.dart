@@ -3092,6 +3092,11 @@ class _ReceiveTabState extends State<ReceiveTab> with WidgetsBindingObserver {
               const SizedBox(height: 6),
               Text(NameWords.settingsLine(PaymentNameService.instance.display ?? name),
                   key: const Key('receive-name-line'), style: AmbraText.sub),
+              if (PaymentNameService.instance.mark != null) ...[
+                const SizedBox(height: 6),
+                Text(NameWords.yourMark(PaymentNameService.instance.mark!),
+                    key: const Key('receive-name-mark'), textAlign: TextAlign.center, style: AmbraText.sub),
+              ],
             ],
             if (amountRow) ...[
               const SizedBox(height: 14),

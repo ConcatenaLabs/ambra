@@ -174,6 +174,10 @@ class _PaymentNameCardState extends State<PaymentNameCard> {
         ] else ...[
           // Shown with a capital for each word of a word name; copied in lower case, as the QR holds it.
           SelectableText(svc.display ?? name, key: const Key('payment-name-address'), style: AmbraText.mono.copyWith(fontSize: 15)),
+          if (svc.mark != null) ...[
+            const SizedBox(height: 8),
+            Text(NameWords.yourMark(svc.mark!), key: const Key('payment-name-mark'), style: AmbraText.sub),
+          ],
           const SizedBox(height: 12),
           SecondaryButton(
             label: NameWords.copy,
