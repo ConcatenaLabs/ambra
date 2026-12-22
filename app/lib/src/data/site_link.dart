@@ -67,6 +67,10 @@ class SiteLinkWords {
   static const site = 'Site';
   static const saysItIs = 'Says it is';
   static const check = 'Check this address against the page in front of you: any page can show any address in its code.';
+
+  /// How an approval names a site. The address is only what the site wrote in its code.
+  static String claimed(String name, String? url) =>
+      (url == null || url.isEmpty) ? name : '$name, which says it is $url';
   static const noAddress = 'gives no address';
   static const approve = 'Approve';
   static const decline = 'Decline';
@@ -79,7 +83,7 @@ class SiteLinkWords {
   static const rejected = 'the user rejected the request';
 
   static List<String> all() => [entry, entryLine, scan, paste, pasteGo, pairTitle('SeqDEX'), pairText, site, saysItIs, check, noAddress, approve,
-      decline, connected, paired, none, forget, openOnly, connectedTo('SeqDEX')];
+      decline, connected, paired, none, forget, openOnly, connectedTo('SeqDEX'), claimed('SeqDEX', 'https://example.com/dex/'), claimed('SeqDEX', null)];
 }
 
 /// A pairing code, read.
@@ -113,9 +117,8 @@ PairingUri parsePairingUri(String text) {
   if (secret.isEmpty || secret.length > 256) throw const FormatException('This code has no secret: ask the site for a new one.');
   final relays = <String>[];
   for (final r in all['relay'] ?? const <String>[]) {
-    final u = Uri.tryParse(r.trim());
-    if (u == null || !(u.scheme == 'wss' || u.scheme == 'ws') || u.host.isEmpty) continue;
-    final s = u.toString();
+    final s = allowedRelayUrl(r);
+    if (s == null) continue;
     if (!relays.contains(s)) relays.add(s);
   }
   if (relays.isEmpty) throw const FormatException('This code names no way to reach the site.');
@@ -129,6 +132,14 @@ PairingUri parsePairingUri(String text) {
     name: name.isEmpty ? 'A site' : (name.length > 64 ? name.substring(0, 64) : name),
     url: url.isNotEmpty && u != null && (u.scheme == 'https' || u.scheme == 'http') && u.host.isNotEmpty ? url : null,
   );
+}
+
+/// Normalizes a relay URL if it uses TLS (`wss://` with a non-empty host), or returns null.
+/// Cleartext (`ws://`) is refused everywhere: the pairing secret and every request cross this link.
+String? allowedRelayUrl(String raw) {
+  final u = Uri.tryParse(raw.trim());
+  if (u == null || u.scheme != 'wss' || u.host.isEmpty) return null;
+  return u.toString();
 }
 
 /// One paired site: its key and relays, what it says it is, and this wallet's key for it.
@@ -151,7 +162,8 @@ class SitePairing {
   /// The ids of the last requests answered (a repeated id is dropped).
   final List<String> answered;
 
-  /// The site as its orders are kept and shown: its address, or its key when it gives none.
+  /// The address the site wrote in its code, or its key when it gave none.
+  /// What it says it is. Orders are kept under [clientPubkey], never under this.
   String get origin => url ?? 'nostr:$clientPubkey';
 
   Map<String, dynamic> toJson() => {
@@ -167,7 +179,7 @@ class SitePairing {
 
   static SitePairing fromJson(Map j) => SitePairing(
     clientPubkey: '${j['client']}',
-    relays: [for (final r in (j['relays'] as List?) ?? const []) '$r'],
+    relays: [for (final r in (j['relays'] as List?) ?? const []) ?allowedRelayUrl('$r')],
     name: '${j['name']}',
     url: j['url'] as String?,
     secretHex: '${j['secret']}',
@@ -412,7 +424,9 @@ class SiteLink extends ChangeNotifier {
     final want = <String, List<String>>{};
     for (final s in sites) {
       for (final r in s.relays) {
-        (want[r] ??= []).add(s.pubkeyHex);
+        final ok = allowedRelayUrl(r);
+        if (ok == null) continue;
+        (want[ok] ??= []).add(s.pubkeyHex);
       }
     }
     for (final url in _relays.keys.toList()) {
@@ -436,7 +450,9 @@ class SiteLink extends ChangeNotifier {
     final frame = jsonEncode(['EVENT', jsonDecode(ev)]);
     var sent = 0;
     for (final url in p.relays) {
-      final r = _relays[url] ??= _Relay(url, this);
+      final ok = allowedRelayUrl(url);
+      if (ok == null) continue;
+      final r = _relays[ok] ??= _Relay(ok, this);
       if (r.publish(frame, session)) sent++;
     }
     log('[sites] sent ${msg['id'] ?? msg['event']} to ${p.name} on $sent of ${p.relays.length} relays');

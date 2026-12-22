@@ -22,7 +22,8 @@
         android:allowBackup="false"
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules"
-        android:usesCleartextTraffic="true">
+        android:usesCleartextTraffic="false">
+        <!-- Cleartext HTTP stays off. A debug build turns it on for a node on this machine. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"

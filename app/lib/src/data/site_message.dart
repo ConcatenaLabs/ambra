@@ -21,7 +21,7 @@ class SiteMessage {
   static const explanation =
       'This proves the wallet is yours. It moves no coins.';
 
-  Future<Map<String, String>> request(String site, Object? message) async {
+  Future<Map<String, String>> request(String site, Object? message, {String? claims}) async {
     if (message is! String ||
         message.trim().isEmpty ||
         message.length > 1000 ||
@@ -44,6 +44,7 @@ class SiteMessage {
     final approved = await approve(
       SiteApproval('Sign a message for $site?', explanation, [
         ('Site', site),
+        (SiteLinkWords.saysItIs, claims == null || claims.isEmpty ? SiteLinkWords.noAddress : claims),
         ('Message', message),
         ('Address', displayed),
       ]),

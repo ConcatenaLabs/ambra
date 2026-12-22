@@ -2,8 +2,10 @@
 // placement, against fakes. The same cases as the web wallet's site-orders.test.mjs; the engine
 // and the library are driven live on the device.
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:ambra/src/data/leaf_service.dart' show LeafRefusal;
+import 'package:ambra/src/data/site_link.dart';
 import 'package:ambra/src/data/site_orders.dart';
 import 'package:ambra/src/data/user_trade.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -81,8 +83,8 @@ class FakeLeaves {
   }
 }
 
-SiteOrders make(FakeEngine e, FakeLeaves l, {int Function()? now, Future<Map<String, dynamic>> Function(Map<String, dynamic>, Map<String, dynamic>)? list}) {
-  String? stored;
+SiteOrders make(FakeEngine e, FakeLeaves l, {int Function()? now, Future<Map<String, dynamic>> Function(Map<String, dynamic>, Map<String, dynamic>)? list, String? start}) {
+  var stored = start;
   return SiteOrders(SiteOrderDeps(
     quote: e.quote,
     confirm: e.confirm,
@@ -319,6 +321,62 @@ void main() {
     final s = make(e, l);
     final r = await s.quote({'type': 'limit', 'base': b, 'quote': q, 'side': 'sell', 'amount': '$u', 'price': '${BigInt.from(9000) * u}'}, 'o');
     await expectLater(s.confirm(r.id), throwsA(isA<SiteRefusal>().having((x) => x.message, 'm', SiteWords.cannotRest)));
+  });
+
+  test('two pairings that claim one address do not see or cancel each other\'s orders', () async {
+    const claimed = 'https://trusted.example/dex/';
+    final keyA = 'aa' * 32, keyB = 'bb' * 32;
+    final label = SiteLinkWords.claimed('SeqDEX', claimed);
+    final s = make(FakeEngine(), FakeLeaves());
+    final r = await s.quote(
+        {'type': 'limit', 'base': b, 'quote': q, 'side': 'sell', 'amount': '$u', 'price': '${BigInt.from(4200) * u}'}, keyA,
+        askedBy: label);
+    expect(forbidden(words(r)), isEmpty);
+    expect(words(r), contains('Asked by $label'));
+    expect(words(r), contains('which says it is $claimed'));
+    await s.confirm(r.id);
+    expect(((await s.orders(keyA))['orders'] as List), isNotEmpty);
+    expect(((await s.orders(keyB))['orders'] as List), isEmpty);
+    expect(((await s.orders(keyB))['trades'] as List), isEmpty);
+    await expectLater(s.quoteCancel({'order': 'o1'}, keyB, askedBy: label),
+        throwsA(isA<SiteRefusal>().having((x) => x.message, 'm', contains('no such order'))));
+    final c = await s.quoteCancel({'order': 'o1'}, keyA, askedBy: label);
+    expect(words(c), contains('Asked by $label'));
+    expect(forbidden(words(c)), isEmpty);
+  });
+
+  test('an older record is read for the pairing key it names, never for an address another pairing claims', () async {
+    final keyA = 'aa' * 32, keyB = 'bb' * 32;
+    const claimed = 'https://trusted.example/dex/';
+    Map trade(Map<String, dynamic> extra) => {'market': {'base': b, 'quote': q}, 'side': 'sell', 'type': 'market', 'at': 1, 'base': '1', 'quote': '2', ...extra};
+    Map order(Map<String, dynamic> extra) => {
+          'market': {'base': b, 'quote': q}, 'side': 'sell', 'price': '1', 'amount': '1', 'sell': b, 'sold': '1', 'rate_num': '1', 'rate_den': '1', 'at': 1, ...extra,
+        };
+    final s = make(FakeEngine(), FakeLeaves(), start: jsonEncode({
+      'trades': {
+        'old-nostr': trade({'origin': 'nostr:$keyA'}),
+        'old-url': trade({'origin': claimed}),
+        'mixed': trade({'client': keyA, 'origin': claimed}),
+      },
+      'orders': {
+        'o1': order({'origin': 'nostr:$keyA'}),
+        'oUrl': order({'origin': claimed}),
+      },
+      'placing': <String, dynamic>{},
+    }));
+    final mine = await s.orders(keyA);
+    expect([for (final t in (mine['trades'] as List)) t['trade']], containsAll(['old-nostr', 'mixed']));
+    expect([for (final t in (mine['trades'] as List)) t['trade']], isNot(contains('old-url')));
+    expect([for (final o in (mine['orders'] as List)) o['order']], ['o1']);
+    final other = await s.orders(keyB);
+    expect(other['trades'], isEmpty);
+    expect(other['orders'], isEmpty);
+    Future<void> refused(String id, String client) => expectLater(
+        s.quoteCancel({'order': id}, client), throwsA(isA<SiteRefusal>().having((x) => x.message, 'm', contains('no such order'))));
+    await refused('o1', keyB);
+    await refused('oUrl', keyA);
+    await refused('oUrl', keyB);
+    expect((await s.quoteCancel({'order': 'o1'}, keyA)).kind, 'cancel');
   });
 
   test('every word a site order shows keeps out of default mode\'s forbidden words', () {

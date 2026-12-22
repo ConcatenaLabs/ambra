@@ -172,24 +172,57 @@ class PaymentNameService extends ChangeNotifier {
   }
 
   /// The key each payment name was first paid at, for the wallet now open: Send refuses a code
+  bool _pinsDirty = false;
+
   /// under another key (lnaddr.dart [resolveLnAddress]).
   NamePins get pins {
     final k = 'ambra.lnaddr.pins.${DevMode.instance.tag ?? 'default'}';
-    Future<Map<String, dynamic>> all() async {
+    Future<SharedPreferences> prefs() async {
       try {
-        final j = jsonDecode((await SharedPreferences.getInstance()).getString(k) ?? '{}');
-        return j is Map ? Map<String, dynamic>.from(j) : {};
+        final p = await SharedPreferences.getInstance();
+        if (_pinsDirty) {
+          await p.reload();
+          _pinsDirty = false;
+        }
+        return p;
       } catch (_) {
-        return {};
+        throw const LnAddressError(NameWords.pinsUnreadable);
       }
     }
 
+    Future<Map<String, String>> all() async {
+      final raw = (await prefs()).getString(k);
+      return readNamePins(raw);
+    }
+
     return (
-      get: (a) async => (await all())[a] as String?,
+      get: (a) async => (await all())[a],
       set: (a, pub) async {
-        final m = await all();
+        final p = await prefs();
+        final m = readNamePins(p.getString(k));
+        final cur = m[a];
+        if (cur != null && cur != pub) throw const LnAddressError(NameWords.changed);
+        if (cur == pub) return;
         m[a] = pub;
-        await (await SharedPreferences.getInstance()).setString(k, jsonEncode(m));
+        bool ok;
+        try {
+          ok = await p.setString(k, jsonEncode(m));
+        } catch (_) {
+          _pinsDirty = true;
+          try {
+            await p.reload();
+            _pinsDirty = false;
+          } catch (_) {}
+          throw const LnAddressError(NameWords.pinsNotKept);
+        }
+        if (!ok) {
+          _pinsDirty = true;
+          try {
+            await p.reload();
+            _pinsDirty = false;
+          } catch (_) {}
+          throw const LnAddressError(NameWords.pinsNotKept);
+        }
       },
     );
   }

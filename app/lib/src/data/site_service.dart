@@ -270,6 +270,8 @@ class AmbraSites {
 
   Future<Object?> _serve(SiteSession session, String method, Map<String, dynamic> params) async {
     final site = session.site;
+    // The address in the pairing code is the site's own claim. Orders belong to the key that signed.
+    final askedBy = SiteLinkWords.claimed(site.name, site.url);
     switch (method) {
       case 'getCapabilities':
         return {'provider': 'ambra', 'network': 'sequentia-testnet', 'methods': kSiteMethods, 'events': <String>[], 'features': kSiteFeatures};
@@ -286,7 +288,7 @@ class AmbraSites {
             return (address: result.address, signature: result.signature);
           },
           approve: approve,
-        ).request(site.name, params['message']);
+        ).request(site.name, params['message'], claims: site.url);
       case 'getNetwork':
         // The genesis hash names the chain a contract instance must be for.
         final n = site_core.siteNetwork();
@@ -314,11 +316,11 @@ class AmbraSites {
         return _balances();
       case 'getOrders':
         unawaited(orders().follow());
-        return orders().orders(site.origin);
+        return orders().orders(site.clientPubkey);
       case 'placeOrder':
-        return _approved(site, () => orders().quote(params, site.origin), (id) => orders().confirm(id), orders().drop);
+        return _approved(site, () => orders().quote(params, site.clientPubkey, askedBy: askedBy), (id) => orders().confirm(id), orders().drop);
       case 'cancelOrder':
-        return _approved(site, () => orders().quoteCancel(params, site.origin), (id) => orders().confirmCancel(id), (_) {});
+        return _approved(site, () => orders().quoteCancel(params, site.clientPubkey, askedBy: askedBy), (id) => orders().confirmCancel(id), (_) {});
     }
     throw StateError('unknown method: $method');
   }

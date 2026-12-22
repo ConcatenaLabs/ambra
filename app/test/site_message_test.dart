@@ -66,6 +66,12 @@ void main() {
     expect(prompts, 0);
     expect(signatures, 0);
   });
+  test('the approval names the address the site claims', () async {
+    await handler.request('Emissio', 'hello', claims: 'https://trusted.example/');
+    expect(shown.rows, contains((SiteLinkWords.saysItIs, 'https://trusted.example/')));
+    await handler.request('Emissio', 'hello');
+    expect(shown.rows, contains((SiteLinkWords.saysItIs, SiteLinkWords.noAddress)));
+  });
   test('approve without connect accepts 1000 characters', () async {
     expect(await handler.request('Emissio', 'x' * 1000), {
       'address': address,
