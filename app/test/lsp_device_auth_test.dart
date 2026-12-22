@@ -953,6 +953,7 @@ Future<Map<String, dynamic>> _nodeCheck(Map<String, Object?> spec) async {
         .where((s) => s.isNotEmpty)
         .toList();
     var ok = keys.length == sigs.length && keys.isNotEmpty;
+    var highS = false;
     for (var i = 0; i < keys.length && ok; i++) {
       final payload = authPayload(
         method: '${spec['method']}'.toUpperCase(),
@@ -963,14 +964,19 @@ Future<Map<String, dynamic>> _nodeCheck(Map<String, Object?> spec) async {
         key: keys[i],
       );
       if (!verifyDeviceSignature(keys[i], payload, sigs[i])) ok = false;
-      final highS = (_nValue() - BigInt.parse(sigs[i].substring(64), radix: 16))
+      final high = (_nValue() - BigInt.parse(sigs[i].substring(64), radix: 16))
           .toRadixString(16)
           .padLeft(64, '0');
-      if (verifyDeviceSignature(keys[i], payload, sigs[i].substring(0, 64) + highS)) {
+      if (verifyDeviceSignature(
+        keys[i],
+        payload,
+        sigs[i].substring(0, 64) + high,
+      )) {
+        highS = true;
         ok = false;
       }
     }
-    return {'ok': ok, 'same': ok, 'nodeSig': dart['signature']};
+    return {'ok': ok, 'same': ok, 'nodeSig': dart['signature'], 'highS': highS};
   }
   final input = File('$dir/case.json');
   await input.writeAsString(jsonEncode(spec));
