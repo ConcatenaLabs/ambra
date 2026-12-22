@@ -3,6 +3,7 @@
 // NIP-44 vectors, and the device drive runs both against nostr-tools over a public relay).
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:ambra/src/data/site_link.dart';
 import 'package:ambra/src/data/site_pset.dart';
@@ -159,6 +160,58 @@ void main() {
 
   test('the words keep out of default mode\'s forbidden words', () {
     expect(siteLinkForbidden(), isEmpty);
+  });
+
+  test('two codes that name one address stay two pairings, each under its own key', () async {
+    const url = 'https://trusted.example/dex/';
+    final keyA = 'aa' * 32, keyB = 'bb' * 32;
+    String codeFor(String key, {String? name}) =>
+        'nostrconnect://$key?relay=${Uri.encodeComponent(relay1)}&secret=c0ffee&name=${name ?? 'SeqDEX'}&url=${Uri.encodeComponent(url)}&protocol=$kSiteProtocol';
+    final store = MemStore();
+    final link = SiteLink(
+      crypto: FakeCrypto(),
+      store: store,
+      connect: (_) async => FakeSocket(),
+      serve: (_, _, _) async => null,
+      now: () => 1000,
+    );
+    await link.start();
+    final a = await link.pair(parsePairingUri(codeFor(keyA)));
+    final b = await link.pair(parsePairingUri(codeFor(keyB, name: 'Not SeqDEX')));
+    expect(link.sites.map((s) => s.clientPubkey).toList(), [keyA, keyB]);
+    expect(a.url, url);
+    expect(b.url, url);
+    expect(a.origin, keyA);
+    expect(b.origin, keyB);
+    expect(a.origin, isNot(url));
+    expect(b.origin, isNot(a.origin));
+    expect(store.saved.map((j) => j['client']).toList(), [keyA, keyB]);
+    expect(store.saved.map((j) => j['url']).toList(), [url, url]);
+    final sheetA = pairingApproval(parsePairingUri(codeFor(keyA)));
+    final sheetB = pairingApproval(parsePairingUri(codeFor(keyB, name: 'Not SeqDEX')));
+    expect(sheetA.rows, contains((SiteLinkWords.saysItIs, SiteLinkWords.addressShown(url))));
+    expect(sheetB.rows, contains((SiteLinkWords.saysItIs, SiteLinkWords.addressShown(url))));
+    expect(SiteLinkWords.addressShown(url), contains(SiteLinkWords.claimedUnverified));
+    expect(SiteLinkWords.addressShown(null), SiteLinkWords.noAddress);
+    await link.pair(parsePairingUri(codeFor(keyA)));
+    expect(link.sites.map((s) => s.clientPubkey).toList(), [keyB, keyA]);
+    await link.forget(link.sites.firstWhere((s) => s.clientPubkey == keyB));
+    expect(link.sites.map((s) => s.clientPubkey).toList(), [keyA]);
+    expect(link.sites.single.url, url);
+    await link.stop();
+  });
+
+  test('orders are read and cancelled for the client key, never for the address in the code', () {
+    final src = File('lib/src/data/site_service.dart').readAsStringSync();
+    expect(src, contains('orders().orders(site.clientPubkey)'));
+    expect(src, contains('orders().quote(params, site.clientPubkey'));
+    expect(src, contains('orders().quoteCancel(params, site.clientPubkey'));
+    expect(src.contains('orders(site.url'), isFalse);
+    expect(src.contains('orders(site.origin'), isFalse);
+    expect(src.contains('quote(params, site.url'), isFalse);
+    expect(src.contains('quote(params, site.origin'), isFalse);
+    expect(src.contains('quoteCancel(params, site.url'), isFalse);
+    expect(src.contains('quoteCancel(params, site.origin'), isFalse);
   });
 
   group('the wire', () {

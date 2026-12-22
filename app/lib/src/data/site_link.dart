@@ -68,9 +68,16 @@ class SiteLinkWords {
   static const saysItIs = 'Says it is';
   static const check = 'Check this address against the page in front of you: any page can show any address in its code.';
 
+  /// A self-declared address. The wallet does not check it against the site.
+  static const claimedUnverified = 'Claimed, not verified';
+
+  /// The address a site wrote, for a list or a sheet. [noAddress] when it gave none.
+  static String addressShown(String? url) =>
+      (url == null || url.isEmpty) ? noAddress : '$url ($claimedUnverified)';
+
   /// How an approval names a site. The address is only what the site wrote in its code.
   static String claimed(String name, String? url) =>
-      (url == null || url.isEmpty) ? name : '$name, which says it is $url';
+      (url == null || url.isEmpty) ? name : '$name, which says it is $url ($claimedUnverified)';
   static const noAddress = 'gives no address';
   static const approve = 'Approve';
   static const decline = 'Decline';
@@ -82,9 +89,17 @@ class SiteLinkWords {
   static String connectedTo(String name) => 'Connected to $name.';
   static const rejected = 'the user rejected the request';
 
-  static List<String> all() => [entry, entryLine, scan, paste, pasteGo, pairTitle('SeqDEX'), pairText, site, saysItIs, check, noAddress, approve,
-      decline, connected, paired, none, forget, openOnly, connectedTo('SeqDEX'), claimed('SeqDEX', 'https://example.com/dex/'), claimed('SeqDEX', null)];
+  static List<String> all() => [entry, entryLine, scan, paste, pasteGo, pairTitle('SeqDEX'), pairText, site, saysItIs, check, claimedUnverified,
+      addressShown('https://example.com/dex/'), addressShown(null), noAddress, approve, decline, connected, paired, none, forget, openOnly,
+      connectedTo('SeqDEX'), claimed('SeqDEX', 'https://example.com/dex/'), claimed('SeqDEX', null)];
 }
+
+/// The pairing sheet: the site's name, the address it wrote, and that the address is its own claim.
+SiteApproval pairingApproval(PairingUri u) => SiteApproval(SiteLinkWords.pairTitle(u.name), SiteLinkWords.pairText, [
+  (SiteLinkWords.site, u.name),
+  (SiteLinkWords.saysItIs, SiteLinkWords.addressShown(u.url)),
+  ('', SiteLinkWords.check),
+]);
 
 /// A pairing code, read.
 class PairingUri {
@@ -162,9 +177,9 @@ class SitePairing {
   /// The ids of the last requests answered (a repeated id is dropped).
   final List<String> answered;
 
-  /// The address the site wrote in its code, or its key when it gave none.
-  /// What it says it is. Orders are kept under [clientPubkey], never under this.
-  String get origin => url ?? 'nostr:$clientPubkey';
+  /// The pairing's record key: the client key that authenticated it.
+  /// [url] is only the address the site wrote, and is never a record key.
+  String get origin => clientPubkey;
 
   Map<String, dynamic> toJson() => {
     'client': clientPubkey,

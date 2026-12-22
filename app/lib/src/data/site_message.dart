@@ -44,7 +44,7 @@ class SiteMessage {
     final approved = await approve(
       SiteApproval('Sign a message for $site?', explanation, [
         ('Site', site),
-        (SiteLinkWords.saysItIs, claims == null || claims.isEmpty ? SiteLinkWords.noAddress : claims),
+        (SiteLinkWords.saysItIs, SiteLinkWords.addressShown(claims)),
         ('Message', message),
         ('Address', displayed),
       ]),
