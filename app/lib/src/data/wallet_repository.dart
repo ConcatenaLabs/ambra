@@ -7,6 +7,7 @@ import 'package:local_auth/local_auth.dart';
 import '../rust/api.dart' as core;
 import 'app_store.dart';
 import 'leaf_service.dart';
+import 'lsp_device_auth.dart';
 import 'pool_state.dart';
 import 'record_mirror.dart';
 import 'secret_import/phrase_acts.dart';
@@ -262,6 +263,8 @@ class WalletRepository extends ChangeNotifier {
   void lock() {
     if (hasWallet && lockEnabled) {
       unlocked = false;
+      // The keys that sign hosted-node requests are not kept across the lock.
+      LspDeviceAuth.forget();
       notifyListeners();
     }
   }

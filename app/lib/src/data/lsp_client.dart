@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import 'config.dart';
+import 'lsp_device_auth.dart';
 
 /// Thin HTTP client for the hosted-SeqLN LSP — the Dart twin of the web wallet's
 /// `seqln.js` LSP client (`seqlnGetStatus` / `seqlnSwap`). It speaks the SAME
@@ -15,18 +16,42 @@ import 'config.dart';
 ///
 /// Base URL is [Backend.lsp] (origin + '/lsp' by default). Auth reuses the node
 /// [Backend.authHeaders] plumbing (as /dex, /feerates do); a set [Backend.lnToken]
-/// overrides with a Bearer. Plain `http` so it is fully unit-testable with a mock
-/// client (see [client]).
+/// overrides with a Bearer. A request that names one of this wallet's hosted nodes
+/// is also signed with that node's device transport key ([LspDeviceAuth]): the
+/// service acts on a node only for its own device. Plain `http` so it is fully
+/// unit-testable with a mock client (see [client]).
 class LspClient {
   LspClient._();
 
   /// The HTTP client used for all calls. Swap for a `MockClient` in tests.
   static http.Client client = http.Client();
 
-  static Map<String, String> _headers() {
+  static Future<Map<String, String>> _headersFor(String method, String path, String? body) async {
     final h = <String, String>{'Content-Type': 'application/json', ...Backend.authHeaders};
     if (Backend.lnToken.trim().isNotEmpty) h['Authorization'] = 'Bearer ${Backend.lnToken.trim()}';
+    // Unsigned, the service refuses a request that names a node and says why. Signing never
+    // stops one being sent.
+    try {
+      h.addAll(await LspDeviceAuth.headers(method: method, baseUrl: Backend.lsp, path: path, body: body));
+    } catch (_) {}
     return h;
+  }
+
+  /// One request, and a second when the service refused the signature for its clock. The second
+  /// carries the service's time ([LspDeviceAuth.learnClock]). The service acted on nothing the
+  /// first time.
+  static Future<http.Response> _exchange(String method, String path,
+      {String? body, Duration timeout = const Duration(seconds: 20)}) async {
+    Future<http.Response> once() async {
+      final headers = await _headersFor(method, path, body);
+      final uri = Uri.parse('${Backend.lsp}$path');
+      final sent = method == 'POST' ? client.post(uri, headers: headers, body: body) : client.get(uri, headers: headers);
+      return sent.timeout(timeout);
+    }
+
+    final first = await once();
+    if (!LspDeviceAuth.learnClock(first.statusCode, first.body)) return first;
+    return once();
   }
 
   /// Parse the body, applying the same `!ok || ok===false -> throw` rule the web
@@ -54,9 +79,7 @@ class LspClient {
     final q = (nodes != null && nodes.isNotEmpty)
         ? '?nodes=${Uri.encodeComponent(nodes.join(','))}'
         : '';
-    final r = await client
-        .get(Uri.parse('${Backend.lsp}/status$q'), headers: _headers())
-        .timeout(const Duration(seconds: 20));
+    final r = await _get('/status$q');
     return LspStatus.fromJson(_decode(r));
   }
 
@@ -94,9 +117,7 @@ class LspClient {
     if (makerPubkey != null && makerPubkey.isNotEmpty) body['maker_pubkey'] = makerPubkey;
     // Integer on the wire (atoms are int64-ranged; BigInt only guards the intermediate math).
     if (takeAtoms != null && takeAtoms > BigInt.zero) body['take_atoms'] = takeAtoms.toInt();
-    final r = await client
-        .post(Uri.parse('${Backend.lsp}/swap'), headers: _headers(), body: jsonEncode(body))
-        .timeout(const Duration(seconds: 90));
+    final r = await _postJson('/swap', body, timeout: const Duration(seconds: 90));
     return LspSwapResult.fromJson(_decode(r));
   }
 
@@ -127,11 +148,9 @@ class LspClient {
 
   static Future<http.Response> _postJson(String path, Map<String, dynamic> body,
           {Duration timeout = const Duration(seconds: 30)}) =>
-      client
-          .post(Uri.parse('${Backend.lsp}$path'), headers: _headers(), body: jsonEncode(body))
-          .timeout(timeout);
+      _exchange('POST', path, body: jsonEncode(body), timeout: timeout);
   static Future<http.Response> _get(String path, {Duration timeout = const Duration(seconds: 20)}) =>
-      client.get(Uri.parse('${Backend.lsp}$path'), headers: _headers()).timeout(timeout);
+      _exchange('GET', path, timeout: timeout);
 
   /// A GET against the service with its usual headers, for a reader kept in its own file
   /// (the unified book, `unified_book.dart`).
@@ -257,12 +276,6 @@ class LspClient {
     if (scid != null) body['scid'] = scid;
     if (unilateraltimeout != null) body['unilateraltimeout'] = unilateraltimeout;
     return CloseResult.fromJson(_decode(await _postJson('/channel/close', body, timeout: timeout)));
-  }
-
-  /// The provisioned per-device hosted nodes (the dynamic "M" in "LN N/M").
-  static Future<List<ProvisionedNode>> nodeList() async {
-    final j = _decode(await _get('/node/list'));
-    return ((j['nodes'] as List?) ?? const []).whereType<Map>().map(ProvisionedNode.fromJson).toList();
   }
 
   // -- generic Lightning pay / receive over the user's OWN hosted node ----------------
@@ -620,7 +633,7 @@ class LspSwapResult {
       );
 }
 
-/// A provisioned hosted node (from `POST /node/provision` or `GET /node/list`). `key` is the LSP
+/// A provisioned hosted node (from `POST /node/provision`). `key` is the LSP
 /// registry key the wallet threads into deposit/open/close + `?nodes=`; `hostPubkey` + `publicWsPath`
 /// wire the device signer's BOLT-8 connection (seqln_signer.dart) to the node's Noise responder.
 class ProvisionedNode {
