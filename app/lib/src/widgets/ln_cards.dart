@@ -259,7 +259,7 @@ class _LnReceiveCardState extends State<LnReceiveCard> {
 // Pay a Lightning invoice
 // ---------------------------------------------------------------------------
 class LnPayCard extends StatefulWidget {
-  const LnPayCard({super.key, this.invoice, this.beforePay});
+  const LnPayCard({super.key, this.invoice, this.beforePay, this.pinNote});
 
   /// An optional prefilled BOLT11 (e.g. from a scanned QR routed here by [ScanScreen]).
   final String? invoice;
@@ -267,6 +267,9 @@ class LnPayCard extends StatefulWidget {
   /// Called when Pay is pressed, before the invoice is paid. A sentence stops the payment
   /// and nothing is sent. The back button does not call it.
   final Future<String?> Function()? beforePay;
+
+  /// Said before Pay when this invoice is the first payment to a name. Null otherwise.
+  final String? pinNote;
   @override
   State<LnPayCard> createState() => _LnPayCardState();
 }
@@ -403,6 +406,10 @@ class _LnPayCardState extends State<LnPayCard> {
             ),
           ),
           const SizedBox(height: 12),
+          if (widget.pinNote != null) ...[
+            Text(widget.pinNote!, key: const Key('send-name-pin'), style: AmbraText.sub),
+            const SizedBox(height: 12),
+          ],
           PrimaryButton(label: 'Pay invoice', icon: Icons.bolt, busy: _busy, onPressed: _busy ? null : _pay),
           if (_status != null && _error == null) ...[
             const SizedBox(height: 10),
@@ -432,10 +439,12 @@ String? bolt11Of(String raw) {
 /// A full-screen wrapper around [LnPayCard] with an optional prefilled invoice, so a scanned BOLT11
 /// can be routed straight to the pay card without editing the (un-owned) Send screen.
 class LnPayScreen extends StatelessWidget {
-  const LnPayScreen({super.key, this.invoice, this.beforePay});
+  const LnPayScreen({super.key, this.invoice, this.beforePay, this.pinNote});
   final String? invoice;
   /// See [LnPayCard.beforePay]. Null when this screen was not opened for a payment name.
   final Future<String?> Function()? beforePay;
+  /// See [LnPayCard.pinNote].
+  final String? pinNote;
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -456,7 +465,7 @@ class LnPayScreen extends StatelessWidget {
             Expanded(
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-                children: [LnPayCard(invoice: invoice, beforePay: beforePay)],
+                children: [LnPayCard(invoice: invoice, beforePay: beforePay, pinNote: pinNote)],
               ),
             ),
           ]),

@@ -72,6 +72,19 @@ class PaymentNameService extends ChangeNotifier {
 
   /// Whether the name held is this wallet's word name.
   bool get isWordName => _a?.isWordName ?? false;
+
+  /// The mark a first payment to this wallet shows, so it can be read to the payer. Null while
+  /// the wallet's key is not open.
+  String? get mark {
+    final pub = _key?.pub;
+    if (pub == null) return null;
+    try {
+      return namePinMark(pub);
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// The LNURL-pay a receive code carries, once the service has confirmed the name.
   String? get lnurl => verified ? _a?.lnurl : null;
 
@@ -171,10 +184,12 @@ class PaymentNameService extends ChangeNotifier {
     return a.claimWordName();
   }
 
-  /// The key each payment name was first paid at, for the wallet now open: Send refuses a code
+  /// Set after a write that may not have landed, so the next read reloads the store.
   bool _pinsDirty = false;
 
-  /// under another key (lnaddr.dart [resolveLnAddress]).
+  /// The key each payment name was first paid at, for the wallet now open. Send refuses a code
+  /// under another key ([resolveLnAddress]). A value that is not a key, or a store that cannot
+  /// be read, is a failure: it is never an unpaid name.
   NamePins get pins {
     final k = 'ambra.lnaddr.pins.${DevMode.instance.tag ?? 'default'}';
     Future<SharedPreferences> prefs() async {
@@ -190,20 +205,24 @@ class PaymentNameService extends ChangeNotifier {
       }
     }
 
-    Future<Map<String, String>> all() async {
-      final raw = (await prefs()).getString(k);
-      return readNamePins(raw);
+    String? rawOf(SharedPreferences p) {
+      try {
+        return p.getString(k);
+      } catch (_) {
+        throw const LnAddressError(NameWords.pinsUnreadable);
+      }
     }
 
     return (
-      get: (a) async => (await all())[a],
+      get: (a) async => readNamePins(rawOf(await prefs()))[a],
       set: (a, pub) async {
+        final key = storedNamePin(pub);
         final p = await prefs();
-        final m = readNamePins(p.getString(k));
+        final m = readNamePins(rawOf(p));
         final cur = m[a];
-        if (cur != null && cur != pub) throw const LnAddressError(NameWords.changed);
-        if (cur == pub) return;
-        m[a] = pub;
+        if (cur != null && cur != key) throw const LnAddressError(NameWords.changed);
+        if (cur == key) return;
+        m[a] = key;
         bool ok;
         try {
           ok = await p.setString(k, jsonEncode(m));
