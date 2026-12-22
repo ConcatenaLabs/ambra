@@ -334,6 +334,8 @@ void main() {
     expect(forbidden(words(r)), isEmpty);
     expect(words(r), contains('Asked by $label'));
     expect(words(r), contains('which says it is $claimed'));
+    expect(label, contains(SiteLinkWords.claimedUnverified));
+    expect(label, isNot(claimed));
     await s.confirm(r.id);
     expect(((await s.orders(keyA))['orders'] as List), isNotEmpty);
     expect(((await s.orders(keyB))['orders'] as List), isEmpty);
@@ -376,7 +378,206 @@ void main() {
     await refused('o1', keyB);
     await refused('oUrl', keyA);
     await refused('oUrl', keyB);
+    // The address itself is not a pairing: passing it reads and cancels nothing.
+    expect((await s.orders(claimed))['trades'], isEmpty);
+    expect((await s.orders(claimed))['orders'], isEmpty);
+    await refused('o1', claimed);
+    await refused('oUrl', claimed);
     expect((await s.quoteCancel({'order': 'o1'}, keyA)).kind, 'cancel');
+  });
+
+  test('two pairings that claim one address keep separate trades and orders', () async {
+    const url = 'https://trusted.example/dex/';
+    final keyA = 'aa' * 32, keyB = 'bb' * 32;
+    final label = SiteLinkWords.claimed('SeqDEX', url);
+    expect(label, contains(url));
+    expect(label, contains(SiteLinkWords.claimedUnverified));
+    expect(label, isNot(url));
+    String? stored;
+    var n = 0;
+    final refunds = <String>[];
+    final e = FakeEngine();
+    final base = FakeLeaves();
+    final s = SiteOrders(SiteOrderDeps(
+      quote: e.quote,
+      confirm: e.confirm,
+      drop: e.dropped.add,
+      advance: (r) async => r,
+      records: () async => e.recs,
+      leaves: (c, a) async {
+        if (c == 'order_place') {
+          n++;
+          return {'order': 'ord$n', 'state': 'waiting'};
+        }
+        if (c == 'orders') {
+          return [
+            for (var i = 1; i <= n; i++) {'order': 'ord$i', 'state': 'resting', 'holds': '$u', 'refund_from': 10},
+          ];
+        }
+        if (c == 'order_refund') {
+          refunds.add('${a['order']}');
+          return {'order': a['order'], 'refund': 'rf-${a['order']}'};
+        }
+        return base.call(c, a);
+      },
+      meta: (h) => h == b ? (ticker: 'GOLD', precision: 8) : (ticker: 'USDX', precision: 8),
+      read: () async => stored,
+      write: (v) async => stored = v,
+      now: () => 1000000000000,
+    ));
+    final market = await s.quote({'type': 'market', 'base': b, 'quote': q, 'side': 'sell', 'amount': '$u'}, keyA, askedBy: label);
+    expect(forbidden(words(market)), isEmpty);
+    expect(words(market), contains(SiteLinkWords.claimedUnverified));
+    await s.confirm(market.id);
+    Future<void> rest(String client) async {
+      final r = await s.quote(
+          {'type': 'limit', 'base': b, 'quote': q, 'side': 'sell', 'amount': '$u', 'price': '${BigInt.from(4200) * u}'}, client,
+          askedBy: label);
+      expect(forbidden(words(r)), isEmpty);
+      await s.confirm(r.id);
+    }
+
+    await rest(keyA);
+    await rest(keyB);
+    final a = await s.orders(keyA);
+    final bOrders = await s.orders(keyB);
+    expect([for (final t in (a['trades'] as List)) t['trade']], isNotEmpty);
+    expect(bOrders['trades'], isEmpty);
+    expect([for (final o in (a['orders'] as List)) o['order']], ['ord1']);
+    expect([for (final o in (bOrders['orders'] as List)) o['order']], ['ord2']);
+    final db = jsonDecode(stored!) as Map;
+    final trade = (db['trades'] as Map).values.single as Map;
+    expect(trade['client'], keyA);
+    expect(trade['origin'], keyA);
+    expect(trade['origin'], isNot(url));
+    expect((db['orders'] as Map)['ord1']['client'], keyA);
+    expect((db['orders'] as Map)['ord1']['origin'], keyA);
+    expect((db['orders'] as Map)['ord2']['client'], keyB);
+    expect((db['orders'] as Map)['ord2']['origin'], isNot(url));
+    expect((await s.orders(url))['orders'], isEmpty);
+    expect((await s.orders(url))['trades'], isEmpty);
+    Future<void> refused(String id, String client) => expectLater(
+        s.quoteCancel({'order': id}, client, askedBy: label), throwsA(isA<SiteRefusal>().having((x) => x.message, 'm', contains('no such order'))));
+    await refused('ord1', keyB);
+    await refused('ord2', keyA);
+    await refused('ord1', url);
+    await refused('ord2', url);
+    expect(refunds, isEmpty);
+    final cancel = await s.quoteCancel({'order': 'ord1'}, keyA, askedBy: label);
+    expect(words(cancel), contains(SiteLinkWords.claimedUnverified));
+    expect(forbidden(words(cancel)), isEmpty);
+    expect(await s.confirmCancel(cancel.id), {'order': 'ord1', 'txid': 'rf-ord1'});
+    expect(refunds, ['ord1']);
+    expect([for (final o in ((await s.orders(keyB))['orders'] as List)) o['order']], ['ord2']);
+  });
+
+  test('a library order is not taken for a pairing when another pairing\'s placement matches it too', () async {
+    final keyA = 'aa' * 32, keyB = 'bb' * 32;
+    const url = 'https://trusted.example/dex/';
+    String rev(String h) => [for (var i = h.length - 2; i >= 0; i -= 2) h.substring(i, i + 2)].join();
+    Map place(Map<String, dynamic> extra) => {
+          'market': {'base': b, 'quote': q},
+          'side': 'sell',
+          'price': '1',
+          'amount': '1',
+          'sell': b,
+          'sold': '5000',
+          'rate_num': '2',
+          'rate_den': '1',
+          'at': 1,
+          ...extra,
+        };
+    final libOrder = {
+      'order': 'lib1',
+      'state': 'resting',
+      'amount': '5000',
+      'holds': '5000',
+      'refund_from': 10,
+      'terms': {'asset_a': rev(b), 'rate_num': '2', 'rate_den': '1'},
+    };
+    final shared = make(FakeEngine(), FakeLeaves()..ordersAnswer = [libOrder], start: jsonEncode({
+      'trades': <String, dynamic>{},
+      'orders': <String, dynamic>{},
+      'placing': {
+        'pA': place({'client': keyA, 'origin': url}),
+        'pB': place({'client': keyB, 'origin': url}),
+        'pUrl': place({'origin': url}),
+      },
+    }));
+    for (final (key, id) in [(keyA, 'pA'), (keyB, 'pB')]) {
+      final got = await shared.orders(key);
+      expect([for (final o in (got['orders'] as List)) o['order']], [id]);
+      expect([for (final o in (got['orders'] as List)) o['state']], ['placing']);
+    }
+    expect((await shared.orders(url))['orders'], isEmpty);
+    Future<void> refused(SiteOrders orders, String client) => expectLater(
+        orders.quoteCancel({'order': 'lib1'}, client), throwsA(isA<SiteRefusal>().having((x) => x.message, 'm', contains('no such order'))));
+    await refused(shared, keyA);
+    await refused(shared, keyB);
+    await refused(shared, url);
+    final alone = make(FakeEngine(), FakeLeaves()..ordersAnswer = [libOrder], start: jsonEncode({
+      'trades': <String, dynamic>{},
+      'orders': <String, dynamic>{},
+      'placing': {'pA': place({'client': keyA, 'origin': url})},
+    }));
+    expect([for (final o in ((await alone.orders(keyA))['orders'] as List)) o['order']], ['lib1']);
+    expect((await alone.orders(keyB))['orders'], isEmpty);
+    expect((await alone.orders(url))['orders'], isEmpty);
+    await refused(alone, keyB);
+    await refused(alone, url);
+    expect((await alone.quoteCancel({'order': 'lib1'}, keyA)).kind, 'cancel');
+  });
+
+  test('orphan reconciliation re-reads current storage and preserves another pairing\'s concurrent write', () async {
+    final keyA = 'aa' * 32, keyB = 'bb' * 32;
+    String rev(String h) => [for (var i = h.length - 2; i >= 0; i -= 2) h.substring(i, i + 2)].join();
+    final placeA = {
+      'client': keyA, 'origin': keyA, 'market': {'base': b, 'quote': q},
+      'side': 'sell', 'price': '1', 'amount': '1', 'sell': b, 'sold': '5000',
+      'rate_num': '2', 'rate_den': '1', 'at': 1,
+    };
+    final orderB = {
+      'client': keyB, 'origin': keyB, 'market': {'base': b, 'quote': q},
+      'side': 'sell', 'price': '2', 'amount': '1', 'sell': b, 'sold': '9000',
+      'rate_num': '4', 'rate_den': '1', 'at': 2,
+    };
+    final libA = {
+      'order': 'libA', 'state': 'resting', 'amount': '5000', 'holds': '5000',
+      'refund_from': 10, 'terms': {'asset_a': rev(b), 'rate_num': '2', 'rate_den': '1'},
+    };
+    final libB = {
+      'order': 'libB', 'state': 'resting', 'amount': '9000', 'holds': '9000',
+      'refund_from': 10, 'terms': {'asset_a': rev(b), 'rate_num': '4', 'rate_den': '1'},
+    };
+    String? stored = jsonEncode({'trades': <String, dynamic>{}, 'orders': <String, dynamic>{}, 'placing': {'pA': placeA}});
+    var injected = false;
+    final e = FakeEngine();
+    final s = SiteOrders(SiteOrderDeps(
+      quote: e.quote,
+      confirm: e.confirm,
+      drop: e.dropped.add,
+      advance: (r) async => r,
+      records: () async => const [],
+      leaves: (cmd, args) async {
+        if (cmd == 'orders' && !injected) {
+          injected = true;
+          // Simulate pairing B persisting its own order while pairing A awaits library orders.
+          final cur = Map<String, dynamic>.from(jsonDecode(stored!) as Map);
+          (cur['orders'] as Map)['libB'] = orderB;
+          stored = jsonEncode(cur);
+        }
+        return [libA, libB];
+      },
+      meta: (h) => h == b ? (ticker: 'GOLD', precision: 8) : (ticker: 'USDX', precision: 8),
+      read: () async => stored,
+      write: (v) async => stored = v,
+      now: () => 5000,
+    ));
+
+    final gotA = await s.orders(keyA);
+    expect([for (final o in (gotA['orders'] as List)) o['order']], ['libA']);
+    final gotB = await s.orders(keyB);
+    expect([for (final o in (gotB['orders'] as List)) o['order']], ['libB']);
   });
 
   test('every word a site order shows keeps out of default mode\'s forbidden words', () {

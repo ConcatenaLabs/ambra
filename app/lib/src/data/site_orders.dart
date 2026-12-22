@@ -182,15 +182,32 @@ String? soldAssetOf(Map x) {
   return [for (var i = s.length - 2; i >= 0; i -= 2) s.substring(i, i + 2)].join();
 }
 
-/// Whether [rec] belongs to the pairing [client]. The record names that pairing's key
-/// (`client`, or an older record's `origin` when the origin is the key itself or
-/// `nostr:` plus the key). An address the site wrote down is not a key: another
-/// pairing that claims the same address does not see or cancel these orders.
-bool _ofSite(Map rec, String client) {
+/// The pairing a record is kept under. `client` is that pairing's key. An older record
+/// names it as `origin` when that origin is the key itself, or `nostr:` plus the key.
+/// An address is not a key, even when a caller passes that address.
+String _recordKey(Map rec) {
   final stored = rec['client'];
-  if (stored != null && '$stored'.isNotEmpty) return '$stored' == client;
+  if (stored != null && '$stored'.isNotEmpty) return '$stored';
   final origin = '${rec['origin'] ?? ''}';
-  return origin == client || origin == 'nostr:$client';
+  const prefix = 'nostr:';
+  if (origin.startsWith(prefix)) return origin.substring(prefix.length);
+  final lower = origin.toLowerCase();
+  if (lower.startsWith('https://') || lower.startsWith('http://')) return '';
+  return origin;
+}
+
+/// Whether [rec] belongs to the pairing [client]. Another pairing that claims the same
+/// address does not see or cancel these orders.
+bool _ofSite(Map rec, String client) => client.isNotEmpty && _recordKey(rec) == client;
+
+/// Whether every placement that matches [x] is kept for [client]. One pairing's placement
+/// of the same asset, amount and price is not another's order.
+bool _onlyThisPairing(Map x, Map placing, String client) {
+  final owners = <String>{};
+  for (final p in placing.values) {
+    if (p is Map && samePlacement(x, p)) owners.add(_recordKey(p));
+  }
+  return owners.length == 1 && owners.single == client;
 }
 
 /// Whether a library order is the one a placement record (`placing`) asked for: the same asset sold,
@@ -252,10 +269,26 @@ class SiteOrders {
     return v;
   }
 
+  Future<void> _dbLock = Future.value();
+
   Future<void> _save(Map<String, dynamic> v) async {
     try {
       await d.write(jsonEncode(v));
     } catch (_) {}
+  }
+
+  /// Serializes read-modify-write updates against the latest stored state so concurrent
+  /// mutations (such as orphan reconciliation during `orders()` and another pairing's write)
+  /// never overwrite newer records with a stale snapshot.
+  Future<T> _mutateDb<T>(T Function(Map<String, dynamic> v) fn) {
+    final next = _dbLock.then((_) async {
+      final v = await _db();
+      final res = fn(v);
+      await _save(v);
+      return res;
+    });
+    _dbLock = next.then((_) {}, onError: (_) {});
+    return next;
   }
 
   /// The words for a refusal, as the web wallet's site-orders.js `refusal` says them. A reason this
@@ -418,9 +451,9 @@ class SiteOrders {
       final gave = p.ticket!.amountIn, got = p.ticket!.amountOut;
       // In the market's terms: base and quote atoms of the one fill.
       final fill = o.side == 'sell' ? {'base': '$gave', 'quote': '$got'} : {'base': '$got', 'quote': '$gave'};
-      final v = await _db();
-      (v['trades'] as Map)[rec['id']] = {'client': p.client, 'origin': p.client, 'market': market, 'side': o.side, 'type': o.type, 'at': d.now(), ...fill};
-      await _save(v);
+      await _mutateDb((v) {
+        (v['trades'] as Map)[rec['id']] = {'client': p.client, 'origin': p.client, 'market': market, 'side': o.side, 'type': o.type, 'at': d.now(), ...fill};
+      });
       return {
         'trade': rec['id'],
         'filled': 1,
@@ -449,24 +482,24 @@ class SiteOrders {
     };
     // Written before the library is asked, so an order whose app closed while it was placed is
     // still this site's: it shows as being placed until the library's orders name it.
-    var v = await _db();
-    (v['placing'] as Map)[offerId] = rec;
-    await _save(v);
+    await _mutateDb((v) {
+      (v['placing'] as Map)[offerId] = rec;
+    });
     Map<String, dynamic> r;
     try {
       r = Map<String, dynamic>.from((await d.leaves('order_place', {...args, 'shown': p.quote})) as Map);
     } catch (e) {
-      v = await _db();
-      (v['placing'] as Map).remove(offerId);
-      await _save(v);
+      await _mutateDb((v) {
+        (v['placing'] as Map).remove(offerId);
+      });
       // The library's own words name its internals: the site hears the plain refusal.
       d.log('[site orders] order_place: $e');
       throw SiteRefusal(e is LeafRefusal && e.plain ? e.message : SiteWords.cannotRest);
     }
-    v = await _db();
-    (v['placing'] as Map).remove(offerId);
-    (v['orders'] as Map)['${r['order']}'] = rec;
-    await _save(v);
+    await _mutateDb((v) {
+      (v['placing'] as Map).remove(offerId);
+      (v['orders'] as Map)['${r['order']}'] = rec;
+    });
     return {'trade': null, 'filled': 0, 'failed': <dynamic>[], 'order': r['order'], 'order_error': null, 'gave': '0', 'got': '0'};
   }
 
@@ -501,9 +534,11 @@ class SiteOrders {
       if (rec is! Map || rec['listed'] != null || o['state'] != 'resting') continue;
       try {
         final res = await d.list!(Map<String, dynamic>.from(o), Map<String, dynamic>.from(rec));
-        final w = await _db();
-        (w['orders'] as Map)['${o['order']}'] = {...Map<String, dynamic>.from(rec), 'listed': o['rests_at'], 'relay_expires': res['relay_expires']};
-        await _save(w);
+        await _mutateDb((w) {
+          final cur = (w['orders'] as Map)['${o['order']}'];
+          final base = cur is Map ? Map<String, dynamic>.from(cur) : Map<String, dynamic>.from(rec);
+          (w['orders'] as Map)['${o['order']}'] = {...base, 'listed': o['rests_at'], 'relay_expires': res['relay_expires']};
+        });
       } catch (e) {
         d.log('[site orders] list: $e');
       }
@@ -560,19 +595,26 @@ class SiteOrders {
     }
     // An order placed while its app closed: the library's order of the same asset sold, amount and
     // price, named by no other record, is it. An order of another asset (a placement of the same
-    // amount elsewhere) is never taken for it.
+    // amount elsewhere) is never taken for it. A placement kept for another pairing is another
+    // record too: the same amount and price there is not this pairing's order.
+    var fresh = v;
     if (placing.isNotEmpty && lib.isNotEmpty) {
-      final known = {...(v['orders'] as Map).keys.map((k) => '$k')};
-      for (final e in placing) {
-        final rec = e.value as Map;
-        final o = lib.whereType<Map>().where((x) => !known.contains('${x['order']}') && samePlacement(x, rec)).firstOrNull;
-        if (o == null) continue;
-        known.add('${o['order']}');
-        (v['orders'] as Map)['${o['order']}'] = rec;
-        (v['placing'] as Map).remove(e.key);
-      }
-      await _save(v);
-      ids = [for (final e in (v['orders'] as Map).entries) if (_ofSite(e.value as Map, client)) e];
+      fresh = await _mutateDb((cur) {
+        final curPlacing = [for (final e in (cur['placing'] as Map).entries) if (_ofSite(e.value as Map, client)) e];
+        final known = {...(cur['orders'] as Map).keys.map((k) => '$k')};
+        for (final e in curPlacing) {
+          final rec = e.value as Map;
+          final o = lib.whereType<Map>().where((x) {
+            return !known.contains('${x['order']}') && samePlacement(x, rec) && _onlyThisPairing(x, cur['placing'] as Map, client);
+          }).firstOrNull;
+          if (o == null) continue;
+          known.add('${o['order']}');
+          (cur['orders'] as Map)['${o['order']}'] = rec;
+          (cur['placing'] as Map).remove(e.key);
+        }
+        return cur;
+      });
+      ids = [for (final e in (fresh['orders'] as Map).entries) if (_ofSite(e.value as Map, client)) e];
     }
     final byOrder = {for (final o in lib.whereType<Map>()) '${o['order']}': o};
     final t = d.now() ~/ 1000;
@@ -604,7 +646,7 @@ class SiteOrders {
         'note': o != null && o['note'] != null ? '${o['note']}' : '',
       });
     }
-    for (final e in (v['placing'] as Map).entries) {
+    for (final e in (fresh['placing'] as Map).entries) {
       final rec = e.value as Map;
       if (!_ofSite(rec, client)) continue;
       out.add({

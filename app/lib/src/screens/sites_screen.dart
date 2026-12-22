@@ -83,7 +83,7 @@ class _SitesScreenState extends State<SitesScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(s.name, style: AmbraText.title),
-                          Text('${SiteLinkWords.saysItIs}: ${s.url ?? SiteLinkWords.noAddress}', style: AmbraText.sub),
+                          Text('${SiteLinkWords.saysItIs}: ${SiteLinkWords.addressShown(s.url)}', style: AmbraText.sub),
                         ],
                       ),
                     ),
@@ -109,14 +109,7 @@ Future<bool> openPairing(BuildContext context, String text) async {
     ScaffoldMessenger.of(context).showSnackBar(ambraSnack(e.message));
     return false;
   }
-  final ok = await showSiteApproval(
-    context,
-    SiteApproval(SiteLinkWords.pairTitle(u.name), SiteLinkWords.pairText, [
-      (SiteLinkWords.site, u.name),
-      (SiteLinkWords.saysItIs, u.url ?? SiteLinkWords.noAddress),
-      ('', SiteLinkWords.check),
-    ]),
-  );
+  final ok = await showSiteApproval(context, pairingApproval(u));
   if (!ok) return false;
   await AmbraSites.instance.link.pair(u);
   if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(ambraSnack(SiteLinkWords.connectedTo(u.name)));

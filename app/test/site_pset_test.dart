@@ -137,7 +137,7 @@ void main() {
       ('You send', '0.0401 tSEQ'),
       ('Payment', '0.04 tSEQ to $theirs'),
       ('Network fee', ScopeWords.feeOf('0.0001 tSEQ')),
-      ('Asked by', 'Pignus, which says it is https://sequentiatestnet.com/lending/'),
+      ('Asked by', 'Pignus, which says it is https://sequentiatestnet.com/lending/ (${SiteLinkWords.claimedUnverified})'),
     ]);
     // The signature is asked for the PSET read, the hash types declared, and the digest shown.
     expect([for (final (p, a, d) in w.seen) [p, ...a, d]], [
@@ -543,6 +543,8 @@ void main() {
     for (final t in ['You send', '0.0401 tSEQ', 'Payment', '0.04 tSEQ to $theirs', 'Network fee', ScopeWords.feeOf('0.0001 tSEQ'), 'Asked by']) {
       expect(find.text(t), findsOneWidget, reason: t);
     }
+    expect(find.textContaining(SiteLinkWords.claimedUnverified), findsOneWidget);
+    expect(find.textContaining('https://sequentiatestnet.com/lending/'), findsOneWidget);
     expect(tester.takeException(), isNull);
     expect(w.signs, 0, reason: 'nothing is signed while the sheet shows');
     await tester.ensureVisible(find.byKey(const Key('site-approve')));
