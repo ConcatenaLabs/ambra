@@ -96,6 +96,8 @@ class _ShellState extends State<Shell> {
   @override
   void initState() {
     super.initState();
+    // Before any hosted-node request: the device transport keys that sign them.
+    LightningService.ensureDeviceAuth();
     // The wallet is unlocked once the Shell is shown. Bring the on-device
     // Lightning signer online (the mobile twin of the web wallet's post-unlock
     // initLightning), so the "Instant (Lightning)" swap rail becomes available.

@@ -6,6 +6,7 @@ import 'close_destinations.dart';
 import 'config.dart';
 import 'ln_payment_limit.dart';
 import 'lsp_client.dart';
+import 'lsp_device_auth.dart';
 import 'seqln_keys.dart' as keys;
 import 'seqln_signer.dart';
 import 'wallet_repository.dart';
@@ -31,7 +32,17 @@ import 'wallet_repository.dart';
 const String kLnBtc = 'BTC';
 
 class LightningService extends ChangeNotifier {
-  LightningService._();
+  LightningService._() {
+    ensureDeviceAuth();
+  }
+
+  /// Installs the device-transport resolver before any hosted-node request. Signing a request
+  /// that names one of this wallet's nodes needs it, including a status read that happens
+  /// before a signer is attached.
+  static void ensureDeviceAuth() {
+    _bindLspResolver();
+  }
+
   static final LightningService instance = LightningService._();
 
   SeqlnSigner? _signer; // asset hub signer
@@ -119,6 +130,7 @@ class LightningService extends ChangeNotifier {
       final ov = Backend.lnDeviceKeyOverride.trim();
       final transportPriv =
           (!isBtc && RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(ov)) ? _hexBytes(ov) : id.transportPrivkey;
+      _rememberTransport(transportPriv, gen: gen);
       final signer = made = (debugSigner ?? SeqlnSigner.fromMnemonic)(id.signingSeed)
         ..setPolicy(Backend.lnPolicy == 'enforce' ? SeqlnPolicy.enforce : SeqlnPolicy.permissive);
       // The daily payment limit, in the reference unit, at each asset's rate.
@@ -180,6 +192,9 @@ class LightningService extends ChangeNotifier {
   /// invalidated at once: they register nothing and detach what they made.
   Future<void> stop() async {
     _gen++;
+    // The device transport keys that sign hosted-node requests go with the signer. A connect
+    // begun meanwhile keeps its own, and registers them only if it is still this generation.
+    LspDeviceAuth.forget();
     // Everything is let go before the first await, so a connect begun meanwhile keeps its own.
     final signers = [_signer, _signerBtc, for (final n in _own.values) n.signer].nonNulls.toList();
     _signer = null;
@@ -359,6 +374,8 @@ class LightningService extends ChangeNotifier {
     if (!btc && (asset == null || asset.isEmpty)) throw Exception('connectNode: an asset id is required.');
     final id = btc ? keys.lnDeriveNode(mnemonic, 'btc') : keys.lnDeriveAsset(mnemonic, asset!);
     final devicePub = keys.deviceTransportPubkey(id.transportPrivkey);
+    // The provision request is signed with this key, as every later request to the node is.
+    _rememberTransport(id.transportPrivkey, gen: gen);
     final label = btc ? 'BTC' : SeqAssets.labelFor(asset!).ticker;
     final node = await LspClient.provisionNode(
       deviceTransportPubkey: devicePub,
@@ -370,6 +387,7 @@ class LightningService extends ChangeNotifier {
     final nodeKey = node.key.isNotEmpty
         ? node.key
         : (btc ? keys.ownNodeKeyForBtc(mnemonic) : keys.ownNodeKeyForAsset(mnemonic, asset!));
+    _rememberTransport(id.transportPrivkey, nodeKey: nodeKey, gen: gen);
     // One attempt per node at a time: a second caller waits for the one under way, then takes its
     // signer, or makes its own attempt if that one failed. A failure is never shared, so one
     // caller's [checkWallet] refusal is not another's.
@@ -532,6 +550,14 @@ class LightningService extends ChangeNotifier {
   /// http->ws / https->wss (the per-node `public_ws_path` is appended). Mirrors seqln.js provWsUrl.
   String _wsBaseFor() => Backend.origin.replaceFirst(RegExp(r'^http'), 'ws');
 
+  /// Remembers [priv] for request signing when this connect is still current and the wallet is open.
+  void _rememberTransport(List<int> priv, {String? nodeKey, required int gen}) {
+    if (gen != _gen) return;
+    try {
+      LspDeviceAuth.register(priv, nodeKey: nodeKey);
+    } catch (_) {}
+  }
+
   static List<int> _hexBytes(String hex) {
     final s = hex.startsWith('0x') ? hex.substring(2) : hex;
     if (s.length.isOdd) throw const FormatException('odd-length hex');
@@ -549,4 +575,44 @@ class _OwnNode {
   SeqlnSigner? signer;
   bool connected = false;
   String? nodeId;
+}
+
+String _transportHex(List<int> b) => b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
+
+/// The transport private key of [nodeKey] for the wallet that is open, or null when this wallet
+/// does not hold it: the wallet is locked, the node is another device's, or there is no phrase.
+Future<String?> _lspTransportPrivFor(String nodeKey) async {
+  final repo = WalletRepository.instance;
+  if (repo.lockEnabled && !repo.unlocked) return null;
+  final ov = Backend.lnDeviceKeyOverride.trim();
+  if (RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(ov)) {
+    try {
+      if (deviceOfNodeKey(nodeKey) == devicePubkeyOf(ov)) return ov.toLowerCase();
+    } catch (_) {}
+  }
+  final String? phrase;
+  try {
+    phrase = (await repo.readMnemonic())?.trim();
+  } catch (_) {
+    return null;
+  }
+  if (phrase == null || phrase.isEmpty) return null;
+  try {
+    final k = nodeKey.toLowerCase();
+    if (RegExp(r'^btc:0[23][0-9a-f]{64}$').hasMatch(k)) {
+      return _transportHex(keys.lnDeriveNode(phrase, 'btc').transportPrivkey);
+    }
+    final seq = RegExp(r'^seq:([0-9a-f]{64}):0[23][0-9a-f]{64}$').firstMatch(k);
+    if (seq != null) return _transportHex(keys.lnDeriveAsset(phrase, seq.group(1)!).transportPrivkey);
+    if (RegExp(r'^[0-9a-f]{64}$').hasMatch(k)) return _transportHex(keys.lnDeriveAsset(phrase, k).transportPrivkey);
+  } catch (_) {}
+  return null;
+}
+
+void _bindLspResolver() {
+  LspDeviceAuth.resolver = _lspTransportPrivFor;
+  LspDeviceAuth.open = () {
+    final repo = WalletRepository.instance;
+    return !repo.lockEnabled || repo.unlocked;
+  };
 }
