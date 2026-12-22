@@ -36,7 +36,7 @@ import '../widgets/ln_cards.dart';
 import '../widgets/widgets.dart';
 import 'scan_screen.dart';
 import '../data/payment_name_service.dart';
-import '../data/lnaddr.dart' show parseLnAddress, resolveLnAddress, resolveLnurlPay, lnurlOfSendInput, lnurlPayUrl, lnurlName, LnAddressError;
+import '../data/lnaddr.dart' show parseLnAddress, resolveLnAddress, resolveLnurlPay, lnurlOfSendInput, lnurlPayUrl, lnurlName, LnAddressError, NamePin, commitNamePin;
 import '../data/confidential_pay.dart';
 import '../data/on_chain_need.dart';
 import '../data/address_payments.dart';
@@ -165,6 +165,22 @@ class _SendTabState extends State<SendTab> {
 
   /// The destination of the payment being reviewed.
   String get _to => _route ?? _addr.text.trim();
+
+  /// The name key this review would pay. Written only once the person confirms, before anything is signed.
+  NamePin? _namePin;
+
+  /// Keeps [_namePin] before a confirmed payment is signed or sent. A sentence means stop, and nothing was written
+  /// when the store refused. Null when this payment keeps no key, or the key is now kept.
+  Future<String?> _keepNamePin() async {
+    final pin = _namePin;
+    if (pin == null) return null;
+    try {
+      await commitNamePin(PaymentNameService.instance.pins, pin);
+      return null;
+    } on LnAddressError catch (e) {
+      return e.message;
+    }
+  }
 
   /// Picks the way a receive code ([PayCode]) is paid, without asking, instant first: an
   /// asset to its receive request when this wallet's instant part holds it; BTC to its ark
@@ -671,6 +687,7 @@ class _SendTabState extends State<SendTab> {
     final assetId = _assetId;
     final walletGeneration = _walletGeneration;
     bool current() => mounted && _assetId == assetId && _walletGeneration == walletGeneration;
+    _namePin = null;
     _route = null;
     _byAddress = false;
     _why = null;
@@ -722,6 +739,7 @@ class _SendTabState extends State<SendTab> {
           pins: PaymentNameService.instance.pins,
         );
         if (!mounted || !current()) return;
+        _namePin = t.pendingPin;
         if (t.invoice != null) _route = t.invoice;
         input = t.code ?? t.invoice!;
       } on LnAddressError catch (e) {
@@ -760,7 +778,7 @@ class _SendTabState extends State<SendTab> {
     final invoice = bolt11Of(_to);
     if (invoice != null && LightningService.instance.configured) {
       if (!mounted || !current()) return;
-      await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => LnPayScreen(invoice: invoice)));
+      await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => LnPayScreen(invoice: invoice, beforePay: _keepNamePin)));
       if (!mounted || !current()) return;
       return;
     }
@@ -941,6 +959,7 @@ class _SendTabState extends State<SendTab> {
         feeLabel: _feeLabel,
         feeRateSatKvb: feeRateSatKvb,
         note: note.isEmpty ? null : note,
+        beforeSend: _keepNamePin,
       ),
     );
     if (!mounted || !current()) return;
@@ -987,6 +1006,7 @@ class _SendTabState extends State<SendTab> {
         feeRateSatKvb: null,
         drain: true,
         note: _addressNote(DefaultWords.arrivesNextBlock),
+        beforeSend: _keepNamePin,
         // Max read again at Review: when the drain pays another amount now, the field shows it.
         onDrainAmount: (amount) {
           if (!mounted) return;
@@ -1054,6 +1074,7 @@ class _SendTabState extends State<SendTab> {
         amountStr: formatAtoms(atoms.toString(), 8),
         feeRate: feeRate,
         note: _addressNote(DefaultWords.arrivesAfterBlock),
+        beforeSend: _keepNamePin,
       ),
     );
     if (txid != null) unawaited(_logSent('BTC', atoms, 8, 'btc', txid: txid, chain: 'btc'));
@@ -1188,6 +1209,9 @@ class _SendTabState extends State<SendTab> {
       ),
     );
     if (ok != true || !mounted) return;
+    final stop = await _keepNamePin();
+    if (stop != null) return _snack(stop);
+    if (!mounted) return;
     setState(() => _sendingInTree = true);
     final messenger = ScaffoldMessenger.of(context);
     try {
@@ -1368,6 +1392,12 @@ class _SendTabState extends State<SendTab> {
       ),
     );
     if (ok != true || !mounted || !unchanged()) return true;
+    final stop = await _keepNamePin();
+    if (stop != null) {
+      if (mounted) _snack(stop);
+      return true;
+    }
+    if (!mounted) return true;
     setState(() => _sendingInTree = true);
     final started = DateTime.now();
     final messenger = ScaffoldMessenger.of(context);
@@ -1480,6 +1510,9 @@ class _SendTabState extends State<SendTab> {
     if (ok != true || !mounted || _assetId != assetId || walletGeneration != _walletGeneration) return;
     if (mnemonic != await WalletRepository.instance.readMnemonic()) return;
     if (!mounted || _assetId != assetId || walletGeneration != _walletGeneration) return;
+    final stop = await _keepNamePin();
+    if (stop != null) return _snack(stop);
+    if (!mounted || _assetId != assetId || walletGeneration != _walletGeneration) return;
     setState(() => _sendingInTree = true);
     final started = DateTime.now();
     try {
@@ -1540,6 +1573,7 @@ class _SendTabState extends State<SendTab> {
         atoms: atoms,
         ticker: label.ticker,
         amountStr: formatAtoms(atoms.toString(), label.precision),
+        beforeSend: _keepNamePin,
       ),
     );
     if (txid != null && mounted) {
@@ -1804,6 +1838,7 @@ class _ReviewSheet extends StatefulWidget {
     this.dev,
     this.drain = false,
     this.onDrainAmount,
+    this.beforeSend,
   });
   /// Max: told the drain's amount when it is not the one the form shows.
   final void Function(String amount)? onDrainAmount;
@@ -1824,6 +1859,8 @@ class _ReviewSheet extends StatefulWidget {
   final double? feeRateSatKvb;
   /// Developer mode's sheet when true, default mode's when false; the mode now when null.
   final bool? dev;
+  /// Called after the person confirms and before anything is signed. A sentence stops the payment.
+  final Future<String?> Function()? beforeSend;
 
   @override
   State<_ReviewSheet> createState() => _ReviewSheetState();
@@ -1956,6 +1993,16 @@ class _ReviewSheetState extends State<_ReviewSheet> {
         });
         return;
       }
+      final stop = await widget.beforeSend?.call();
+      if (stop != null) {
+        if (mounted) {
+          setState(() {
+            _busy = false;
+            _error = stop;
+          });
+        }
+        return;
+      }
       final m = await WalletRepository.instance.readMnemonic();
       if (m == null) throw Exception('wallet unavailable');
       final signed = await core.signPset(mnemonic: m, pset: pset);
@@ -2080,6 +2127,7 @@ class _BtcReviewSheet extends StatefulWidget {
     required this.amountStr,
     required this.feeRate,
     this.note,
+    this.beforeSend,
   });
   /// A plain sentence over the figures (a receive code paid at its address, and why).
   final String? note;
@@ -2087,6 +2135,8 @@ class _BtcReviewSheet extends StatefulWidget {
   final BigInt amountSats;
   final String amountStr;
   final double feeRate;
+  /// Called after the person confirms and before the transaction is broadcast. A sentence stops it.
+  final Future<String?> Function()? beforeSend;
 
   @override
   State<_BtcReviewSheet> createState() => _BtcReviewSheetState();
@@ -2160,6 +2210,16 @@ class _BtcReviewSheetState extends State<_BtcReviewSheet> {
         });
         return;
       }
+      final stop = await widget.beforeSend?.call();
+      if (stop != null) {
+        if (mounted) {
+          setState(() {
+            _busy = false;
+            _error = stop;
+          });
+        }
+        return;
+      }
       final txid = await core.btcBroadcast(t4Api: Backend.testnet4, txHex: tx.hex);
       if (mounted) Navigator.pop(context, txid);
     } catch (e) {
@@ -2223,12 +2283,15 @@ class _OpenampReviewSheet extends StatefulWidget {
     required this.atoms,
     required this.ticker,
     required this.amountStr,
+    this.beforeSend,
   });
   final String recipientAid;
   final String assetId;
   final BigInt atoms;
   final String ticker;
   final String amountStr;
+  /// Called after the person confirms and before the transfer is signed. A sentence stops it.
+  final Future<String?> Function()? beforeSend;
 
   @override
   State<_OpenampReviewSheet> createState() => _OpenampReviewSheetState();
@@ -2312,6 +2375,16 @@ class _OpenampReviewSheetState extends State<_OpenampReviewSheet> {
           _busy = false;
           _error = 'Authentication failed or cancelled; payment not sent.';
         });
+        return;
+      }
+      final stop = await widget.beforeSend?.call();
+      if (stop != null) {
+        if (mounted) {
+          setState(() {
+            _busy = false;
+            _error = stop;
+          });
+        }
         return;
       }
       final m = await WalletRepository.instance.readMnemonic();

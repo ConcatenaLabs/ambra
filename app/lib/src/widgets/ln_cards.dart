@@ -259,10 +259,14 @@ class _LnReceiveCardState extends State<LnReceiveCard> {
 // Pay a Lightning invoice
 // ---------------------------------------------------------------------------
 class LnPayCard extends StatefulWidget {
-  const LnPayCard({super.key, this.invoice});
+  const LnPayCard({super.key, this.invoice, this.beforePay});
 
   /// An optional prefilled BOLT11 (e.g. from a scanned QR routed here by [ScanScreen]).
   final String? invoice;
+
+  /// Called when Pay is pressed, before the invoice is paid. A sentence stops the payment
+  /// and nothing is sent. The back button does not call it.
+  final Future<String?> Function()? beforePay;
   @override
   State<LnPayCard> createState() => _LnPayCardState();
 }
@@ -311,6 +315,16 @@ class _LnPayCardState extends State<LnPayCard> {
       _status = 'Paying over Lightning…';
     });
     try {
+      final stop = await widget.beforePay?.call();
+      if (stop != null) {
+        if (mounted) {
+          setState(() {
+            _error = stop;
+            _status = null;
+          });
+        }
+        return;
+      }
       final NodePayResult r = await LightningService.instance.payInvoice(bolt11: bolt11, asset: asset);
       if (!r.paid) throw Exception('payment did not complete');
       // Record the outgoing payment so the History "Lightning" card shows it.
@@ -418,8 +432,10 @@ String? bolt11Of(String raw) {
 /// A full-screen wrapper around [LnPayCard] with an optional prefilled invoice, so a scanned BOLT11
 /// can be routed straight to the pay card without editing the (un-owned) Send screen.
 class LnPayScreen extends StatelessWidget {
-  const LnPayScreen({super.key, this.invoice});
+  const LnPayScreen({super.key, this.invoice, this.beforePay});
   final String? invoice;
+  /// See [LnPayCard.beforePay]. Null when this screen was not opened for a payment name.
+  final Future<String?> Function()? beforePay;
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -440,7 +456,7 @@ class LnPayScreen extends StatelessWidget {
             Expanded(
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-                children: [LnPayCard(invoice: invoice)],
+                children: [LnPayCard(invoice: invoice, beforePay: beforePay)],
               ),
             ),
           ]),

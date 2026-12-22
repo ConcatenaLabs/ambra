@@ -31,7 +31,9 @@ import 'word_name.dart';
 /// finds, each signed by the name's key ([signCode]). The service hands each out once; the payer's
 /// wallet checks the signature against the key published beside the name and refuses a code that
 /// fails, so a service broken into can withhold codes but never hand out an address of its own. The
-/// payer also keeps the key it first paid a name at (`pins`) and refuses a code under another. When
+/// payer also keeps the key it first paid a name at (`pins`) and refuses a code under another. The
+/// key is read before anything is shown and written only once the person confirms the payment; a
+/// store that cannot be read or written stops the payment. When
 /// the stock runs out the service hands out the most recent code again (`reused`); the payer then
 /// pays it without its single-use Sequentia part.
 
@@ -75,6 +77,8 @@ class NameWords {
       'Ask the recipient for their full code.';
   static const changed = 'This name now belongs to another wallet than the one you paid before, so nothing was sent. '
       'Ask the recipient for their full code.';
+  static const pinsUnreadable = 'Earlier payments to this name could not be read, so nothing was sent.';
+  static const pinsNotKept = 'This name\'s key could not be kept, so nothing was sent.';
   static const busy = 'Too many lookups from your network. Try again in a minute.';
   static const newBusy = 'Too many names were made from your network just now. Try again in a few minutes.';
   static const devLabel = 'Lightning address';
@@ -84,7 +88,7 @@ class NameWords {
 
   static List<String> all() => [label, tip, none, choose, change, hint, save, cancel, saving, copy, copied, remove,
         removing, badName, taken, noWallet, offline, showFull, showName, settingsLine('AmberFalcon@sequentiatestnet.com'),
-        fullTip, unsigned, changed, busy, newBusy, getName, getting, useWords, noWordName];
+        fullTip, unsigned, changed, pinsUnreadable, pinsNotKept, busy, newBusy, getName, getting, useWords, noWordName];
 }
 
 /// Why [name] can't be a name, or null.
@@ -209,7 +213,67 @@ int? requestUntil(String code) {
 const payMarginS = 600;
 
 /// The key a payer's wallet first paid each name at (persisted per wallet).
+/// [get] and [set] throw when the store cannot be read or written. An empty result is a name
+/// this wallet has not paid; it is never how a broken store answers.
 typedef NamePins = ({Future<String?> Function(String address) get, Future<void> Function(String address, String pub) set});
+
+/// One name and the key a confirmed payment would keep for it.
+class NamePin {
+  const NamePin({required this.address, required this.pub});
+  final String address;
+  final String pub;
+}
+
+final _pinPub = RegExp(r'^[0-9a-f]{64}$');
+
+/// The pin map stored at [raw]. Nothing stored is an empty map. A value that does not parse,
+/// or a key that is not 64 hex characters, is refused: it is never read as no pins.
+Map<String, String> readNamePins(String? raw) {
+  if (raw == null) return {};
+  Object? j;
+  try {
+    j = jsonDecode(raw);
+  } catch (_) {
+    throw const LnAddressError(NameWords.pinsUnreadable);
+  }
+  if (j is! Map) throw const LnAddressError(NameWords.pinsUnreadable);
+  final out = <String, String>{};
+  for (final e in j.entries) {
+    final v = e.value;
+    if (v is! String) throw const LnAddressError(NameWords.pinsUnreadable);
+    final pub = v.toLowerCase();
+    if (!_pinPub.hasMatch(pub)) throw const LnAddressError(NameWords.pinsUnreadable);
+    out['${e.key}'] = pub;
+  }
+  return out;
+}
+
+Future<String?> _readPin(NamePins pins, String address) async {
+  try {
+    return await pins.get(address);
+  } on LnAddressError {
+    rethrow;
+  } catch (_) {
+    throw const LnAddressError(NameWords.pinsUnreadable);
+  }
+}
+
+/// Writes [pin] before a payment is signed or sent. Reads the store again first: another key
+/// already stored refuses the payment and writes nothing. The same key stored already is left
+/// as it is. A store that cannot be read or written refuses the payment. A lookup does not call
+/// this, and declining the payment does not either.
+Future<void> commitNamePin(NamePins pins, NamePin pin) async {
+  final pinned = await _readPin(pins, pin.address);
+  if (pinned != null && pinned != pin.pub) throw const LnAddressError(NameWords.changed);
+  if (pinned == pin.pub) return;
+  try {
+    await pins.set(pin.address, pin.pub);
+  } on LnAddressError {
+    rethrow;
+  } catch (_) {
+    throw const LnAddressError(NameWords.pinsNotKept);
+  }
+}
 
 /// The LNURL-pay URL of `name@domain` (LUD-16).
 String lnurlpUrl(String name, String domain) => 'https://$domain/.well-known/lnurlp/$name';
@@ -217,11 +281,15 @@ String lnurlpUrl(String name, String domain) => 'https://$domain/.well-known/lnu
 /// What a payment to a name pays: our domain's name, its receive code ([code], any asset, paid as
 /// any code); another domain's, BTC only, an invoice of exactly [msat] ([invoice]).
 class LnAddressTarget {
-  const LnAddressTarget({this.code, this.invoice, this.fresh = false, this.reused = false});
+  const LnAddressTarget({this.code, this.invoice, this.fresh = false, this.reused = false, this.pendingPin});
   final String? code;
   final String? invoice;
   final bool fresh;
   final bool reused;
+
+  /// The key to keep if the person confirms this payment. Null when this lookup keeps no key
+  /// (another service's invoice, or no pin store). Looking a name up does not write it.
+  final NamePin? pendingPin;
 }
 
 /// The most redirects a read of a name or an LNURL follows.
@@ -320,10 +388,8 @@ Future<LnAddressTarget> resolveLnAddress({
     if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(pub) || !verifyCode(pub, a.domain, a.name, id: j['id'], code: code, sig: j['sig'])) {
       throw const LnAddressError(NameWords.unsigned);
     }
-    String? pinned;
-    try {
-      pinned = pins == null ? null : await pins.get(addr);
-    } catch (_) {}
+    // A store that cannot be read stops the lookup. It is not a first payment.
+    final pinned = pins == null ? null : await _readPin(pins, addr);
     if (pinned != null && pinned != pub) throw const LnAddressError(NameWords.changed);
     PayCode? pc;
     try {
@@ -332,11 +398,6 @@ Future<LnAddressTarget> resolveLnAddress({
     if (pc == null || (pc.address == null && pc.ark == null && pc.sequentia == null)) {
       throw const LnAddressError(NameWords.unsigned);
     }
-    if (pinned == null && pins != null) {
-      try {
-        await pins.set(addr, pub);
-      } catch (_) {}
-    }
     final reused = j['reused'] == true;
     final until = requestUntil(code);
     final now = nowS != null ? nowS() : DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -344,7 +405,12 @@ Future<LnAddressTarget> resolveLnAddress({
     if (stale && pc.address == null) throw const LnAddressError(NameWords.offline);
     // Without its single-use part: what is left of the signed code, rebuilt from its own parts.
     final out = stale ? PayCode(address: pc.address, ark: pc.ark).build() : code;
-    return LnAddressTarget(code: out, fresh: j['fresh'] == true && !reused, reused: reused);
+    return LnAddressTarget(
+      code: out,
+      fresh: j['fresh'] == true && !reused,
+      reused: reused,
+      pendingPin: pins == null ? null : NamePin(address: addr, pub: pub),
+    );
   }
   return resolveLnurlPay(
       url: Uri.parse(lnurlpUrl(Uri.encodeComponent(a.name), a.domain)),

@@ -5,12 +5,15 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:ambra/src/data/dev_mode.dart';
 import 'package:ambra/src/data/lnaddr.dart';
 import 'package:ambra/src/data/name_key.dart';
 import 'package:ambra/src/data/name_stock.dart';
 import 'package:ambra/src/data/pay_code.dart';
+import 'package:ambra/src/data/payment_name_service.dart';
 import 'package:ambra/src/data/receive_index.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
@@ -112,15 +115,69 @@ void main() {
         {'ok': true, 'pubkey': pub ?? key.pub, 'id': s.id, 'code': s.code, 'sig': s.sig, 'fresh': !reused, 'reused': reused};
     Matcher says(String words) => throwsA(predicate((e) => '$e' == words));
 
-    test('a signed code is paid as it is, and the key kept', () async {
+    test('a signed code is paid as it is, and the key is kept only once the payment is confirmed', () async {
       final t = await look(served(signCode(key.priv, domain, 'alice', good)));
       expect(t.code, good);
       expect(t.fresh, isTrue);
+      expect(pinned, isEmpty, reason: 'a lookup writes nothing');
+      expect(t.pendingPin?.address, 'alice@$domain');
+      expect(t.pendingPin?.pub, key.pub);
+      await commitNamePin(pins, t.pendingPin!);
       expect(pinned['alice@$domain'], key.pub);
     });
 
+    test('declining the payment writes no key', () async {
+      final t = await look(served(signCode(key.priv, domain, 'alice', good)));
+      expect(t.pendingPin, isNotNull);
+      expect(pinned, isEmpty);
+    });
+
+    test('a pin store that cannot be read is not treated as a first payment', () async {
+      var wrote = false;
+      pins = (
+        get: (_) async => throw StateError('disk'),
+        set: (a, p) async {
+          wrote = true;
+          pinned[a] = p;
+        },
+      );
+      await expectLater(look(served(signCode(key.priv, domain, 'alice', good))), says(NameWords.pinsUnreadable));
+      expect(wrote, isFalse);
+      expect(pinned, isEmpty);
+    });
+
+    test('confirm keeps the key, and a conflict or a failed write stops before anything is sent', () async {
+      final t = await look(served(signCode(key.priv, domain, 'alice', good)));
+      final pin = t.pendingPin!;
+      pinned['alice@$domain'] = thief.pub;
+      await expectLater(commitNamePin(pins, pin), says(NameWords.changed));
+      expect(pinned['alice@$domain'], thief.pub);
+
+      pinned.clear();
+      pins = (get: (a) async => pinned[a], set: (a, p) async => throw StateError('full'));
+      await expectLater(commitNamePin(pins, pin), says(NameWords.pinsNotKept));
+      expect(pinned, isEmpty);
+
+      pins = (get: (_) async => throw FormatException('bad'), set: (a, p) async => pinned[a] = p);
+      await expectLater(commitNamePin(pins, pin), says(NameWords.pinsUnreadable));
+      expect(pinned, isEmpty);
+
+      var sets = 0;
+      pinned['alice@$domain'] = key.pub;
+      pins = (
+        get: (a) async => pinned[a],
+        set: (a, p) async {
+          sets++;
+          pinned[a] = p;
+        },
+      );
+      await commitNamePin(pins, pin);
+      expect(sets, 0);
+    });
+
     test('a service handing out an address of its own is refused', () async {
-      await look(served(signCode(key.priv, domain, 'alice', good)));
+      final first = await look(served(signCode(key.priv, domain, 'alice', good)));
+      await commitNamePin(pins, first.pendingPin!);
       // Signed by another key, under the name's key.
       await expectLater(look(served(signCode(thief.priv, domain, 'alice', theirs))), says(NameWords.unsigned));
       // The name's signature over another code.
@@ -132,6 +189,7 @@ void main() {
       await expectLater(look(served(signCode(key.priv, domain, 'bob', good))), says(NameWords.unsigned));
       // A key of the service's own, after the payer paid the name at the real one.
       await expectLater(look(served(signCode(thief.priv, domain, 'alice', theirs), pub: thief.pub)), says(NameWords.changed));
+      expect(pinned['alice@$domain'], key.pub);
       // A signed text that is not a code.
       await expectLater(look(served(signCode(key.priv, domain, 'alice', 'hello'))), says(NameWords.unsigned));
     });
@@ -145,6 +203,30 @@ void main() {
       final lapsing = PayCode(address: addr, sequentia: sqr(now + payMarginS - 1)).build();
       t = await look(served(signCode(key.priv, domain, 'alice', lapsing)));
       expect(PayCode.read(t.code!)!.sequentia, isNull);
+    });
+
+    test('a saved pin list that does not parse is not read as empty', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final k = 'ambra.lnaddr.pins.${DevMode.instance.tag ?? 'default'}';
+      SharedPreferences.setMockInitialValues({k: '{'});
+      await expectLater(PaymentNameService.instance.pins.get('alice@$domain'), says(NameWords.pinsUnreadable));
+      SharedPreferences.setMockInitialValues({k: jsonEncode({'alice@$domain': 'not-a-key'})});
+      await expectLater(PaymentNameService.instance.pins.get('alice@$domain'), says(NameWords.pinsUnreadable));
+      SharedPreferences.setMockInitialValues({});
+      final store = PaymentNameService.instance.pins;
+      expect(await store.get('alice@$domain'), isNull);
+      await store.set('alice@$domain', key.pub);
+      expect(await PaymentNameService.instance.pins.get('alice@$domain'), key.pub);
+      await expectLater(PaymentNameService.instance.pins.set('alice@$domain', thief.pub), says(NameWords.changed));
+      expect(await PaymentNameService.instance.pins.get('alice@$domain'), key.pub);
+    });
+
+    test('a stored pin map is read strictly', () {
+      expect(readNamePins(null), isEmpty);
+      expect(readNamePins(jsonEncode({'alice@$domain': key.pub.toUpperCase()})), {'alice@$domain': key.pub});
+      for (final raw in ['', '{', '[]', 'null', jsonEncode({'alice@$domain': 1}), jsonEncode({'alice@$domain': 'abcd'})]) {
+        expect(() => readNamePins(raw), throwsA(isA<LnAddressError>().having((e) => e.message, 'm', NameWords.pinsUnreadable)), reason: raw);
+      }
     });
 
     test('too many lookups', () async {

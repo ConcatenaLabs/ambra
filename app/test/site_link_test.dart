@@ -116,8 +116,45 @@ void main() {
     expect(() => parsePairingUri(code(secret: '')), throwsFormatException);
     expect(() => parsePairingUri(code(relays: const [])), throwsA(isA<FormatException>().having((e) => e.message, 'm', contains('no way'))));
     expect(() => parsePairingUri(code(relays: const ['https://not.a.relay'])), throwsFormatException);
+    expect(() => parsePairingUri(code(relays: const ['ws://relay.example'])), throwsFormatException);
+    expect(() => parsePairingUri(code(relays: const ['ws://127.0.0.1:8080'])), throwsFormatException);
+    expect(() => parsePairingUri(code(relays: const ['ws://localhost/nostr'])), throwsFormatException);
+    expect(parsePairingUri(code(relays: const ['ws://relay.example', relay1])).relays, [relay1]);
+    expect(parsePairingUri(code(relays: const [relay1])).relays, [relay1]);
     expect(() => parsePairingUri('bitcoin:tb1qxyz'), throwsFormatException);
     expect(() => parsePairingUri('nostrconnect://abcd?secret=1&protocol=$kSiteProtocol&relay=wss://r'), throwsFormatException);
+  });
+
+  test('restored pairings drop cleartext ws:// relays and never dial them', () async {
+    final dialed = <String>[];
+    final store = MemStore()
+      ..saved = [
+        {
+          'client': client,
+          'relays': ['ws://insecure.example', relay1],
+          'name': 'Old',
+          'url': 'https://sequentiatestnet.com/dex/',
+          'secret': 'sec1',
+          'pubkey': 'cd' * 32,
+          'at': 1000,
+          'answered': <String>[],
+        },
+      ];
+    final link = SiteLink(
+      crypto: FakeCrypto(),
+      store: store,
+      connect: (url) async {
+        dialed.add(url);
+        return FakeSocket();
+      },
+      serve: (_, _, _) async => null,
+      now: () => 1000,
+    );
+    await link.start();
+    await settle();
+    expect(link.sites.single.relays, [relay1]);
+    expect(dialed, [relay1]);
+    await link.stop();
   });
 
   test('the words keep out of default mode\'s forbidden words', () {

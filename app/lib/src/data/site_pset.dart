@@ -25,7 +25,7 @@ class SitePsetWords {
   static String text(String name) =>
       '$name built this transaction. This is what your signature commits you to; approve it only if it is what you asked for there.';
   static const askedBy = 'Asked by';
-  static String askedByOf(String name, String? url) => url == null ? name : '$name, which says it is $url';
+  static String askedByOf(String name, String? url) => SiteLinkWords.claimed(name, url);
   static const locked = 'the wallet is locked';
   static const changed = 'the wallet changed; request a new approval';
   static const gone = 'the site that asked is gone';

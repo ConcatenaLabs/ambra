@@ -160,12 +160,12 @@ class SiteOrderDeps {
 }
 
 class _Pending {
-  _Pending.take(this.o, this.origin, this.choice, this.ticket, this.at) : kind = 'take', args = null, quote = null, order = null;
-  _Pending.rest(this.o, this.origin, this.args, this.quote, this.at) : kind = 'rest', choice = null, ticket = null, order = null;
-  _Pending.cancel(this.order, this.at) : kind = 'cancel', o = null, origin = null, choice = null, ticket = null, args = null, quote = null;
+  _Pending.take(this.o, this.client, this.choice, this.ticket, this.at) : kind = 'take', args = null, quote = null, order = null;
+  _Pending.rest(this.o, this.client, this.args, this.quote, this.at) : kind = 'rest', choice = null, ticket = null, order = null;
+  _Pending.cancel(this.order, this.at) : kind = 'cancel', o = null, client = null, choice = null, ticket = null, args = null, quote = null;
   final String kind;
   final SiteOrder? o;
-  final String? origin, order;
+  final String? client, order;
   final Candidate? choice;
   final Ticket? ticket;
   final Map<String, dynamic>? args, quote;
@@ -180,6 +180,17 @@ String? soldAssetOf(Map x) {
   if (h is! String || !RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(h)) return null;
   final s = h.toLowerCase();
   return [for (var i = s.length - 2; i >= 0; i -= 2) s.substring(i, i + 2)].join();
+}
+
+/// Whether [rec] belongs to the pairing [client]. The record names that pairing's key
+/// (`client`, or an older record's `origin` when the origin is the key itself or
+/// `nostr:` plus the key). An address the site wrote down is not a key: another
+/// pairing that claims the same address does not see or cancel these orders.
+bool _ofSite(Map rec, String client) {
+  final stored = rec['client'];
+  if (stored != null && '$stored'.isNotEmpty) return '$stored' == client;
+  final origin = '${rec['origin'] ?? ''}';
+  return origin == client || origin == 'nostr:$client';
 }
 
 /// Whether a library order is the one a placement record (`placing`) asked for: the same asset sold,
@@ -293,7 +304,9 @@ class SiteOrders {
   }
 
   /// What the person approves for a site's order. Nothing is signed yet.
-  Future<SiteReview> quote(Map params, String origin) async {
+  /// [client] is the pairing's key. [askedBy] is the approval's "Asked by" line: the
+  /// site's name and the address it claims, never that address alone.
+  Future<SiteReview> quote(Map params, String client, {String? askedBy}) async {
     final SiteOrder o;
     try {
       o = readOrderParams(params);
@@ -305,7 +318,7 @@ class SiteOrders {
       final nv = await d.notVested!(o.base, o.amount);
       if (nv != null) throw SiteRefusal(nv);
     }
-    final asked = (SiteWords.askedBy, origin);
+    final asked = (SiteWords.askedBy, askedBy ?? client);
     ({String pay, String get, QuoteResult q})? tq;
     try {
       tq = await _tradeQuote(o);
@@ -319,7 +332,7 @@ class SiteOrders {
     if (takes) {
       final t = q.ticket!;
       final id = _nid();
-      _pending[id] = _Pending.take(o, origin, q.choice, t, d.now());
+      _pending[id] = _Pending.take(o, client, q.choice, t, d.now());
       return SiteReview(id, 'take', SiteWords.tradeTitle, SiteWords.tradeText, [
         (UserWords.pay, _fmt(t.payAsset, t.amountIn)),
         (UserWords.get, _fmt(t.receiveAsset, t.amountOut)),
@@ -357,7 +370,7 @@ class SiteOrders {
       throw SiteRefusal(SiteWords.cannotRest);
     }
     final id = _nid();
-    _pending[id] = _Pending.rest(o, origin, args, rq, d.now());
+    _pending[id] = _Pending.rest(o, client, args, rq, d.now());
     final fee = Map<String, dynamic>.from((rq['fee'] as Map?) ?? const {});
     final feeAsset = '${fee['asset'] ?? args['sell']}';
     return SiteReview(id, 'rest', SiteWords.restTitle, SiteWords.restText, [
@@ -406,7 +419,7 @@ class SiteOrders {
       // In the market's terms: base and quote atoms of the one fill.
       final fill = o.side == 'sell' ? {'base': '$gave', 'quote': '$got'} : {'base': '$got', 'quote': '$gave'};
       final v = await _db();
-      (v['trades'] as Map)[rec['id']] = {'origin': p.origin, 'market': market, 'side': o.side, 'type': o.type, 'at': d.now(), ...fill};
+      (v['trades'] as Map)[rec['id']] = {'client': p.client, 'origin': p.client, 'market': market, 'side': o.side, 'type': o.type, 'at': d.now(), ...fill};
       await _save(v);
       return {
         'trade': rec['id'],
@@ -421,7 +434,8 @@ class SiteOrders {
     final args = p.args!;
     final offerId = _hex16();
     final rec = {
-      'origin': p.origin,
+      'client': p.client,
+      'origin': p.client,
       'market': market,
       'side': o.side,
       'price': '${o.price}',
@@ -511,13 +525,14 @@ class SiteOrders {
     return _big(o!['holds']) < _big(rec['sold']) ? 'filling' : 'open';
   }
 
-  /// getOrders' answer: the trades and orders this site made through this wallet.
-  Future<Map<String, dynamic>> orders(String origin) async {
+  /// getOrders' answer: the trades and orders this pairing made through this wallet.
+  /// [client] is the pairing's key, not the address it claims.
+  Future<Map<String, dynamic>> orders(String client) async {
     final v = await _db();
     final byId = {for (final r in await d.records()) '${r['id']}': r};
     final trades = [
       for (final e in (v['trades'] as Map).entries)
-        if ((e.value as Map)['origin'] == origin)
+        if (_ofSite(e.value as Map, client))
           {
             'trade': e.key,
             'at': (e.value as Map)['at'],
@@ -533,8 +548,8 @@ class SiteOrders {
             ],
           },
     ];
-    final placing = [for (final e in (v['placing'] as Map).entries) if ((e.value as Map)['origin'] == origin) e];
-    var ids = [for (final e in (v['orders'] as Map).entries) if ((e.value as Map)['origin'] == origin) e];
+    final placing = [for (final e in (v['placing'] as Map).entries) if (_ofSite(e.value as Map, client)) e];
+    var ids = [for (final e in (v['orders'] as Map).entries) if (_ofSite(e.value as Map, client)) e];
     List lib = const [];
     if (ids.isNotEmpty || placing.isNotEmpty) {
       try {
@@ -557,7 +572,7 @@ class SiteOrders {
         (v['placing'] as Map).remove(e.key);
       }
       await _save(v);
-      ids = [for (final e in (v['orders'] as Map).entries) if ((e.value as Map)['origin'] == origin) e];
+      ids = [for (final e in (v['orders'] as Map).entries) if (_ofSite(e.value as Map, client)) e];
     }
     final byOrder = {for (final o in lib.whereType<Map>()) '${o['order']}': o};
     final t = d.now() ~/ 1000;
@@ -591,7 +606,7 @@ class SiteOrders {
     }
     for (final e in (v['placing'] as Map).entries) {
       final rec = e.value as Map;
-      if (rec['origin'] != origin) continue;
+      if (!_ofSite(rec, client)) continue;
       out.add({
         'order': e.key, 'market': rec['market'], 'side': rec['side'], 'price': rec['price'], 'at': rec['at'], 'amount': rec['amount'],
         'filled': '0', 'holds': rec['sold'], 'sell': rec['sell'], 'state': 'placing', 'settled': false, 'take_back_from': null,
@@ -601,12 +616,13 @@ class SiteOrders {
     return {'orders': out, 'trades': trades};
   }
 
-  /// What the person approves to take back one of this site's orders, once its time has run out.
-  Future<SiteReview> quoteCancel(Map params, String origin) async {
+  /// What the person approves to take back one of this pairing's orders, once its time has run out.
+  /// [client] is the pairing's key. Another pairing, even one that claims the same address, is refused.
+  Future<SiteReview> quoteCancel(Map params, String client, {String? askedBy}) async {
     final id = '${params['order'] ?? ''}';
     final v = await _db();
     final rec = (v['orders'] as Map)[id];
-    if (rec is! Map || rec['origin'] != origin) throw SiteRefusal('no such order of this site');
+    if (rec is! Map || !_ofSite(rec, client)) throw SiteRefusal('no such order of this site');
     final lib = (await d.leaves('orders', const {})) as List? ?? const [];
     final o = lib.whereType<Map>().where((x) => x['order'] == id).firstOrNull;
     final from = o != null && o['refund_from'] != null ? _big(o['refund_from']).toInt() : null;
@@ -619,7 +635,7 @@ class SiteOrders {
     return SiteReview(qid, 'cancel', SiteWords.takeBackTitle, SiteWords.takeBackText, [
       (SiteWords.youSell, _fmt('${rec['sell']}', rec['sold'])),
       (SiteWords.price, _priceText(_big(rec['price']), '${market['base']}', '${market['quote']}')),
-      (SiteWords.askedBy, origin),
+      (SiteWords.askedBy, askedBy ?? client),
     ]);
   }
 

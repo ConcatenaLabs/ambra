@@ -11,6 +11,15 @@ void main() {
     expect(RegExp(r'android:process\s*=').hasMatch(manifest), isFalse);
   });
 
+  test('release builds do not allow cleartext traffic', () {
+    expect(manifest, contains('android:usesCleartextTraffic="false"'));
+    expect(manifest, isNot(contains('android:usesCleartextTraffic="true"')));
+    final debug = File('android/app/src/debug/AndroidManifest.xml').readAsStringSync();
+    expect(debug, contains('android:usesCleartextTraffic="true"'));
+    final profile = File('android/app/src/profile/AndroidManifest.xml').readAsStringSync();
+    expect(profile, isNot(contains('android:usesCleartextTraffic="true"')));
+  });
+
   test('nothing is backed up or carried to another phone', () {
     expect(manifest, contains('android:allowBackup="false"'));
     expect(manifest, contains('android:dataExtractionRules="@xml/data_extraction_rules"'));
