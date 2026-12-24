@@ -91,7 +91,7 @@ object LeafJobs {
         if (dedupeKey != null && prefs.contains(dedupeKey)) return@synchronized
         channels(context)
         val n = NotificationCompat.Builder(context, CHANNEL_ARRIVED)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
@@ -106,7 +106,7 @@ object LeafJobs {
 
     fun serviceNotification(context: Context) =
         NotificationCompat.Builder(context, CHANNEL_SERVICE)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Ambra")
             .setContentText("Keeping your leaves in sync")
             .setContentIntent(openApp(context))
