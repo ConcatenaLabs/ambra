@@ -31,6 +31,12 @@ class BookLevel {
 
   /// The best (inside) offer at this level, for selection/lift.
   SeqObOffer get insideOffer => offers.first;
+
+  /// True when at least one offer at this level is an interactive live-maker offer.
+  bool get hasInteractive => offers.any((o) => o.isInteractiveSameChain);
+
+  /// True when at least one offer at this level is a funded covenant order.
+  bool get hasCovenant => offers.any((o) => o.isFillableCovenant);
 }
 
 /// Collapse [offers] into price LEVELS best-first. [priceOf] maps an offer to its display-frame

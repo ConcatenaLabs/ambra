@@ -6,9 +6,10 @@ import '../rust/api.dart' as core;
 import 'config.dart';
 import 'seqdex_client.dart' show pick, Market;
 
-/// A resting offer on the SeqOB order-book relay (a covenant SELL of `baseAsset`
-/// for `quoteAsset`). The raw JSON is kept so the covenant terms can be fed
-/// verbatim into the covenant FILL FFI, and every offer carries a locally-checked
+/// A resting same-chain offer on the SeqOB order-book relay — either a funded
+/// passive covenant SELL or an interactive online maker's `same_chain` offer.
+/// For covenant offers, the raw JSON is kept so the covenant terms can be fed
+/// verbatim into the covenant FILL FFI. Every offer carries a locally-checked
 /// `verified` flag (the relay is untrusted; signatures are validated in Rust).
 class SeqObOffer {
   SeqObOffer({
@@ -24,17 +25,43 @@ class SeqObOffer {
     required this.makerPubkey,
     required this.verified,
     this.confidential = false,
-  });
+    String? offerAsset,
+    String? wantAsset,
+    BigInt? signedOfferAtoms,
+    BigInt? signedWantAtoms,
+    BigInt? signedBaseAtoms,
+    BigInt? activeBaseAtoms,
+    this.sameChain,
+    this.allowPartial = true,
+    BigInt? minFill,
+    this.expiresAtUnix = 0,
+  })  : offerAsset = (offerAsset != null && offerAsset.isNotEmpty) ? offerAsset : baseAsset,
+        wantAsset = (wantAsset != null && wantAsset.isNotEmpty) ? wantAsset : quoteAsset,
+        signedOfferAtoms = signedOfferAtoms ?? baseAtoms,
+        signedWantAtoms = signedWantAtoms ?? wantAtoms,
+        signedBaseAtoms = signedBaseAtoms ?? baseAtoms,
+        activeBaseAtoms = activeBaseAtoms ?? (signedBaseAtoms ?? baseAtoms),
+        minFill = minFill ?? BigInt.zero;
 
   final Map<String, dynamic> raw;
   final String offerId;
-  final String baseAsset; // the asset the maker SELLS (asset A)
-  final String quoteAsset; // the asset the maker WANTS (asset B)
-  final int tradeDir; // 1 = SELL
-  final BigInt baseAtoms; // available base atoms (sold)
-  final BigInt wantAtoms; // quote atoms for a full fill
-  final BigInt minLot; // min fillable base lot
+  final String baseAsset; // pair.base_asset (the relay market's base asset)
+  final String quoteAsset; // pair.quote_asset (the relay market's quote asset)
+  final String offerAsset; // the asset the maker GIVES (what the taker RECEIVES)
+  final String wantAsset; // the asset the maker WANTS (what the taker PAYS)
+  final int tradeDir; // 1 = SELL, 2 = BUY
+  final BigInt baseAtoms; // available RECEIVE atoms (scaled to activeBaseAtoms)
+  final BigInt wantAtoms; // corresponding PAY atoms for the available receive size
+  final BigInt signedOfferAtoms; // signed offer_amount (maker gives, full offer)
+  final BigInt signedWantAtoms; // signed want_amount (maker wants, full offer)
+  final BigInt signedBaseAtoms; // signed base_amount (in pair.base_asset units)
+  final BigInt activeBaseAtoms; // remaining fillable amount in pair.base_asset units (from relay statuses)
+  final BigInt minLot; // min fillable receive lot (covenant min_lot or interactive equivalent)
   final Map<String, dynamic>? covenant; // CovenantTerms sub-object (or null)
+  final Map<String, dynamic>? sameChain; // SameChainTerms sub-object (or null)
+  final bool allowPartial; // false => whole-offer-only (all-or-nothing)
+  final BigInt minFill; // interactive min_fill in pair.base_asset units (0 = none)
+  final int expiresAtUnix; // unix seconds (0 = no relay expiry)
   final String makerPubkey;
   final bool verified;
 
@@ -45,16 +72,58 @@ class SeqObOffer {
   /// lift. See [SeqObClient.fetchBook] and the swap screen's Blinded book.
   final bool confidential;
 
-  /// Quote atoms per 1 base atom (the price a taker pays). Lower = cheaper base.
-  double get priceAtomsPerBase =>
-      baseAtoms > BigInt.zero ? wantAtoms.toDouble() / baseAtoms.toDouble() : 0;
+  /// Whether the relay market's `pair.base_asset` is the asset the taker receives
+  /// (`offer_asset`). False for a BUY offer on the reversed market orientation.
+  bool get baseIsReceive => baseAsset.toLowerCase() == offerAsset.toLowerCase();
+
+  /// Pay atoms per 1 receive atom (the exact signed rate a taker pays). Lower = cheaper.
+  double get priceAtomsPerBase {
+    if (signedOfferAtoms > BigInt.zero) {
+      return signedWantAtoms.toDouble() / signedOfferAtoms.toDouble();
+    }
+    return baseAtoms > BigInt.zero ? wantAtoms.toDouble() / baseAtoms.toDouble() : 0;
+  }
 
   /// A funded, on-chain covenant this wallet can permissionlessly fill.
   bool get isFillableCovenant =>
       covenant != null && (pick(covenant, ['covenant_txid', 'covenantTxid'])?.toString().isNotEmpty ?? false);
 
+  /// A live-maker interactive same-chain offer lifted through the relay courier
+  /// (`seqdex_build_swap_request` / `seqdex_sign_accept`). Excludes covenants,
+  /// cross-chain, Lightning, Simplicity, leaf-resting, restricted, and blinded offers.
+  bool get isInteractiveSameChain {
+    if (isFillableCovenant || confidential) return false;
+    if (_hasIncompatibleSameChainSettlement(raw)) return false;
+    final sc = sameChain;
+    if (sc == null) return false;
+    final recvAddr = '${pick(sc, ['maker_recv_address', 'makerRecvAddress']) ?? ''}';
+    return recvAddr.isNotEmpty && makerPubkey.isNotEmpty && offerId.isNotEmpty;
+  }
+
   /// The covenant terms JSON (bytes fields normalized to HEX) for the FILL FFI.
   String get covenantTermsJson => jsonEncode(_covenantHexNormalized(covenant ?? const {}));
+}
+
+bool _hasIncompatibleSameChainSettlement(Map<String, dynamic> raw) {
+  for (final k in const [
+    'cross_chain',
+    'crossChain',
+    'lightning',
+    'Lightning',
+    'covenant',
+    'Covenant',
+    'simplicity_covenant',
+    'simplicityCovenant',
+    'resting_leaf',
+    'restingLeaf',
+    'restricted',
+    'Restricted',
+    'gated_order',
+    'gatedOrder',
+  ]) {
+    if (raw[k] != null) return true;
+  }
+  return false;
 }
 
 /// A book snapshot for one pair, sorted best-price-first (cheapest base to buy).
@@ -169,38 +238,117 @@ class SeqObClient {
     return j;
   }
 
-  /// Fetch the order book for (base, quote), verified locally and sorted
+  /// Fetch the order book for buying [baseAsset] (what the taker receives) by
+  /// paying [quoteAsset] (what the taker pays), verified locally and sorted
   /// cheapest-first.
   ///
-  /// Default (Unblinded book): resting covenant SELLs of `base` for `quote` —
-  /// only funded, fillable covenant offers are returned (the transparent book,
-  /// byte-identical to the live route).
+  /// Queries both relay market orientations (`base/quote` and `quote/base`) because
+  /// interactive makers can rest SELL offers on `base/quote` OR BUY offers on
+  /// `quote/base` that both sell [baseAsset] for [quoteAsset]. Remaining sizes are
+  /// taken from the relay's `statuses` (`active_amount`), so partially filled offers
+  /// are never over-requested.
+  ///
+  /// Default (Unblinded book): keeps both funded fillable covenant offers and
+  /// signature-verified interactive same-chain (`same_chain`) offers; drops expired,
+  /// zero-amount, unverified interactive, cross-chain, Lightning, leaf-resting,
+  /// Simplicity, restricted, and confidential offers.
   ///
   /// `confidential: true` (Blinded book): requests the relay's segregated
-  /// confidential namespace (`?confidential=1`). These offers rest as interactive
-  /// intents (no on-chain covenant to lift), so they are returned regardless of a
-  /// covenant and shown read-only; interactive confidential settlement is the
-  /// documented courier residual.
-  static Future<OrderBook> fetchBook(String baseAsset, String quoteAsset,
-      {bool confidential = false}) async {
+  /// confidential namespace (`?confidential=1`) and keeps confidential offers.
+  static Future<OrderBook> fetchBook(
+    String baseAsset,
+    String quoteAsset, {
+    bool confidential = false,
+    Future<http.Response> Function(Uri url)? get,
+    Future<bool> Function(Map<String, dynamic> offer)? verifyOffer,
+    int? nowUnix,
+  }) async {
     final q = confidential ? '?confidential=1' : '';
-    final j = await _get('/v1/market/$baseAsset/$quoteAsset/orderbook$q');
-    final list = (j['offers'] as List?) ?? (j['Offers'] as List?) ?? const [];
+    final paths = <String>[
+      '/v1/market/$baseAsset/$quoteAsset/orderbook$q',
+      if (baseAsset.toLowerCase() != quoteAsset.toLowerCase()) '/v1/market/$quoteAsset/$baseAsset/orderbook$q',
+    ];
+    final fetch = get ??
+        (Uri u) => http.get(u, headers: {...Backend.authHeaders}).timeout(const Duration(seconds: 30));
+    final verifier = verifyOffer ?? (Map<String, dynamic> o) => core.seqobVerifyOffer(offerJson: jsonEncode(o));
+
+    final rawOffers = <Map<String, dynamic>>[];
+    final activeByKey = <String, BigInt>{};
+    Object? reachErr;
+    var okCount = 0;
+
+    for (final path in paths) {
+      try {
+        final r = await fetch(Uri.parse('${Backend.seqob}$path'));
+        if (r.statusCode >= 400 && r.statusCode < 500) {
+          // 4xx on one orientation means that direction is unknown/empty, not unreachable.
+          okCount++;
+          continue;
+        }
+        final j = _decode(r);
+        okCount++;
+        final statuses = (j['statuses'] as List?) ?? (j['Statuses'] as List?) ?? const [];
+        for (final s in statuses) {
+          if (s is! Map) continue;
+          final oid = '${pick(s, ['offer_id', 'offerId']) ?? ''}';
+          final mk = '${pick(s, ['maker_pubkey', 'makerPubkey']) ?? ''}'.toLowerCase();
+          final act = pick(s, ['active_amount', 'activeAmount']);
+          if (oid.isNotEmpty && act != null) {
+            final parsed = _big(act);
+            final key = '$mk:$oid';
+            final prev = activeByKey[key];
+            if (prev == null || parsed < prev) activeByKey[key] = parsed;
+          }
+        }
+        final list = (j['offers'] as List?) ?? (j['Offers'] as List?) ?? const [];
+        for (final e in list) {
+          if (e is Map) rawOffers.add(Map<String, dynamic>.from(e));
+        }
+      } catch (e) {
+        reachErr ??= e;
+      }
+    }
+    if (okCount == 0 && reachErr != null) throw reachErr;
+
     final offers = <SeqObOffer>[];
-    final nowUnix = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    for (final e in list) {
-      if (e is! Map) continue;
-      final o = Map<String, dynamic>.from(e);
+    final seen = <String>{};
+    final now = nowUnix ?? (DateTime.now().millisecondsSinceEpoch ~/ 1000);
+    final wantRecv = baseAsset.toLowerCase();
+    final wantPay = quoteAsset.toLowerCase();
+
+    for (final o in rawOffers) {
+      final oid = '${pick(o, ['offer_id', 'offerId']) ?? ''}';
+      final mk = '${pick(o, ['maker_pubkey', 'makerPubkey']) ?? ''}'.toLowerCase();
+      final dedupKey = '$mk:$oid';
+      if (oid.isNotEmpty && !seen.add(dedupKey)) continue;
+
       // Drop offers past their relay TTL (mirrors the web's applyOffersToBook expiry filter) — an
       // expired offer can't be settled, so it must never appear in the book or be takeable.
       final exp = _big(pick(o, ['expires_at_unix', 'expiresAtUnix'])).toInt();
-      if (exp > 0 && exp <= nowUnix) continue;
-      final offer = await _parseOffer(o);
-      if (offer == null || offer.baseAtoms <= BigInt.zero) continue;
+      if (exp > 0 && exp <= now) continue;
+
+      final offer = await _parseOffer(
+        o,
+        verifyOffer: verifier,
+        activeAmount: oid.isNotEmpty ? activeByKey[dedupKey] : null,
+      );
+      if (offer == null) continue;
+      if (offer.baseAtoms <= BigInt.zero || offer.wantAtoms <= BigInt.zero) continue;
+      if (offer.activeBaseAtoms <= BigInt.zero || offer.signedBaseAtoms <= BigInt.zero) continue;
+      // Same-chain book excludes BTC sentinel and offers for the opposite direction or another pair.
+      final oa = offer.offerAsset.toLowerCase();
+      final wa = offer.wantAsset.toLowerCase();
+      if (oa == 'btc' || wa == 'btc') continue;
+      if (oa != wantRecv || wa != wantPay) continue;
+
       if (confidential) {
-        // Confidential offers carry no covenant; keep the ones tagged confidential.
-        if (offer.confidential) offers.add(offer);
-      } else if (offer.isFillableCovenant) {
+        // Confidential offers carry no covenant; keep verified offers tagged confidential.
+        if (offer.confidential && offer.verified && !_hasIncompatibleSameChainSettlement(o)) {
+          offers.add(offer);
+        }
+      } else if (offer.isFillableCovenant && !offer.confidential) {
+        offers.add(offer);
+      } else if (offer.isInteractiveSameChain && offer.verified) {
         offers.add(offer);
       }
     }
@@ -439,27 +587,93 @@ class SeqObClient {
 
   // --- parsing helpers -------------------------------------------------------
 
-  static Future<SeqObOffer?> _parseOffer(Map<String, dynamic> o) async {
+  static Future<SeqObOffer?> _parseOffer(
+    Map<String, dynamic> o, {
+    Future<bool> Function(Map<String, dynamic> offer)? verifyOffer,
+    BigInt? activeAmount,
+  }) async {
     final covRaw = o['covenant'] ?? o['Covenant'];
     final cov = covRaw is Map ? Map<String, dynamic>.from(covRaw) : null;
+    final scRaw = o['same_chain'] ?? o['sameChain'];
+    final sameChain = scRaw is Map ? Map<String, dynamic>.from(scRaw) : null;
     final pairRaw = o['pair'] ?? o['Pair'];
     final pair = pairRaw is Map ? Map<String, dynamic>.from(pairRaw) : const {};
+    final pairBase = '${pick(pair, ['base_asset', 'baseAsset']) ?? ''}';
+    final pairQuote = '${pick(pair, ['quote_asset', 'quoteAsset']) ?? ''}';
+    final tradeDir = _dir(pick(o, ['trade_dir', 'tradeDir']));
+    var offerAsset = '${pick(o, ['offer_asset', 'offerAsset']) ?? ''}';
+    var wantAsset = '${pick(o, ['want_asset', 'wantAsset']) ?? ''}';
+    if (offerAsset.isEmpty) offerAsset = tradeDir == 2 ? pairQuote : pairBase;
+    if (wantAsset.isEmpty) wantAsset = tradeDir == 2 ? pairBase : pairQuote;
+
+    final rawBase = _big(pick(o, ['base_amount', 'baseAmount']));
+    final rawOffer = _big(pick(o, ['offer_amount', 'offerAmount']));
+    final signedWant = _big(pick(o, ['want_amount', 'wantAmount']));
+    final signedOffer = rawOffer > BigInt.zero ? rawOffer : rawBase;
+    final signedBase = rawBase > BigInt.zero ? rawBase : signedOffer;
+
+    var activeBase = activeAmount ?? signedBase;
+    if (activeBase < BigInt.zero) activeBase = BigInt.zero;
+    if (activeBase > signedBase) activeBase = signedBase;
+
+    // Available receive/pay atoms scaled to activeBase (for partial fills).
+    final availRecv = signedBase <= BigInt.zero
+        ? BigInt.zero
+        : (activeBase >= signedBase ? signedOffer : (signedOffer * activeBase) ~/ signedBase);
+    final availWant = signedBase <= BigInt.zero
+        ? BigInt.zero
+        : (activeBase >= signedBase
+            ? signedWant
+            : (signedWant * activeBase + signedBase - BigInt.one) ~/ signedBase);
+
+    final allowPartialRaw = pick(o, ['allow_partial', 'allowPartial']);
+    // Proto3 omits false booleans when EmitUnpopulated is off: default interactive
+    // offers to whole-only (false) when absent; covenants always allow partial fills
+    // down to covenant.min_lot unless explicitly marked false.
+    final allowPartial = allowPartialRaw == null ? cov != null : _bool(allowPartialRaw);
+    final minFill = _big(pick(o, ['min_fill', 'minFill']));
+    final exp = _big(pick(o, ['expires_at_unix', 'expiresAtUnix'])).toInt();
+
+    BigInt minLot;
+    if (cov != null) {
+      final ml = _big(pick(cov, ['min_lot', 'minLot']));
+      minLot = ml > BigInt.zero ? ml : BigInt.one;
+    } else if (!allowPartial) {
+      minLot = signedOffer > BigInt.zero ? signedOffer : BigInt.one;
+    } else if (minFill > BigInt.zero && signedBase > BigInt.zero) {
+      final baseIsRecv = pairBase.toLowerCase() == offerAsset.toLowerCase();
+      minLot = baseIsRecv ? minFill : (signedOffer * minFill + signedBase - BigInt.one) ~/ signedBase;
+      if (minLot <= BigInt.zero) minLot = BigInt.one;
+    } else {
+      minLot = BigInt.one;
+    }
+
     bool verified;
     try {
-      verified = await core.seqobVerifyOffer(offerJson: jsonEncode(o));
+      verified = await (verifyOffer != null ? verifyOffer(o) : core.seqobVerifyOffer(offerJson: jsonEncode(o)));
     } catch (_) {
       verified = false;
     }
     return SeqObOffer(
       raw: o,
       offerId: '${pick(o, ['offer_id', 'offerId']) ?? ''}',
-      baseAsset: '${pick(pair, ['base_asset', 'baseAsset']) ?? ''}',
-      quoteAsset: '${pick(pair, ['quote_asset', 'quoteAsset']) ?? ''}',
-      tradeDir: _dir(pick(o, ['trade_dir', 'tradeDir'])),
-      baseAtoms: _big(pick(o, ['base_amount', 'baseAmount'])),
-      wantAtoms: _big(pick(o, ['want_amount', 'wantAmount'])),
-      minLot: cov == null ? BigInt.one : _big(pick(cov, ['min_lot', 'minLot'])),
+      baseAsset: pairBase,
+      quoteAsset: pairQuote,
+      offerAsset: offerAsset,
+      wantAsset: wantAsset,
+      tradeDir: tradeDir,
+      baseAtoms: availRecv,
+      wantAtoms: availWant,
+      signedOfferAtoms: signedOffer,
+      signedWantAtoms: signedWant,
+      signedBaseAtoms: signedBase,
+      activeBaseAtoms: activeBase,
+      minLot: minLot,
       covenant: cov,
+      sameChain: sameChain,
+      allowPartial: allowPartial,
+      minFill: minFill,
+      expiresAtUnix: exp,
       makerPubkey: '${pick(o, ['maker_pubkey', 'makerPubkey']) ?? ''}',
       verified: verified,
       confidential: _bool(pick(o, ['confidential'])),
