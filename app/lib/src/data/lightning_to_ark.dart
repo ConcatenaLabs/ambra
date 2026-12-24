@@ -112,6 +112,7 @@ class LightningToArk extends ChangeNotifier {
 
   static const _kBtcMove = 'ambra.lnToArk.btcMove';
   static const _kMoving = 'ambra.lnToArk.moving';
+  static const _kPaidBaseline = 'ambra.lnToArk.paidBaseline';
 
   DateTime? _lastTry;
   bool _running = false;
@@ -149,6 +150,7 @@ class LightningToArk extends ChangeNotifier {
   Map<String, BigInt> movingAssets = const {};
   Map? _lastReceives;
   Set<String>? _paidCache;
+  Map<String, Map<String, dynamic>> _paidBaselineCache = const {};
 
   /// What each asset's channels held when its move began: while it moves, the asset's figure
   /// counts the channels and the move together at no more than this, whether the channels were
@@ -160,7 +162,7 @@ class LightningToArk extends ChangeNotifier {
   Map<String, BigInt> liveMovingAssets([List<dynamic>? coins]) {
     final rcv = _lastReceives, paid = _paidCache;
     if (rcv != null && paid != null) {
-      return movingOf(rcv, coins ?? LeafService.instance.coins, paid, now: _now());
+      return movingOf(rcv, coins ?? LeafService.instance.coins, paid, now: _now(), baseline: _paidBaselineCache);
     }
     return movingAssets;
   }
@@ -187,8 +189,9 @@ class LightningToArk extends ChangeNotifier {
     if (b != null) {
       final sats = _big(b['sats']);
       final from = b['from'] != null ? _big(b['from']) : null;
+      final claimableBase = _big(b['claimable_base']);
       final hash = '${b['hash'] ?? ''}';
-      if (arkClaimable != null && sats > BigInt.zero && arkClaimable >= sats) _btcArkHas = hash;
+      if (arkClaimable != null && sats > BigInt.zero && arkClaimable >= claimableBase + sats) _btcArkHas = hash;
       final landed = hash.isNotEmpty && _btcArkHas == hash;
       return btcChannelPart(read, moving: sats, from: from, landed: landed);
     }
@@ -309,6 +312,11 @@ class LightningToArk extends ChangeNotifier {
       ? _guard.wait(() => debugAllowance!(kind))
       : _guard.wait(() => LnPaymentLimit.instance.allowanceAtoms(kind));
 
+  static bool _isTerminalPayRefusal(Map<String, dynamic>? st) {
+    final s = st?['state'];
+    return s == 'failed' || s == 'none';
+  }
+
   Future<Map<String, dynamic>?> _payStatus(String nodeKey, String hash) async {
     try {
       if (debugPayStatus != null) return await _guard.wait(() => debugPayStatus!(nodeKey, hash));
@@ -371,16 +379,15 @@ class LightningToArk extends ChangeNotifier {
       return;
     }
     final st = hash.isEmpty ? null : await _payStatus(nodeKey, hash);
-    if (st != null && (st['state'] == 'pending' || st['state'] == 'complete')) {
+    if (st != null && !_isTerminalPayRefusal(st)) {
       moving = sats;
       notifyListeners();
       return;
     }
     final nowMs = _now().millisecondsSinceEpoch;
-    final at = (rec['at'] as num?)?.toInt() ?? 0;
-    final lapsed = (exp != null && exp * 1000 + 60000 < nowMs) || (at > 0 && nowMs - at > landedHold.inMilliseconds);
-    if (st == null && !lapsed) {
-      // Status could not be read and the invoice has not lapsed yet: hold off rather than pay twice.
+    final lapsed = exp != null && exp * 1000 + 60000 < nowMs;
+    if (hash.isNotEmpty && st == null && !lapsed) {
+      // Status could not be read and the invoice has not expired yet: hold off rather than pay twice.
       moving = sats;
       notifyListeners();
       return;
@@ -430,6 +437,7 @@ class LightningToArk extends ChangeNotifier {
         'hash': inv.paymentHash,
         'sats': '$amount',
         'from': '$from',
+        'claimable_base': '${ark.claimableLightningReceive}',
         'node_key': nodeKey,
         'at': _now().millisecondsSinceEpoch,
         'expires_at': inv.expiresAt,
@@ -452,8 +460,8 @@ class LightningToArk extends ChangeNotifier {
             return;
           }
           final st = await _payStatus(nodeKey, inv.paymentHash);
-          if (e is TimeoutException || (st != null && (st['state'] == 'pending' || st['state'] == 'complete'))) {
-            debugPrint('[ambra-ln-ark] BTC move still on its way: $e');
+          if (e is TimeoutException || !_isTerminalPayRefusal(st)) {
+            debugPrint('[ambra-ln-ark] BTC move still on its way ($e; state=${st?['state'] ?? 'unreadable'})');
             return;
           }
         }
@@ -844,7 +852,8 @@ class LightningToArk extends ChangeNotifier {
     final r = await _guard.wait(() => leaves.run('lightning_receive', {'asset': asset, 'amount': '$amount', 'description': 'Ambra: from the channel to the tree'}))
         as Map;
     final hash = '${r['payment_hash']}';
-    await _guard.wait(() => _markPaid(hash));
+    final baseline = coinBaseline(leaves.coins, asset, '${r['value'] ?? ''}');
+    await _guard.wait(() => _markPaid(hash, baseline: baseline));
     final ticker = SeqAssets.labelFor(asset).ticker;
     debugPrint('[ambra-ln-ark] moving $amount of $spendable $ticker (${asset.substring(0, 8)}) from the channel to the tree, '
         'leaf ${r['value']}, fee ${r['fee']}, hash $hash');
@@ -865,8 +874,8 @@ class LightningToArk extends ChangeNotifier {
       _guard.check();
       if (!LnPaymentLimit.isRefusal(e) && nodeKey != null) {
         final st = await _payStatus(nodeKey, hash);
-        if (st != null && (st['state'] == 'pending' || st['state'] == 'complete')) {
-          debugPrint('[ambra-ln-ark] ${asset.substring(0, 8)} payment still on its way ($e; state=${st['state']})');
+        if (!_isTerminalPayRefusal(st)) {
+          debugPrint('[ambra-ln-ark] ${asset.substring(0, 8)} payment still on its way ($e; state=${st?['state'] ?? 'unreadable'})');
           return;
         }
       }
@@ -915,10 +924,47 @@ class LightningToArk extends ChangeNotifier {
     return (p.getStringList(_key(_kPaid)) ?? const []).toSet();
   }
 
-  Future<void> _markPaid(String hash) async {
+  Future<Map<String, Map<String, dynamic>>> _paidBaselines() async {
+    final p = await _preferences();
+    try {
+      final raw = p.getString(_key(_kPaidBaseline));
+      if (raw != null && raw.isNotEmpty) {
+        final j = jsonDecode(raw);
+        if (j is Map) {
+          return {
+            for (final e in j.entries)
+              if (e.value is Map) '${e.key}': Map<String, dynamic>.from(e.value as Map),
+          };
+        }
+      }
+    } catch (_) {}
+    return {};
+  }
+
+  Future<void> _savePaidBaselines(Map<String, Map<String, dynamic>> baselines, Set<String> keep) async {
+    final pruned = {
+      for (final e in baselines.entries)
+        if (keep.contains(e.key)) e.key: e.value,
+    };
+    _paidBaselineCache = pruned;
+    final p = await _preferences();
+    if (pruned.isEmpty) {
+      await _guard.wait(() => p.remove(_key(_kPaidBaseline)));
+    } else {
+      await _guard.wait(() => p.setString(_key(_kPaidBaseline), jsonEncode(pruned)));
+    }
+  }
+
+  Future<void> _markPaid(String hash, {Map<String, dynamic>? baseline}) async {
     final p = await _preferences();
     final l = p.getStringList(_key(_kPaid)) ?? <String>[];
-    if (!l.contains(hash)) await _guard.wait(() => p.setStringList(_key(_kPaid), [...l.length > 50 ? l.sublist(l.length - 50) : l, hash]));
+    final next = l.contains(hash) ? l : [...l.length > 50 ? l.sublist(l.length - 50) : l, hash];
+    if (!l.contains(hash)) await _guard.wait(() => p.setStringList(_key(_kPaid), next));
+    if (baseline != null) {
+      final all = await _paidBaselines();
+      all[hash] = baseline;
+      await _savePaidBaselines(all, next.toSet());
+    }
   }
 
   /// A receive whose payment was refused: neither moving nor under way.
@@ -927,6 +973,8 @@ class LightningToArk extends ChangeNotifier {
     final remaining = [...(p.getStringList(_key(_kPaid)) ?? const <String>[]).where((h) => h != hash)];
     await _guard.wait(() => p.setStringList(_key(_kPaid), remaining));
     _paidCache = remaining.toSet();
+    final all = await _paidBaselines();
+    if (all.remove(hash) != null) await _savePaidBaselines(all, _paidCache!);
     final g = p.getStringList(_key(_kGivenUp)) ?? <String>[];
     await _guard.wait(() => p.setStringList(_key(_kGivenUp), [...g.length > 50 ? g.sublist(g.length - 50) : g, hash]));
   }
@@ -940,9 +988,11 @@ class LightningToArk extends ChangeNotifier {
 
   Future<List<String>> _setMoving(Map receives, List<dynamic> coins) async {
     final paid = await _guard.wait(() => _paid());
+    final baselines = await _guard.wait(() => _paidBaselines());
     _lastReceives = receives;
     _paidCache = paid;
-    final next = movingOf(receives, coins, paid, now: _now());
+    _paidBaselineCache = baselines;
+    final next = movingOf(receives, coins, paid, now: _now(), baseline: baselines);
     final ended = [for (final a in movingAssets.keys) if (!next.containsKey(a)) a];
     movingFrom.removeWhere((a, _) => !next.containsKey(a));
     if (!mapEquals(next, movingAssets)) {
@@ -989,24 +1039,60 @@ bool receivesUnderWay(Map receives, String asset, DateTime now, {Set<String> giv
 /// from an earlier move of the same amount must not hide a new move.
 const _kGoneCoinStates = {'spent', 'exited', 'lost', 'handed', 'void', 'expired'};
 
+/// Snapshot of non-gone coins already held for ([asset], [value]) when a Lightning receive starts,
+/// so a pre-existing live leaf from an earlier capped move never masks a new move of the same size.
+Map<String, dynamic> coinBaseline(List<dynamic> coins, String asset, String value) {
+  final ids = <String>[];
+  var anon = 0;
+  for (final c in coins.whereType<Map>()) {
+    if ('${c['asset'] ?? ''}' != asset || '${c['value'] ?? ''}' != value) continue;
+    if (_kGoneCoinStates.contains('${c['state'] ?? ''}')) continue;
+    final id = c['leaf_id'];
+    if (id != null && '$id'.isNotEmpty) {
+      ids.add('$id');
+    } else {
+      anon++;
+    }
+  }
+  return {'ids': ids, 'anon': anon};
+}
+
 /// What of each asset is on its way from the wallet's channel to its tree: each receive it paid
-/// ([paid]) not yet received, until its leaf is a held coin of the wallet's ([coins]: the leaf
-/// counts in the figure from then, whether still `receiving` or already `live`).
-Map<String, BigInt> movingOf(Map receives, List<dynamic> coins, Set<String> paid, {DateTime? now}) {
+/// ([paid]) not yet received, until a new held coin of its `(asset, value)` beyond [baseline]
+/// appears in [coins] (whether `receiving`, `pending`, or already `live`).
+Map<String, BigInt> movingOf(Map receives, List<dynamic> coins, Set<String> paid,
+    {DateTime? now, Map<String, Map<String, dynamic>> baseline = const {}}) {
   final at = (now ?? DateTime.now()).millisecondsSinceEpoch;
   final out = <String, BigInt>{};
-  final leafValues = <String>{
-    for (final c in coins.whereType<Map>())
-      if (c['asset'] != null && c['value'] != null && !_kGoneCoinStates.contains('${c['state'] ?? ''}'))
-        '${c['asset']}:${c['value']}',
-  };
+
+  bool hasNewLeaf(String hash, String asset, String value) {
+    final base = baseline[hash];
+    final seenIds = base != null && base['ids'] is List
+        ? {for (final id in base['ids'] as List) '$id'}
+        : const <String>{};
+    final baseAnon = (base?['anon'] as num?)?.toInt() ?? 0;
+    var anon = 0;
+    for (final c in coins.whereType<Map>()) {
+      if ('${c['asset'] ?? ''}' != asset || '${c['value'] ?? ''}' != value) continue;
+      if (_kGoneCoinStates.contains('${c['state'] ?? ''}')) continue;
+      final id = c['leaf_id'];
+      if (id != null && '$id'.isNotEmpty) {
+        if (!seenIds.contains('$id')) return true;
+      } else {
+        anon++;
+        if (anon > baseAnon) return true;
+      }
+    }
+    return false;
+  }
+
   receives.forEach((hash, r) {
     if (r is! Map || !paid.contains(hash)) return;
     if (r['state'] != 'waiting' && r['state'] != 'issuing') return;
     // An invoice that lapsed unpaid moved nothing.
     final exp = (r['expires_at'] as num?)?.toInt();
     if (r['state'] == 'waiting' && exp != null && exp * 1000 <= at) return;
-    if (leafValues.contains('${r['asset']}:${r['value']}')) return;
+    if (hasNewLeaf('$hash', '${r['asset'] ?? ''}', '${r['value'] ?? ''}')) return;
     final a = BigInt.tryParse('${r['amount'] ?? ''}');
     if (a == null || a <= BigInt.zero) return;
     out['${r['asset']}'] = (out['${r['asset']}'] ?? BigInt.zero) + a;

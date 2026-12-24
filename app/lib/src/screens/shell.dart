@@ -758,7 +758,7 @@ class _BalanceTabState extends State<BalanceTab> {
                     redoing: redoing[h],
                     keptSafe: keptSafe[h],
                     vesting: vestingFor(vestingLines, h),
-                    moving: moving[h] ?? LightningToArk.instance.movingFor(h, coins: LeafService.instance.coins),
+                    moving: moving[h],
                     channels: _lnChannels,
                     onChanged: _refresh,
                     onHide: () async {

@@ -172,6 +172,13 @@ void main() {
           reason: 'gone state=$state must not hide new move',
         );
       }
+      // Pre-existing live leaf of identical (asset, value) captured in baseline must NOT hide a Day-2 move.
+      final day1Coin = {'leaf_id': 'leaf-day1', 'state': 'live', 'asset': usdx, 'value': '89999999999'};
+      final base = {'h1': coinBaseline([day1Coin], usdx, '89999999999')};
+      expect(movingOf(receives, [day1Coin], {'h1'}, baseline: base), {usdx: BigInt.from(90000000000)});
+      // Only a NEW coin (different leaf_id) stops Day-2's move from counting.
+      final day2Coin = {'leaf_id': 'leaf-day2', 'state': 'live', 'asset': usdx, 'value': '89999999999'};
+      expect(movingOf(receives, [day1Coin, day2Coin], {'h1'}, baseline: base), isEmpty);
     });
 
     test('channelLockedIn rejects channels with null or empty owner', () {
@@ -421,6 +428,133 @@ void main() {
       await moves.tickAssets();
       expect(payCalls, 2);
     });
+
+    test('Day-2 capped move stays moving despite Day-1 live coin of identical value until a new leaf lands', () async {
+      var now = DateTime.fromMillisecondsSinceEpoch(1800000000000);
+      final receives = <String, dynamic>{};
+      final capped = BigInt.from(90000000000); // 90% of 1000 USDX daily allowance
+      final leafVal = (capped - BigInt.one).toString();
+      final day1Coin = {'leaf_id': 'leaf-day1', 'state': 'live', 'asset': usdx, 'value': leafVal};
+
+      LeafService.instance.open = true;
+      LeafService.instance.info = operatorInfo(reachable: true);
+      LeafService.instance.coins = [day1Coin];
+      LeafService.debugLibrary = (cmd, argsJson) async {
+        final args = jsonDecode(argsJson) as Map;
+        if (cmd == 'lightning_receives') return jsonEncode({'result': receives});
+        if (cmd == 'lightning_receive_quote') return jsonEncode({'result': {'value': args['amount']}});
+        if (cmd == 'lightning_receive') {
+          final h = 'hd2-${args['amount']}';
+          receives[h] = {
+            'asset': args['asset'],
+            'state': 'issuing',
+            'amount': args['amount'],
+            'value': leafVal,
+            'expires_at': now.millisecondsSinceEpoch ~/ 1000 + 600,
+          };
+          return jsonEncode({'result': {'payment_hash': h, 'invoice': 'lnsq$h', 'value': leafVal, 'fee': '1'}});
+        }
+        return jsonEncode({'result': {}});
+      };
+
+      final moves = LightningToArk.instance;
+      moves.debugNow = () => now;
+      moves.debugMnemonic = () async => mnemonic;
+      moves.debugOwnNode = (_, kind) => 'own-$kind';
+      moves.debugAllowance = (_) async => BigInt.from(100000000000);
+      moves.debugStatus = (_) async => [assetChannel(spendable: 108000000000, balance: 108000000000)];
+      moves.debugPay = (_, _) async => NodePayResult.fromJson(const {'paid': true});
+
+      await moves.tickAssets();
+      // Day-1's live leaf of identical value must NOT drop Day-2's active move.
+      expect(moves.movingFor(usdx), capped);
+      expect(moves.channelPart(usdx, BigInt.from(18000000000)), BigInt.from(108000000000));
+
+      // Even after Day-1's coin is spent, Day-2 stays moving until Day-2's own leaf lands.
+      LeafService.instance.coins = [
+        {'leaf_id': 'leaf-day1', 'state': 'spent', 'asset': usdx, 'value': leafVal},
+      ];
+      expect(moves.movingFor(usdx), capped);
+
+      // Once Day-2's new leaf arrives, moving clears immediately.
+      LeafService.instance.coins = [
+        day1Coin,
+        {'leaf_id': 'leaf-day2', 'state': 'live', 'asset': usdx, 'value': leafVal},
+      ];
+      expect(moves.movingFor(usdx), isNull);
+    });
+
+    test('unreadable pay-status keeps asset move active and blocks premature close; explicit none/failed cleans up', () async {
+      for (final scenario in ['unreadable', 'unknown', 'none', 'failed']) {
+        SharedPreferences.setMockInitialValues({});
+        LeafService.instance.open = false;
+        await LeafService.instance.stop();
+        await DevMode.instance.loadFor(mnemonic);
+
+        var now = DateTime.fromMillisecondsSinceEpoch(1800000000000);
+        final receives = <String, dynamic>{};
+        var closes = 0;
+
+        LeafService.instance.open = true;
+        LeafService.instance.info = operatorInfo(reachable: true);
+        LeafService.instance.coins = const [];
+        LeafService.debugLibrary = (cmd, argsJson) async {
+          final args = jsonDecode(argsJson) as Map;
+          if (cmd == 'lightning_receives') return jsonEncode({'result': receives});
+          if (cmd == 'lightning_receive_quote') return jsonEncode({'result': {'value': args['amount']}});
+          if (cmd == 'lightning_receive') {
+            final h = 'hs-$scenario';
+            receives[h] = {
+              'asset': args['asset'],
+              'state': 'waiting',
+              'amount': args['amount'],
+              'value': '${args['amount']}',
+              'expires_at': now.millisecondsSinceEpoch ~/ 1000 + 3600,
+            };
+            return jsonEncode({'result': {'payment_hash': h, 'invoice': 'lnsq$h', 'value': '${args['amount']}', 'fee': '0'}});
+          }
+          return jsonEncode({'result': {}});
+        };
+
+        final moves = LightningToArk.instance;
+        moves.debugNow = () => now;
+        moves.debugMnemonic = () async => mnemonic;
+        moves.debugOwnNode = (_, kind) => 'own-$kind';
+        moves.debugAllowance = (_) async => null;
+        moves.debugStatus = (_) async => [assetChannel()];
+        moves.debugPay = (_, _) async => throw Exception('LSP /node/pay -> HTTP 502: Bad Gateway');
+        moves.debugPayStatus = (_, _) async {
+          if (scenario == 'unreadable') throw Exception('HTTP 504');
+          return {'state': scenario};
+        };
+        moves.debugCloseFee = (_) async => BigInt.from(100);
+        moves.debugClose = (_, _, _) async {
+          closes++;
+          return CloseResult.fromJson({'closing_txid': 'ee' * 32, 'type': 'mutual'});
+        };
+
+        await moves.tickAssets();
+        final shouldKeep = scenario == 'unreadable' || scenario == 'unknown';
+        final p = await SharedPreferences.getInstance();
+        if (shouldKeep) {
+          expect(moves.movingFor(usdx), isNotNull, reason: scenario);
+          expect(p.getStringList('ambra.lnToArk.givenUp.${DevMode.instance.tag}'), isNull, reason: scenario);
+          // Channel close must NOT proceed while the move is kept active.
+          await moves.closeEmptiedForTest(
+            mnemonic,
+            usdx,
+            [assetChannel(spendable: 0, balance: 50000010)],
+            min: BigInt.from(1000000),
+          );
+          expect(closes, 0, reason: scenario);
+        } else {
+          expect(moves.movingFor(usdx), isNull, reason: scenario);
+          expect(moves.movingAssets, isEmpty, reason: scenario);
+          expect(p.getStringList('ambra.lnToArk.givenUp.${DevMode.instance.tag}'), contains('hs-$scenario'),
+              reason: scenario);
+        }
+      }
+    });
   });
 
   group('LightningToArk BTC channel migration', () {
@@ -535,6 +669,60 @@ void main() {
         min: BigInt.from(LightningToArk.minMove),
       );
       expect(closed, isEmpty);
+    });
+
+    test('unrelated claimable Ark BTC does not prematurely mark move landed, and unreadable status holds until invoice expiry', () async {
+      var now = DateTime.fromMillisecondsSinceEpoch(1800000000000);
+      final expiresAtSec = now.millisecondsSinceEpoch ~/ 1000 + 3600; // 1 hour expiry (> 10 min landedHold)
+      var payCalls = 0;
+
+      // Wallet already has an unrelated 200,000-sat claimable Ark receive before the channel move starts.
+      ArkBtcService.instance.open = true;
+      ArkBtcService.instance.balance = {
+        'min_board': '20000',
+        'max_board': '10000000',
+        'spendable': '0',
+        'claimable_lightning_receive': '200000',
+      };
+
+      final moves = LightningToArk.instance;
+      moves.debugNow = () => now;
+      moves.debugSleep = (_) async {};
+      moves.debugMnemonic = () async => mnemonic;
+      moves.debugOwnNode = (_, kind) => 'own-$kind';
+      moves.debugAllowance = (_) async => null;
+      moves.debugArkInvoice = (sats) async => (invoice: 'lntb$sats', paymentHash: 'hu$sats', expiresAt: expiresAtSec);
+      moves.debugArkReceiveStatus = (_) async => {'state': 'waiting'};
+      moves.debugArkRefresh = () async {};
+      moves.debugPayStatus = (_, _) async => throw Exception('HTTP 504: Gateway Timeout');
+      moves.debugStatus = (_) async => [btcChannel(spendable: 100000, balance: 101000)];
+      moves.debugPay = (_, _) async {
+        payCalls++;
+        throw Exception('LSP /node/pay -> HTTP 502: Bad Gateway');
+      };
+
+      await moves.tick();
+      expect(payCalls, 1);
+      expect(moves.moving, BigInt.from(98990));
+
+      // The pre-existing 200,000-sat unrelated claimable balance must NOT mark the 98,990-sat move landed.
+      expect(moves.btcPart(BigInt.from(101000), arkClaimable: BigInt.from(200000)), BigInt.from(101000));
+      expect(moves.btcPart(BigInt.from(1500), arkClaimable: BigInt.from(200000)), BigInt.from(101000));
+
+      // 20 minutes later (> 10 min landedHold, but still BEFORE invoice expiry): unreadable status MUST keep holding.
+      now = now.add(const Duration(minutes: 20));
+      await moves.tick();
+      expect(payCalls, 1);
+      expect(moves.moving, BigInt.from(98990));
+
+      // Once both the unrelated 200,000 AND the 98,990 move are claimable, btcPart marks it landed.
+      expect(moves.btcPart(BigInt.from(101000), arkClaimable: BigInt.from(298990)), BigInt.from(2010));
+
+      // After invoice expiry + 60s grace, unreadable status finally releases the pending record.
+      now = DateTime.fromMillisecondsSinceEpoch((expiresAtSec + 120) * 1000);
+      await moves.tick();
+      expect(payCalls, 1);
+      expect(moves.moving, isNull);
     });
   });
 }
