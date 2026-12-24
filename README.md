@@ -263,9 +263,14 @@ module that implements it.
   the same whichever rails are chosen: the rails decide how the trade settles, never which
   offer it matches.
 - **Same-chain atomic swap**: pay one Sequentia asset, receive another, settled in a
-  single atomic transaction against the SeqDEX daemon's order book
-  (`app/lib/src/screens/swap_screen.dart`). The review sheet states finality honestly:
-  it confirms in about one block and is final once its Bitcoin anchor is buried.
+  single atomic transaction against the SeqOB order book (`app/lib/src/screens/swap_screen.dart`,
+  `app/lib/src/data/seqob_client.dart`, `app/lib/src/data/swap_service.dart`). The transparent book
+  lists both passive covenant orders and signature-verified interactive live-maker offers across both
+  market orientations, sized by each offer's remaining active amount; market and crossing limit
+  orders walk them best-price-first, lifting interactive offers through the E2E relay courier
+  (`seqdexBuildSwapRequest` / `seqdexSignAccept`, which verifies the maker's co-signed PSET before
+  signing, transparent by default with an opt-in blinded receive). The review sheet states finality
+  honestly: it confirms in about one block and is final once its Bitcoin anchor is buried.
 - **Cross-chain buy**: buy a Sequentia asset by locking BTC in a testnet4 HTLC
   (`app/lib/src/screens/xchain_swap_screen.dart`). The preimage reveal is hard-gated on
   verifying the Sequentia leg's Bitcoin anchor; in-flight swaps persist across restarts

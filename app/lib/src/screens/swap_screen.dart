@@ -37,6 +37,7 @@ import '../data/seqob_client.dart';
 import '../data/subasset_buy_service.dart' show SubBuyRecord, SubBuyStep, SubBuyStore;
 import '../data/subasset_sell_service.dart' show SubSellRecord, SubSellStep, SubSellStore;
 import '../data/swap_route.dart';
+import '../data/swap_service.dart';
 import '../data/trade_receipts.dart';
 import '../data/trade_slots.dart';
 import '../data/user_trade.dart' show UserTradeEngine;
@@ -1279,8 +1280,8 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
     if (o == null || o.baseAtoms <= BigInt.zero) return;
     final payPrec = SeqAssets.labelFor(_payAsset!).precision;
     final recvPrec = SeqAssets.labelFor(_receiveAsset!).precision;
-    // price = pay(quote) per receive(base), in DISPLAY units.
-    final price = (o.wantAtoms.toDouble() / _pow10(payPrec)) / (o.baseAtoms.toDouble() / _pow10(recvPrec));
+    // price = pay(quote) per receive(base), in DISPLAY units (exact signed ratio).
+    final price = o.priceAtomsPerBase * _pow10(recvPrec) / _pow10(payPrec);
     if (!(price > 0)) return;
     _linking = true;
     if (edited == 'receive') {
@@ -1329,7 +1330,7 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
   }
 
   /// Base atoms (the RECEIVE asset) a MARKET sweep buys spending up to [quoteBudget] of the pay asset —
-  /// the pay->receive twin of [planMarketWalk] (which walks by base size). Walks the resting SELLs
+  /// the pay->receive twin of [planMarketWalk] (which walks by base size). Walks the resting offers
   /// cheapest-first within the same slippage bound, skips this wallet's own offers, and partial-fills the
   /// last touched offer by the leftover budget. Pure preview: the executed Market order re-plans from the
   /// derived receive size, so this only needs to agree with that plan's shape.
@@ -1339,8 +1340,10 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
     final mine = (_ownMakerPub ?? '').toLowerCase();
     final asks = <SeqObOffer>[
       for (final o in book.offers)
-        if (o.baseAtoms > BigInt.zero &&
+        if (isSameChainTakeable(o) &&
+            o.baseAtoms > BigInt.zero &&
             o.wantAtoms > BigInt.zero &&
+            o.activeBaseAtoms > BigInt.zero &&
             (mine.isEmpty || o.makerPubkey.toLowerCase() != mine))
           o,
     ]..sort((a, b) => a.priceAtomsPerBase.compareTo(b.priceAtomsPerBase));
@@ -1350,11 +1353,18 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
     for (final o in asks) {
       if (remaining <= BigInt.zero) break;
       if (o.priceAtomsPerBase > maxPrice + 1e-12) break;
-      if (remaining >= o.wantAtoms) {
-        base += o.baseAtoms; // take the whole offer
+      if (o.isInteractiveSameChain) {
+        final slice = interactiveSliceForPayBudget(o, remaining);
+        if (slice == null) continue;
+        base += slice.recv;
+        remaining = slice.pay >= remaining ? BigInt.zero : remaining - slice.pay;
+      } else if (remaining >= o.wantAtoms) {
+        base += o.baseAtoms; // take the whole remaining covenant offer
         remaining -= o.wantAtoms;
       } else {
-        base += (remaining * o.baseAtoms) ~/ o.wantAtoms; // partial: base for the leftover budget
+        final part = (remaining * o.baseAtoms) ~/ o.wantAtoms;
+        if (part < o.minLot) continue;
+        base += part; // partial: base for the leftover budget
         remaining = BigInt.zero;
       }
     }
@@ -1550,6 +1560,7 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
         recvAsset: recv,
         feeAsset: feeAsset,
         feeAtomsPerFill: feeAtoms,
+        feeRate: _rateFor(feeAsset),
       ),
     );
     if (txid != null && mounted) _onSettled(txid, plan.partial ? 'Filled (partial)' : 'Filled');
@@ -1658,6 +1669,7 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
         recvAsset: recv,
         takeFeeAsset: takeFeeAsset,
         takeFeeAtomsPerFill: takeFeeAtoms,
+        takeFeeRate: _rateFor(takeFeeAsset),
         restSellAtoms: willRest ? restPay : BigInt.zero,
         restBuyAtoms: willRest ? restRecv : BigInt.zero,
         restFeeAsset: restFeeAsset,
@@ -4108,7 +4120,7 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
     // Re-express each offer's price in the pair's CANONICAL display frame (quote per base), then collapse
     // same-price offers into LEVELS with summed size + cumulative depth (spec §3/§7, web P2.7).
     double priceOf(SeqObOffer o) {
-      final ppr = (o.wantAtoms.toDouble() / _pow10(payPrec)) / (o.baseAtoms.toDouble() / _pow10(recvPrec));
+      final ppr = o.priceAtomsPerBase * _pow10(recvPrec) / _pow10(payPrec);
       return dir.base == _receiveAsset ? ppr : (ppr > 0 ? 1 / ppr : 0);
     }
 
@@ -4203,8 +4215,27 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
               size: 16, color: on ? AmbraColors.amber : AmbraColors.dim),
           const SizedBox(width: 10),
           Expanded(
-            child: Text('1 ${_tk(dir.base)} = ${_fmtPrice(lv.price)} ${_tk(dir.quote)}',
-                style: AmbraText.mono.copyWith(color: on ? AmbraColors.amber : AmbraColors.txt)),
+            child: Row(children: [
+              Flexible(
+                child: Text('1 ${_tk(dir.base)} = ${_fmtPrice(lv.price)} ${_tk(dir.quote)}',
+                    overflow: TextOverflow.ellipsis,
+                    style: AmbraText.mono.copyWith(color: on ? AmbraColors.amber : AmbraColors.txt)),
+              ),
+              if (lv.hasInteractive && !_confBook) ...[
+                const SizedBox(width: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                  decoration: BoxDecoration(
+                    color: AmbraColors.amber.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Text(
+                    lv.hasCovenant ? 'live · cov' : 'live',
+                    style: AmbraText.sub.copyWith(fontSize: 10, color: AmbraColors.amber),
+                  ),
+                ),
+              ],
+            ]),
           ),
           Text(formatAtoms(lv.sizeAtoms.toString(), recvPrec), style: AmbraText.mono),
           const SizedBox(width: 8),
@@ -4406,15 +4437,17 @@ String _feeWithApprox(String hex, BigInt atoms) {
   return approx == null ? amt : '$amt  ($approx)';
 }
 
-/// Execute a planned MARKET sweep by looping the PROVEN covenant FILL primitive once per level (spec §4):
-/// build -> broadcast -> sync -> next. Each fill is atomic (settles in full or not at all) and
-/// consensus-exact, so a level that fails (a covenant just taken by someone else, transient) is SKIPPED and
-/// the walk continues — nothing strands. Returns the broadcast txids (one per settled level). Throws when
-/// there were fills to attempt but EVERY one failed; returns [] when [fills] is empty (the caller decides
-/// what an empty result means — for a Market order it is "nothing filled", for a LIMIT it is "no crossing
-/// portion, just rest"). Does NOT authenticate or read the mnemonic: the caller authenticates once and
-/// passes [mnemonic], so a LIMIT order's single auth covers both its take and rest legs. This is the ONE
-/// settlement path shared by the Market review sheet AND a LIMIT order's take-first leg.
+/// Execute a planned same-chain sweep by running each level's settlement path:
+/// - Interactive live-maker offers: [SwapService.liftInteractive] (`seqdexBuildSwapRequest` ->
+///   E2E relay courier -> maker `SwapAccept` -> `seqdexSignAccept` verifying the maker's answer ->
+///   `finalizeAndBroadcast` -> E2E `SwapComplete`).
+/// - Passive covenant offers: `covenantBuildFillTx` -> `xchainSeqBroadcast`.
+///
+/// Each level is atomic (settles in full or not at all), so a level that fails (a covenant already
+/// taken, or an online maker unavailable/refusing) is skipped and the walk continues. Returns the
+/// broadcast txids (one per settled level). Throws when there were fills to attempt but every one
+/// failed. Does NOT authenticate or read the mnemonic: the caller authenticates once and passes
+/// [mnemonic], so a LIMIT order's single auth covers both its take and rest legs.
 Future<List<String>> _executeMarketFills({
   required String mnemonic,
   required List<MarketFill> fills,
@@ -4422,6 +4455,8 @@ Future<List<String>> _executeMarketFills({
   required String recvAsset,
   required String feeAsset,
   required BigInt feeAtomsPerFill,
+  required BigInt feeRate,
+  bool confidential = false,
   void Function(String)? onStatus,
 }) async {
   final recvTk = SeqAssets.labelFor(recvAsset).ticker;
@@ -4432,15 +4467,35 @@ Future<List<String>> _executeMarketFills({
     final f = fills[i];
     onStatus?.call('Filling level ${i + 1} of ${fills.length}…');
     try {
-      final built = await core.covenantBuildFillTx(
-        mnemonic: mnemonic,
-        esploraUrl: Backend.esplora,
-        covenantTermsJson: f.offer.covenantTermsJson,
-        takeAtoms: f.take,
-        feeAsset: feeAsset,
-        feeAtoms: feeAtomsPerFill,
-      );
-      final txid = await core.xchainSeqBroadcast(seqEsplora: Backend.esplora, txHex: built.rawHex);
+      final String txid;
+      if (f.offer.isInteractiveSameChain) {
+        txid = await SwapService.liftInteractive(
+          mnemonic: mnemonic,
+          offer: f.offer,
+          takeBaseAtoms: f.liftTakeBase,
+          payAsset: payAsset,
+          payAtoms: f.pay,
+          recvAsset: recvAsset,
+          recvAtoms: f.take,
+          feeAsset: feeAsset,
+          feeAmount: feeAtomsPerFill,
+          feeRate: feeRate,
+          confidential: confidential,
+          onStatus: onStatus == null
+              ? null
+              : (s) => onStatus(fills.length > 1 ? 'Level ${i + 1}/${fills.length}: $s' : s),
+        );
+      } else {
+        final built = await core.covenantBuildFillTx(
+          mnemonic: mnemonic,
+          esploraUrl: Backend.esplora,
+          covenantTermsJson: f.offer.covenantTermsJson,
+          takeAtoms: f.take,
+          feeAsset: feeAsset,
+          feeAtoms: feeAtomsPerFill,
+        );
+        txid = await core.xchainSeqBroadcast(seqEsplora: Backend.esplora, txHex: built.rawHex);
+      }
       txids.add(txid);
       await TradeReceipts.log(id: 'take:$txid', title: 'Bought $recvTk with $payTk', status: 'Filled', txid: txid);
       // Reflect the spent UTXOs (+ the fill's change) before the next spend, so a multi-level sweep never
@@ -4452,9 +4507,8 @@ Future<List<String>> _executeMarketFills({
         } catch (_) {/* transient; the next build re-fetches UTXOs from esplora regardless */}
       }
     } catch (e) {
-      // A single level failing (covenant already taken, transient) must NOT abort the sweep — skip it and
-      // walk on. Nothing is committed for a failed fill (build+broadcast is atomic), so skipping strands
-      // nothing.
+      // A single level failing (covenant already taken, interactive maker offline/refused) must NOT abort
+      // the sweep — skip it and walk on. Nothing is committed for a failed fill, so skipping strands nothing.
       lastErr = e;
     }
   }
@@ -4613,18 +4667,21 @@ class _MarketWalkReviewSheet extends StatefulWidget {
     required this.recvAsset,
     required this.feeAsset,
     required this.feeAtomsPerFill,
+    required this.feeRate,
   });
   final MarketWalkPlan plan;
   final String payAsset;
   final String recvAsset;
   final String feeAsset;
   final BigInt feeAtomsPerFill;
+  final BigInt feeRate;
   @override
   State<_MarketWalkReviewSheet> createState() => _MarketWalkReviewSheetState();
 }
 
 class _MarketWalkReviewSheetState extends State<_MarketWalkReviewSheet> {
   bool _busy = false;
+  bool _blindReceive = false;
   String _status = '';
   String? _error;
 
@@ -4690,6 +4747,8 @@ class _MarketWalkReviewSheetState extends State<_MarketWalkReviewSheet> {
         recvAsset: widget.recvAsset,
         feeAsset: widget.feeAsset,
         feeAtomsPerFill: widget.feeAtomsPerFill,
+        feeRate: widget.feeRate,
+        confidential: _blindReceive,
         onStatus: (s) {
           if (mounted) setState(() => _status = s);
         },
@@ -4731,10 +4790,33 @@ class _MarketWalkReviewSheetState extends State<_MarketWalkReviewSheet> {
               if (p.partial)
                 _Row('Partial only', 'The book has less than your size; the rest is CANCELLED, not rested (switch to Limit to rest it).'),
               _Row('Network fee', '$feePerFill  (per level)'),
-              _Row('Settlement', 'Permissionless covenant fill; each level settles in full or not at all.'),
+              _Row(
+                'Settlement',
+                p.hasInteractive && p.hasCovenant
+                    ? 'Combines permissionless covenant fills and co-signed interactive swaps; your wallet verifies each level before signing.'
+                    : p.hasInteractive
+                        ? 'Atomic co-signed swap with an online maker; your wallet verifies the maker’s terms before signing.'
+                        : 'Permissionless covenant fill; each level settles in full or not at all.',
+              ),
               _Row('Finality', 'Confirms in ~1 block · final once its Bitcoin anchor is buried.'),
             ]),
           ),
+          if (p.hasInteractive) ...[
+            const SizedBox(height: 8),
+            CheckboxListTile(
+              value: _blindReceive,
+              onChanged: _busy ? null : (v) => setState(() => _blindReceive = v ?? false),
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              activeColor: AmbraColors.amber,
+              title: const Text('Receive at a blinded address', style: AmbraText.body),
+              subtitle: const Text(
+                'Unticked, interactive fills pay your usual address in the clear. Ticked, the maker blinds the output that pays you.',
+                style: AmbraText.sub,
+              ),
+            ),
+          ],
           const SizedBox(height: 14),
           if (_busy && _status.isNotEmpty)
             Padding(padding: const EdgeInsets.only(bottom: 12), child: Text(_status, style: AmbraText.muted)),
@@ -4873,6 +4955,7 @@ class _LimitReviewSheet extends StatefulWidget {
     required this.recvAsset,
     required this.takeFeeAsset,
     required this.takeFeeAtomsPerFill,
+    required this.takeFeeRate,
     required this.restSellAtoms,
     required this.restBuyAtoms,
     required this.restFeeAsset,
@@ -4885,6 +4968,7 @@ class _LimitReviewSheet extends StatefulWidget {
   final String recvAsset;
   final String takeFeeAsset;
   final BigInt takeFeeAtomsPerFill;
+  final BigInt takeFeeRate;
   final BigInt restSellAtoms; // pay atoms locked in the resting covenant (0 => fully crossed, no rest)
   final BigInt restBuyAtoms; // receive atoms the resting covenant wants (0 => no remainder)
   final String restFeeAsset;
@@ -4955,7 +5039,7 @@ class _LimitReviewSheetState extends State<_LimitReviewSheet> {
       final m = await WalletRepository.instance.readMnemonic();
       if (m == null) throw Exception('wallet unavailable');
 
-      // (1) TAKE: walk the crossing offers, each an atomic covenant fill (best price first, up to the limit).
+      // (1) TAKE: walk the crossing offers, each an atomic fill (best price first, up to the limit).
       final txids = await _executeMarketFills(
         mnemonic: m,
         fills: widget.plan.fills,
@@ -4963,6 +5047,7 @@ class _LimitReviewSheetState extends State<_LimitReviewSheet> {
         recvAsset: widget.recvAsset,
         feeAsset: widget.takeFeeAsset,
         feeAtomsPerFill: widget.takeFeeAtomsPerFill,
+        feeRate: widget.takeFeeRate,
         onStatus: (s) {
           if (mounted) setState(() => _status = s);
         },
@@ -5029,8 +5114,12 @@ class _LimitReviewSheetState extends State<_LimitReviewSheet> {
                 _Row('Remainder', 'Your order fully crosses now — nothing is left to rest.'),
               _Row('Take fee', '$takeFee  (per level)'),
               if (_willRest) _Row('Rest funding fee', _feeWithApprox(widget.restFeeAsset, widget.restFeeAtoms)),
-              _Row('Settlement',
-                  'Each fill is a permissionless covenant fill (settles in full or not at all); the remainder rests as a funded covenant.'),
+              _Row(
+                'Settlement',
+                p.hasInteractive
+                    ? 'Crossing fills settle via co-signed interactive swaps and/or covenant fills (verified before signing); any remainder rests as a funded covenant.'
+                    : 'Each fill is a permissionless covenant fill (settles in full or not at all); the remainder rests as a funded covenant.',
+              ),
               _Row('Finality', 'Confirms in ~1 block · final once its Bitcoin anchor is buried.'),
             ]),
           ),
