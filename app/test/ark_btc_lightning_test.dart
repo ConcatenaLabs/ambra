@@ -22,6 +22,7 @@ class FakeArk implements ArkCalls {
   final calls = <String>[];
   BigInt? maxFee;
   int? maxDelay;
+  bool? lastWait;
 
   @override
   Future<BigInt> spendable() async => have;
@@ -35,10 +36,11 @@ class FakeArk implements ArkCalls {
   }
 
   @override
-  Future<String> pay(String invoice, {BigInt? maxFeeSats, int? maxDelay}) async {
+  Future<String> pay(String invoice, {BigInt? maxFeeSats, int? maxDelay, bool wait = true}) async {
     calls.add('pay');
     maxFee = maxFeeSats;
     this.maxDelay = maxDelay;
+    lastWait = wait;
     if (payThrows != null) throw payThrows!;
     return jsonEncode(payAnswer);
   }
@@ -117,6 +119,14 @@ void main() {
     expect(await b.pay(invoice: inv0), {'state': 'failed', 'reason': 'no route'});
     f.payAnswer = {'state': 'pending', 'fee': '3', 'amount': '250000'};
     expect(await b.pay(invoice: inv0), {'state': 'pending'});
+    expect(f.lastWait, isTrue, reason: 'wait defaults to true');
+
+    // Hold-invoice payments pass wait: false through to ArkCalls.pay, and a 'none' return from
+    // Bark means the payment was failed back and revoked for certain.
+    expect(await b.pay(invoice: inv0, wait: false), {'state': 'pending'});
+    expect(f.lastWait, isFalse);
+    f.payAnswer = {'state': 'none'};
+    expect((await b.pay(invoice: inv0, wait: false))['state'], 'failed');
   });
 
   test('a payment\'s state is driven by the server, and an unreadable one stays pending', () async {

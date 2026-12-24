@@ -668,6 +668,7 @@ String? tradeStateWord(Map r, int nowMs) {
 bool followFast(List<Map> recs, int nowMs) => recs.any((r) {
       final age = nowMs - (((r['sentAt'] ?? r['at']) as num?)?.toInt() ?? 0);
       if (r['state'] == 'waiting' || r['state'] == 'repricing' || age < kFollowFastMs) return true;
+      if (r['hold'] == true && r['state'] == 'sent' && r['preimage'] == null && age < kSlowSettleMin * 60000) return true;
       final settling = heldAlready(r) && ((r['settleState'] as List?) ?? const []).any((x) => x != null && x != 'released');
       return settling && age < kSlowSettleMin * 60000;
     });

@@ -26,7 +26,7 @@ abstract class ArkCalls {
   Future<BigInt> spendable();
   Future<String> invoice(BigInt sats, String description);
   Future<String> receiveStatus(String hash, {required bool claim});
-  Future<String> pay(String invoice, {BigInt? maxFeeSats, int? maxDelay});
+  Future<String> pay(String invoice, {BigInt? maxFeeSats, int? maxDelay, bool wait = true});
   Future<String> payStatus(String hash, {required bool drive});
   Future<String> payFee(BigInt sats);
 }
@@ -57,9 +57,9 @@ class CoreArkCalls implements ArkCalls {
     return ark.arkReceiveStatus(hash: hash, claim: claim);
   }
   @override
-  Future<String> pay(String invoice, {BigInt? maxFeeSats, int? maxDelay}) {
+  Future<String> pay(String invoice, {BigInt? maxFeeSats, int? maxDelay, bool wait = true}) {
     _check();
-    return ark.arkPay(invoice: invoice, maxFeeSats: maxFeeSats, maxDelay: maxDelay, wait: true);
+    return ark.arkPay(invoice: invoice, maxFeeSats: maxFeeSats, maxDelay: maxDelay, wait: wait);
   }
   @override
   Future<String> payStatus(String hash, {required bool drive}) {
@@ -113,10 +113,10 @@ class ArkBtcLightning implements BtcLightning {
   Future<void> cancelInvoice(String hash) async {}
 
   @override
-  Future<Map<String, dynamic>> pay({required String invoice, BigInt? maxFeeSats, int? maxDelay}) async {
+  Future<Map<String, dynamic>> pay({required String invoice, BigInt? maxFeeSats, int? maxDelay, bool wait = true}) async {
     Map<String, dynamic> r;
     try {
-      r = _j(await calls.pay(invoice, maxFeeSats: maxFeeSats ?? BigInt.zero, maxDelay: maxDelay != null && maxDelay > 0 ? maxDelay : null));
+      r = _j(await calls.pay(invoice, maxFeeSats: maxFeeSats ?? BigInt.zero, maxDelay: maxDelay != null && maxDelay > 0 ? maxDelay : null, wait: wait));
     } catch (e) {
       // A refusal before anything moved (the fee, the lock) is the wallet's: nothing was paid.
       if (RegExp(r'refused:').hasMatch('$e')) return {'state': 'failed', 'reason': '$e'};
@@ -126,6 +126,9 @@ class ArkBtcLightning implements BtcLightning {
     onMoved?.call();
     if (r['state'] == 'complete') return {'state': 'complete', 'preimage': r['preimage']};
     if (r['state'] == 'failed') return {'state': 'failed', 'reason': r['reason'] ?? 'the payment failed'};
+    // Bark keeps a payment from before its first HTLC until it is paid or revoked, so 'none'
+    // means the payment was failed back and revoked for certain.
+    if (r['state'] == 'none') return {'state': 'failed', 'reason': 'the payment did not go through, and its coins came back'};
     return {'state': 'pending'};
   }
 

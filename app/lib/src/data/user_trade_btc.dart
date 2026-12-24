@@ -27,6 +27,8 @@
 /// alone, which only a payment to a direct peer meets.
 library;
 
+import 'dart:async';
+
 import 'btc_lightning.dart';
 
 BigInt _big(Object? v) => v is BigInt ? v : (BigInt.tryParse('${v ?? 0}') ?? BigInt.zero);
@@ -39,8 +41,15 @@ const int kBitcoinBlockSeconds = 1200;
 const int kExtraBlocks = 6;
 const int kReactionSeconds = 3600;
 
-/// A Bitcoin invoice the wallet pays must have at least this long to run.
+/// A Bitcoin invoice the wallet pays must have at least this long to run (v1 unheld mode), or
+/// [kHoldInvoiceLeftSeconds] when paying a hold invoice immediately on confirm.
 const int kInvoiceLeftSeconds = 600;
+const int kHoldInvoiceLeftSeconds = 60;
+
+/// How long a call to pay whose answer the app lost (the app closed, the call threw) may still
+/// start a payment at the wallet's Lightning: until then "no payment" is not taken for certain.
+/// The web wallet's PAY_SETTLE_MS.
+const int kPaySettleMs = 5 * 60 * 1000;
 
 /// A step whose outcome is unknown is looked for this long before the trade is called failed.
 const int kUncertainMs = 10 * 60 * 1000;
@@ -218,6 +227,9 @@ class BtcTrades {
   final String? Function()? railNow;
   final BtcLightning? Function(String rail)? railOf;
 
+  /// Calls to `pay` this engine has made that have not answered yet, by payment hash.
+  final Map<String, int> _payCalls = {};
+
   /// The Bitcoin Lightning a trade's record is followed on: its own rail when it names one.
   BtcLightning? _forRec(Map<String, dynamic> rec) {
     final r = rec['btcRail'];
@@ -229,7 +241,7 @@ class BtcTrades {
 
   void release(String? maker, String? swap) {
     if (maker == null || swap == null) return;
-    fetchJson('$maker/v1/btc/release', post: {'swap': swap}).catchError((_) => <String, dynamic>{});
+    unawaited(fetchJson('$maker/v1/btc/release', post: {'swap': swap}).then((_) {}, onError: (_) {}));
   }
 
   /// Before a smaller offer is asked for, the larger one is let go of and the maker has answered:
@@ -384,7 +396,7 @@ class BtcTrades {
     for (var i = 0; i < 4; i++) {
       Map<String, dynamic> o, d, rq, sq;
       try {
-        o = await fetchJson('$maker/v1/btc/firm', post: {'give_asset': receiveAsset, 'want_asset': 'BTC', 'give': '$give'});
+        o = await fetchJson('$maker/v1/btc/firm', post: {'give_asset': receiveAsset, 'want_asset': 'BTC', 'give': '$give', 'hold': true});
       } catch (e) {
         log('[user trade] maker btc firm: $e');
         return null;
@@ -396,16 +408,25 @@ class BtcTrades {
         release(maker, '${o['swap']}');
         return null;
       }
-      const needed = kInvoiceLeftSeconds + 1800;
+      final needed = o['hold'] == true ? kHoldInvoiceLeftSeconds : kInvoiceLeftSeconds + 1800;
+      bool expired() {
+        final left = (d['expires_at'] as num) * 1000 - now();
+        if (left >= needed * 1000) return false;
+        log('[user trade] btc invoice expiry: left=${left ~/ 1000} required=$needed');
+        return true;
+      }
       final amountBad = _big(d['sats']) != _big(o['want']);
-      final expiryBad = (d['expires_at'] as num) * 1000 - now() < needed * 1000;
       if (amountBad) log('[user trade] btc invoice amount: invoice=${d['sats']} want=${o['want']}');
-      if (expiryBad) log('[user trade] btc invoice expiry: left=${(d['expires_at'] as num) - now() ~/ 1000} required=$needed');
+      var expiryBad = expired();
       final fair = _ceilDiv(give * rateNum, rateDen);
       var priceBad = _big(o['want']) > fair;
       if (priceBad) {
         log('[user trade] btc invoice price: want=${o['want']} book=$fair');
-        if (!amountBad && !expiryBad) priceBad = !await repriced(give, _big(o['want']));
+        if (!amountBad && !expiryBad) {
+          priceBad = !await repriced(give, _big(o['want']));
+          // The invoice ran on while the quotes were read again.
+          if (!priceBad) expiryBad = expired();
+        }
       }
       if (amountBad || expiryBad || priceBad) {
         release(maker, '${o['swap']}');
@@ -518,7 +539,7 @@ class BtcTrades {
       rec['state'] = 'sent';
       rec['sentAt'] = now();
       await put(rec);
-      fetchJson('$maker/v1/btc/paid', post: {'swap': rec['swap']}).catchError((_) => <String, dynamic>{});
+      unawaited(fetchJson('$maker/v1/btc/paid', post: {'swap': rec['swap']}).then((_) {}, onError: (_) {}));
       return rec;
     }
     rec['hash'] = t.decoded!['payment_hash'];
@@ -532,6 +553,7 @@ class BtcTrades {
     rec['settleTargets'] = [
       {'asset': t.settle!['asset'], 'value': t.settle!['value'], 'fee': t.settle!['fee']},
     ];
+    if (o['hold'] == true) rec['hold'] = true;
     await put(rec);
     final r =
         (await run('lightning_receive', {'asset': rec['receiveAsset'], 'amount': t.receiveQuote!['amount'], 'hash': rec['hash'], 'max_fee_ppm': maxFeePpm}))
@@ -545,6 +567,42 @@ class BtcTrades {
       throw const BtcLapsed();
     }
     rec['invoiceX'] = r['invoice'];
+    if (rec['hold'] == true) {
+      await put(rec);
+      final b = _forRec(rec);
+      if (b == null) {
+        return _returned(rec, why: 'Bitcoin wallet is not available', releaseOffer: true);
+      }
+      // Hold-first buy: hand the desk the receive invoice first, validate the desk's
+      // acknowledgement, then send the BTC hold payment without blocking (`wait: false`) and
+      // nudge the desk so it locks and settles.
+      try {
+        final lockRes = await fetchJson('$maker/v1/btc/lock', post: {'swap': rec['swap'], 'invoice': r['invoice']});
+        const acceptedLockStates = ['awaiting_hold', 'locking', 'locked', 'settled', 'done'];
+        if (lockRes['swap'] != rec['swap'] || !acceptedLockStates.contains(lockRes['state'])) {
+          log('[user trade] the maker did not accept the hold lock: swap=${lockRes['swap']} state=${lockRes['state']}');
+          return _returned(rec, why: 'the other side did not accept the trade', releaseOffer: true);
+        }
+      } catch (e) {
+        log('[user trade] the maker did not accept the hold lock: $e');
+        return _returned(rec, why: '$e', releaseOffer: true);
+      }
+      rec['state'] = 'sent';
+      rec['sentAt'] = now();
+      rec['paying'] = true;
+      await put(rec);
+      final st = await _payOnce(rec, b, wait: false);
+      if (st['state'] == 'failed') {
+        return _returned(rec, why: '${st['reason'] ?? 'the payment failed'}', releaseOffer: true);
+      }
+      if (st['state'] == 'complete' && st['preimage'] is String && (st['preimage'] as String).isNotEmpty) {
+        rec['preimage'] = st['preimage'];
+        await put(rec);
+        return rec;
+      }
+      unawaited(fetchJson('$maker/v1/btc/paid', post: {'swap': rec['swap']}).then((_) {}, onError: (_) {}));
+      return rec;
+    }
     // Nothing of the wallet's is locked until it pays the BTC, which waits for its leaf. From here
     // the trade is under way whatever the maker answers now: a lock it refused is asked for again
     // as the trade is followed, and a receive it never pays lapses and the trade comes back.
@@ -571,7 +629,7 @@ class BtcTrades {
     final locks = (await run(rec['dir'] == 'sell' ? 'lightning_payments' : 'lightning_receives')) as Map?;
     final mine = locks == null ? null : locks[rec['hash']];
     if (mine != null) {
-      rec['state'] = rec['dir'] == 'sell' ? 'sent' : 'waiting';
+      rec['state'] = rec['dir'] == 'sell' || rec['hold'] == true ? 'sent' : 'waiting';
       rec['sentAt'] = now();
     } else if (!(rec['uncertain'] == true && now() - ((rec['uncertainAt'] as num?)?.toInt() ?? 0) < kUncertainMs)) {
       rec['state'] = 'failed';
@@ -650,6 +708,7 @@ class BtcTrades {
     final lock = (rec['routeDelay'] as num?)?.toInt() ?? (rec['minFinalCltv'] as num?)?.toInt() ?? 18;
     final rcv = (((await run('lightning_receives')) as Map?)?[hash] as Map?) ?? const {};
     rec['receiveState'] = rcv['state'];
+    if (rec['hold'] == true) return _advanceBuyHold(rec, b, rcv);
     if (rec['state'] == 'waiting') {
       if (rcv['state'] == 'failed') {
         rec['state'] = 'returned';
@@ -772,9 +831,193 @@ class BtcTrades {
     }
     return put(rec);
   }
+
+  /// Buying with a hold invoice: follow the non-blocking BTC payment via `payStatus` until the
+  /// desk locks and settles (revealing the preimage) or cancels the hold (returning the BTC
+  /// cleanly), then claim the receive and settle into a round.
+  Future<Map<String, dynamic>> _advanceBuyHold(Map<String, dynamic> rec, BtcLightning b, Map rcv) async {
+    final hash = '${rec['hash']}';
+    if (rec['state'] == 'waiting') {
+      rec['state'] = 'sent';
+      rec['sentAt'] ??= now();
+      await put(rec);
+    }
+    if (rec['state'] == 'sent' && rec['preimage'] == null) {
+      // If the leaf library already learned the preimage (e.g. desk settled and posted it to the
+      // operator while the local BTC wallet store was reset), adopt it rather than abandoning.
+      final libPreimage = _knownHoldPreimage(rcv);
+      if (libPreimage != null) {
+        rec['preimage'] = libPreimage;
+        await put(rec);
+      }
+    }
+    if (rec['state'] == 'sent' && rec['preimage'] == null) {
+      final st = await _payState(rec, b);
+      if (st['state'] == 'pending') {
+        unawaited(fetchJson('${rec['maker']}/v1/btc/paid', post: {'swap': rec['swap']}).then((_) {}, onError: (_) {}));
+        return put(rec);
+      }
+      if (st['state'] == 'unknown') return put(rec);
+      if (st['state'] == 'failed' || st['state'] == 'none') {
+        // Before treating a missing/failed local payment as terminal after pay was called, check
+        // whether the desk already locked or settled the swap (protects against a reset BTC store
+        // abandoning a live or settled hold trade). A transient error reaching the desk is
+        // inconclusive, so keep retrying rather than abandoning.
+        if (rec['payCalledAt'] != null) {
+          Map<String, dynamic>? desk;
+          try {
+            desk = await fetchJson('${rec['maker']}/v1/btc/paid', post: {'swap': rec['swap']});
+          } catch (_) {
+            return put(rec);
+          }
+          if (const ['locking', 'locked', 'settled', 'done'].contains(desk['state'])) {
+            return put(rec);
+          }
+        }
+        final why = rec['payCalledAt'] == null
+            ? 'the trade did not finish starting'
+            : '${st['reason'] ?? 'the payment did not go through'}';
+        return _returned(rec, why: why, releaseOffer: true);
+      }
+      if (st['state'] != 'complete') return put(rec);
+      rec['preimage'] = st['preimage'];
+      await put(rec);
+    }
+    if (rec['preimage'] != null && rec['receiveState'] != 'received') {
+      await _claimHold(rec, rcv);
+      try {
+        _logSync(await run('sync'));
+      } catch (e) {
+        log('[user trade] sync: $e');
+      }
+    }
+    if (rec['preimage'] != null) {
+      final r2 = (((await run('lightning_receives')) as Map?)?[hash] as Map?) ?? const {};
+      rec['receiveState'] = r2['state'];
+      if (r2['state'] != 'received') return put(rec);
+      final targets = (rec['settleTargets'] as List?) ?? const [];
+      if (r2['leaf'] != null && targets.length == 1 && (targets[0] as Map)['leaf_id'] == null) {
+        rec['settleTargets'] = [
+          {...(targets[0] as Map), 'leaf_id': r2['leaf']},
+        ];
+        await put(rec);
+      }
+      if (await settleStep(rec)) {
+        rec['state'] = 'settled';
+        rec['settledAt'] = now();
+      }
+    }
+    return put(rec);
+  }
 }
 
 extension on BtcTrades {
+  String? _knownHoldPreimage(Map rcv) {
+    final p = rcv['preimage'];
+    return p is String && p.isNotEmpty ? p : null;
+  }
+
+  Future<void> _claimHold(Map<String, dynamic> rec, Map rcv) async {
+    final hash = '${rec['hash']}';
+    Map rNow = rcv;
+    try {
+      final all = (await run('lightning_receives')) as Map?;
+      if (all != null && all[hash] is Map) rNow = all[hash] as Map;
+    } catch (_) {}
+    if (rec['posted'] != true && rNow['state'] != 'received') await _postPreimage(rec);
+    if (rNow['state'] != 'received') {
+      try {
+        await run('lightning_receive_preimage', {'hash': hash, 'preimage': rec['preimage']});
+      } catch (e) {
+        log('[user trade] receive preimage: $e');
+      }
+    }
+  }
+
+  int? _payMaxDelay(Map<String, dynamic> rec) {
+    final base = (rec['routeDelay'] as num?)?.toInt() ?? (rec['minFinalCltv'] as num?)?.toInt() ?? 18;
+    if (base <= 0) return null;
+    return base + kExtraBlocks;
+  }
+
+  /// Pays the purchase's BTC once: the call is recorded before it goes out, and marked answered
+  /// once the wallet's Lightning answers definitively.
+  Future<Map<String, dynamic>> _payOnce(Map<String, dynamic> rec, BtcLightning b, {bool wait = true}) async {
+    final maxDelay = _payMaxDelay(rec);
+    if (maxDelay == null) {
+      return {'state': 'failed', 'reason': 'refused: the payment\'s lock bound is not a positive whole number of blocks'};
+    }
+    final hash = '${rec['hash']}';
+    rec['payCalledAt'] = now();
+    rec['payAnswered'] = false;
+    await put(rec);
+    _payCalls[hash] = (_payCalls[hash] ?? 0) + 1;
+    try {
+      final st = await b.pay(
+        invoice: '${rec['invoiceBtc']}',
+        maxFeeSats: _big(rec['routeFee']),
+        maxDelay: maxDelay,
+        wait: wait,
+      );
+      final s = st['state'];
+      // Only definitive wallet answers mark `payAnswered`; `none`/`unknown` can come from a caught
+      // transport error falling back to `payStatus`, so `kPaySettleMs` must still guard those.
+      if (s == 'complete' || s == 'pending' || s == 'failed') {
+        rec['payAnswered'] = true;
+        await put(rec);
+      }
+      return st;
+    } catch (e) {
+      log('[user trade] the payment did not answer: $e');
+      return {'state': 'unknown', 'reason': '$e'};
+    } finally {
+      final n = (_payCalls[hash] ?? 1) - 1;
+      if (n > 0) {
+        _payCalls[hash] = n;
+      } else {
+        _payCalls.remove(hash);
+      }
+    }
+  }
+
+  /// How the purchase's BTC payment stands: `complete` (with preimage), `pending`, `unknown`, or
+  /// for certain not made: `failed` or `none` (no in-flight call and past [kPaySettleMs] for an
+  /// unanswered call).
+  Future<Map<String, dynamic>> _payState(Map<String, dynamic> rec, BtcLightning b) async {
+    final hash = '${rec['hash']}';
+    Map<String, dynamic> st;
+    try {
+      st = await b.payStatus(hash);
+    } catch (e) {
+      return {'state': 'unknown', 'reason': '$e'};
+    }
+    final s = st['state'];
+    if (s == 'complete' && st['preimage'] is String && (st['preimage'] as String).isNotEmpty) return st;
+    if (s == 'pending') return {'state': 'pending'};
+    if (s == 'failed' || s == 'none') {
+      if (_payCalls.containsKey(hash)) return {'state': 'pending'};
+      final calledAt = (rec['payCalledAt'] as num?)?.toInt();
+      if (s == 'none' && calledAt != null && rec['payAnswered'] != true && now() - calledAt < kPaySettleMs) {
+        return {'state': 'pending'};
+      }
+      return {'state': s, if (st['reason'] != null) 'reason': st['reason']};
+    }
+    return {'state': 'unknown'};
+  }
+
+  Future<Map<String, dynamic>> _returned(
+    Map<String, dynamic> rec, {
+    String? why,
+    String? whyKind,
+    bool releaseOffer = false,
+  }) {
+    if (releaseOffer) release(rec['maker'] as String?, rec['swap'] as String?);
+    rec['state'] = 'returned';
+    rec['returnedAt'] = now();
+    if (why != null && why.isNotEmpty) rec['why'] = why;
+    if (whyKind != null && whyKind.isNotEmpty) rec['whyKind'] = whyKind;
+    return put(rec);
+  }
   /// Hands the operator the preimage of a purchase whose BTC is paid; `posted` once it took it.
   Future<void> _postPreimage(Map<String, dynamic> rec) async {
     try {
