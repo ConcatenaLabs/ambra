@@ -32,8 +32,9 @@ class FakeBtc implements BtcLightning {
   @override
   Future<void> cancelInvoice(String hash) async {}
   @override
-  Future<Map<String, dynamic>> pay({required String invoice, BigInt? maxFeeSats, int? maxDelay}) async {
+  Future<Map<String, dynamic>> pay({required String invoice, BigInt? maxFeeSats, int? maxDelay, bool wait = true}) async {
     s.btcPaid.add(invoice);
+    s.payWaits.add(wait);
     s.maxDelay = maxDelay;
     return {'state': 'complete', 'preimage': p};
   }
@@ -53,6 +54,7 @@ class StandIn {
   final pays = <String, Map<String, dynamic>>{};
   final invoices = <String, Map<String, dynamic>>{};
   final btcPaid = <String>[];
+  final payWaits = <bool>[];
   var parts = <Map<String, dynamic>>[];
   bool ready = false;
   /// What `lightning_receive_ready` adds to a not-ready answer (its stated wait), and an error it
@@ -214,9 +216,9 @@ class RailBtc extends FakeBtc {
   final String name;
   final List<String> paidOn;
   @override
-  Future<Map<String, dynamic>> pay({required String invoice, BigInt? maxFeeSats, int? maxDelay}) {
+  Future<Map<String, dynamic>> pay({required String invoice, BigInt? maxFeeSats, int? maxDelay, bool wait = true}) {
     paidOn.add(name);
-    return super.pay(invoice: invoice, maxFeeSats: maxFeeSats, maxDelay: maxDelay);
+    return super.pay(invoice: invoice, maxFeeSats: maxFeeSats, maxDelay: maxDelay, wait: wait);
   }
 }
 

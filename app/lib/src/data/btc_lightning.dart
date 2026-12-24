@@ -156,7 +156,9 @@ abstract class BtcLightning {
   Future<void> cancelInvoice(String hash);
 
   /// `{state: complete, preimage} | {state: pending} | {state: failed, reason}`.
-  Future<Map<String, dynamic>> pay({required String invoice, BigInt? maxFeeSats, int? maxDelay});
+  /// [wait]: defaults to true (wait for settlement); pass false for hold-invoice purchases so the
+  /// wallet sends the HTLC and returns `pending` while the desk locks and settles.
+  Future<Map<String, dynamic>> pay({required String invoice, BigInt? maxFeeSats, int? maxDelay, bool wait = true});
 
   /// `{state: none|pending|complete|failed, preimage?}`.
   Future<Map<String, dynamic>> payStatus(String hash);
@@ -332,7 +334,7 @@ class HostedBtcLightning implements BtcLightning {
   }
 
   @override
-  Future<Map<String, dynamic>> pay({required String invoice, BigInt? maxFeeSats, int? maxDelay}) async {
+  Future<Map<String, dynamic>> pay({required String invoice, BigInt? maxFeeSats, int? maxDelay, bool wait = true}) async {
     final d = _read(invoice);
     final key = await nodeKey();
     Map<String, dynamic> r;
