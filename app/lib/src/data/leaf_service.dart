@@ -786,6 +786,10 @@ class LeafService extends ChangeNotifier {
         throw LeafRefusal('refused', 'the wallet joined operator $named, not $pinned');
       }
       autoJoinError = null;
+      // Start moving existing on-chain and Lightning balances right after auto-join
+      // instead of waiting for the first scheduled tick.
+      unawaited(autoBoard());
+      unawaited(LightningToArk.instance.tickAssets());
     } catch (e) {
       autoJoinError = LeafRefusal.of(e);
       _joinTimer = Timer(joinRetry, () => unawaited(autoJoin()));
@@ -2322,8 +2326,9 @@ class LeafService extends ChangeNotifier {
     if (generation != _gen || tag != DevMode.instance.tag) return;
     _historySoon();
     // The operator's assets (which it serves supervised or issuer-operated) and the
-    // landing key, read once per open.
-    if (info == null) {
+    // landing key: read once per open, and retried until server_info carries its assets
+    // (an unreachable operator at start-up returns server_info.unreachable, not null).
+    if (!infoHasAssets(info)) {
       try {
         final readInfo = Map<String, dynamic>.from(await run('info') as Map);
         if (generation != _gen || tag != DevMode.instance.tag) return;
@@ -3889,6 +3894,14 @@ Map<String, BigInt> leafAtomsOf(Map? balance) {
   return out;
 }
 
+
+/// Whether [info] carries the operator's asset list rather than an unreachable `server_info`.
+bool infoHasAssets(Map? info) {
+  if (info == null) return false;
+  final si = info['server_info'];
+  if (si is Map) return si['assets'] is List;
+  return info['assets'] is List;
+}
 
 /// The smallest leaf of each asset the operator serves (`info`'s `assets`), in atoms;
 /// an asset with no smallest leaf published is left out (nothing of it boards now).
