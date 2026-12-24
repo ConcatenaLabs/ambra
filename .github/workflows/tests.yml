@@ -79,3 +79,7 @@ jobs:
           AMBRA_CORE_LIB: ${{ github.workspace }}/ambra/ambra_core/target/debug/libambra_core.so
           FAUCET_DIR: ${{ github.workspace }}/sequentia-faucet
         run: flutter test test/
+      # --aot-only runs flutter assemble in /tmp/ambra-release-build (no Android SDK/NDK or Rust cross-compile).
+      - name: release libapp.so home-path check
+        working-directory: ambra
+        run: scripts/build-release-apk.sh --aot-only --abis arm64-v8a
