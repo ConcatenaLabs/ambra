@@ -3785,12 +3785,18 @@ class _BottomBar extends StatelessWidget {
 
 /// Builds the production balance rows with supplied holdings, without opening services.
 @visibleForTesting
-Widget balanceRowsForTest({required core.AssetBalance asset, required BigInt total, required BigInt arriving}) {
+Widget balanceRowsForTest({
+  required core.AssetBalance asset,
+  required BigInt total,
+  required BigInt arriving,
+  BigInt? redoing,
+  BigInt? keptSafe,
+}) {
   final dev = DevMode.instance.on;
   return Column(children: [
     _BtcRow(sats: total.toString(), onchainSats: BigInt.zero, lightningSats: BigInt.zero,
         arrivingSats: arriving, dev: dev),
-    _AssetRow(balance: asset, dev: dev, arriving: arriving,
+    _AssetRow(balance: asset, dev: dev, arriving: arriving, redoing: redoing, keptSafe: keptSafe,
         moving: LightningToArk.instance.movingAssets[asset.assetId], frozen: BigInt.one),
   ]);
 }

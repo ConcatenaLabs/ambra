@@ -55,6 +55,9 @@ Future<core.BtcBalance> Function()? sendBtcSyncForTest;
 /// The wallet's own Lightning channels, read with [sendSyncForTest].
 @visibleForTesting
 List<Map>? sendLnChannelsForTest;
+/// Fee rates used with [sendSyncForTest].
+@visibleForTesting
+Map<String, BigInt>? sendFeeRatesForTest;
 
 class SendTab extends StatefulWidget {
   const SendTab({super.key, this.isActive = false});
@@ -467,6 +470,10 @@ class _SendTabState extends State<SendTab> {
           _balances = s.balances;
           _lnChannels = sendLnChannelsForTest ?? _lnChannels;
           _largestCoins = largestCoinsOf(s);
+          if (sendFeeRatesForTest != null) {
+            _feeRates = sendFeeRatesForTest!;
+            if (!_feeManual) _feeAsset = _defaultFeeFor(_assetId);
+          }
           _loading = false;
         });
         return;

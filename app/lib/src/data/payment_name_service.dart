@@ -254,6 +254,9 @@ class PaymentNameService extends ChangeNotifier {
   /// A code for the stock at address [index]: the address there, an address of the Bitcoin ark
   /// and a new receive request. None while the wallet can't hold coins with the operator yet: such
   /// a code could not be paid in seconds.
+  @visibleForTesting
+  Future<String?> stockCodeForTest(int index) => _stockCode(index);
+
   Future<String?> _stockCode(int index) async {
     if (!LeafService.instance.open) return null;
     final m = await WalletRepository.instance.readMnemonic();
