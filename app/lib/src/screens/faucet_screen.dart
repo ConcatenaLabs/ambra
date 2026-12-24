@@ -141,7 +141,7 @@ class _FaucetScreenState extends State<FaucetScreen> {
         // whole sync). A faucet busy with other requests says so, and is not asked for the address
         // instead; any other refusal is paid to the address, in the same tap.
         try {
-          final since = DateTime.now();
+          final since = LeafService.instance.now();
           final code = await LeafService.instance.receiveCode();
           if (code == null) throw Exception('no receive code');
           final r = await ApiClient.faucetLeaf(code, asset: asset, wallet: _wallet);

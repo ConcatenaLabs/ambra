@@ -740,26 +740,37 @@ class LeafService extends ChangeNotifier {
   /// The last automatic board's refusal, for developer mode's eyes.
   LeafRefusal? autoBoardError;
 
+  /// Clock used for scheduling and rate limits; tests may replace it.
+  @visibleForTesting
+  static DateTime Function() debugNow = DateTime.now;
+  DateTime _now() => debugNow();
+
+  /// Current time on the service's clock (used by callers passing `since` to [takeIn]).
+  DateTime now() => _now();
+
   /// Something a person asked for just ran (a payment, a trade, an on-chain send): the
   /// wallet's own upkeep keeps off the coins for [boardQuiet].
-  void personActed() => _personAt = DateTime.now();
+  void personActed() => _personAt = _now();
 
   /// Coins the wallet moved out of the Ark for something a person asked for (a confidential
   /// payment, a stake, a pool's membership, a mix; on_chain_need.dart) are left on the chain for
   /// [d]: the wallet's own boarding would otherwise put them back before they are used.
   void keepOnChain(Duration d) {
-    final until = DateTime.now().add(d);
+    final until = _now().add(d);
     if (_keepUntil == null || until.isAfter(_keepUntil!)) _keepUntil = until;
   }
 
   DateTime? _keepUntil;
-  bool get _keptOnChain => _keepUntil != null && DateTime.now().isBefore(_keepUntil!);
+  bool get _keptOnChain => _keepUntil != null && _now().isBefore(_keepUntil!);
+
+  @visibleForTesting
+  DateTime? get keepUntilForTest => _keepUntil;
 
   /// Whether something a person asked for runs now or ran within [boardQuiet]: the
   /// wallet's own upkeep (a board, here or on the Bitcoin side) waits.
   bool get personBusy {
     final at = _personAt;
-    return _asking > 0 || (at != null && DateTime.now().difference(at) < boardQuiet);
+    return _asking > 0 || (at != null && _now().difference(at) < boardQuiet);
   }
 
   /// User mode: a wallet that holds no leaf wallet joins the default node's operator by
@@ -833,10 +844,10 @@ class LeafService extends ChangeNotifier {
     // and a coin paid to the address since would wait for an unrelated sync to be boarded.
     final handed = await _coverReceiveKeys() > 0;
     final readAt = _boardReadAt;
-    if (handed || readAt == null || DateTime.now().difference(readAt) >= boardRead) {
+    if (handed || readAt == null || _now().difference(readAt) >= boardRead) {
       try {
         await _readBalance();
-        _boardReadAt = DateTime.now();
+        _boardReadAt = _now();
       } catch (_) {}
     }
     if (generation != _gen || _boarding || !open) return;
@@ -853,7 +864,7 @@ class LeafService extends ChangeNotifier {
         final min = served[asset];
         if (min == null || held <= min) continue;
         final refused = _boardRefused[asset];
-        if (refused != null && DateTime.now().difference(refused) < boardBackoff) continue;
+        if (refused != null && _now().difference(refused) < boardBackoff) continue;
         if (_asking > 0) break;
         try {
           final done = await boardAll(_runKeepingBoards, asset: asset, held: held, min: min, stop: () => _asking > 0 || generation != _gen);
@@ -864,13 +875,13 @@ class LeafService extends ChangeNotifier {
           final amount = done.$1, fee = done.$2;
           boarded = true;
           boardsMade++;
-          _boardSpent[asset] = (spent: amount + fee, below: held - amount - fee, at: DateTime.now());
+          _boardSpent[asset] = (spent: amount + fee, below: held - amount - fee, at: _now());
           _boardRefused.remove(asset);
           autoBoardError = null;
           debugPrint('[leaves] boarded $amount of ${asset.substring(0, 8)} (fee $fee)');
         } catch (err) {
           autoBoardError = LeafRefusal.of(err);
-          _boardRefused[asset] = DateTime.now();
+          _boardRefused[asset] = _now();
           debugPrint('[leaves] board of ${asset.substring(0, 8)} refused, again in ${boardBackoff.inMinutes} min: ${autoBoardError!.message}');
         }
       }
@@ -991,7 +1002,7 @@ class LeafService extends ChangeNotifier {
   BigInt onchainLessBoards(String asset, BigInt onchain, {DateTime? readFrom}) {
     final b = _boardSpent[asset];
     if (b == null) return onchain;
-    if (DateTime.now().difference(b.at) > const Duration(minutes: 30) || (readFrom != null && readFrom.isAfter(b.at))) {
+    if (_now().difference(b.at) > const Duration(minutes: 30) || (readFrom != null && readFrom.isAfter(b.at))) {
       _boardSpent.remove(asset);
       return onchain;
     }
@@ -1185,7 +1196,7 @@ class LeafService extends ChangeNotifier {
   Future<String?> receiveCode() async {
     if (!open) return null;
     // A code handed out is when a person waits for a payment: channels are read fast.
-    _usedAt = DateTime.now();
+    _usedAt = _now();
     try {
       // Default mode's code names no channel: the wallet keeps its money in coins ([receiveArgs]).
       // A person waits for the code: before the wallet's own upkeep.
@@ -1762,7 +1773,7 @@ class LeafService extends ChangeNotifier {
   /// with its asset and when: for [takeIn].
   final List<(String, DateTime)> _arrived = [];
   void _noteArrived(Map a) {
-    _arrived.add(('${a['asset'] ?? ''}'.toLowerCase(), DateTime.now()));
+    _arrived.add(('${a['asset'] ?? ''}'.toLowerCase(), _now()));
     if (_arrived.length > 50) _arrived.removeAt(0);
   }
 
@@ -1803,6 +1814,7 @@ class LeafService extends ChangeNotifier {
         came: () => arrivedSince(asset, since),
         within: within,
         every: takeInEvery,
+        now: _now,
         read: () async {
           final mb = await run('mailbox', const {}, LeafPriority.waiting);
           for (final a in arrivals(mb)) {
@@ -1855,7 +1867,7 @@ class LeafService extends ChangeNotifier {
 
   /// Holds the channel reads for [d] (zero lets them go on): while a person reviews a payment the
   /// wallet is about to make, so the payment never waits behind one.
-  void holdReads(Duration d) => _holdUntil = d > Duration.zero ? DateTime.now().add(d) : null;
+  void holdReads(Duration d) => _holdUntil = d > Duration.zero ? _now().add(d) : null;
 
   /// Whether the app is in view: in front, or in view behind a system sheet (`inactive`).
   bool get _inForeground {
@@ -1866,7 +1878,7 @@ class LeafService extends ChangeNotifier {
   Duration _channelPace() {
     final used = [_personAt, _openedAt, _usedAt, _channelIn].whereType<DateTime>().fold<DateTime?>(
         null, (a, b) => a == null || b.isAfter(a) ? b : a);
-    if (!_inForeground || used == null || DateTime.now().difference(used) > channelFastFor) return channelIdle;
+    if (!_inForeground || used == null || _now().difference(used) > channelFastFor) return channelIdle;
     return channelPoll;
   }
 
@@ -1894,9 +1906,9 @@ class LeafService extends ChangeNotifier {
       final hold = _holdUntil;
       final live = channels.any((c) => c is Map && c['coin_state'] == 'live');
       if (live && open && !DevMode.instance.on && _asking == 0 && !_chanReading &&
-          !(hold != null && DateTime.now().isBefore(hold))) {
+          !(hold != null && _now().isBefore(hold))) {
         _chanReading = true;
-        _chanReadAt = DateTime.now();
+        _chanReadAt = _now();
         try {
           final before = channels;
           final after = await run('channel_sync');
@@ -1909,7 +1921,7 @@ class LeafService extends ChangeNotifier {
           }
           final came = channelArrivals(before, channels);
           if (came.isNotEmpty) {
-            _channelIn = DateTime.now();
+            _channelIn = _now();
             try {
               await _readBalance();
             } catch (_) {}
@@ -1955,19 +1967,19 @@ class LeafService extends ChangeNotifier {
   }
 
   Future<dynamic> _mailboxRead() async {
-    final t0 = DateTime.now();
+    final t0 = _now();
     _mailReadAt = t0;
     try {
       return await run('mailbox');
     } finally {
-      _mailReadEnd = DateTime.now();
+      _mailReadEnd = _now();
       _mailCostMs = _mailReadEnd!.difference(t0).inMilliseconds;
     }
   }
 
   Future<void> _readsBetween() async {
     if (!open || DevMode.instance.on || _asking > 0) return;
-    final now = DateTime.now();
+    final now = _now();
     if (_mailDue(now)) {
       try {
         final got = arrivals(await _mailboxRead());
@@ -1985,7 +1997,7 @@ class LeafService extends ChangeNotifier {
       } catch (_) {}
     }
     final ch = _chanReadAt;
-    if (ch == null || DateTime.now().difference(ch) >= _channelPace()) await _readChannelsNow();
+    if (ch == null || _now().difference(ch) >= _channelPace()) await _readChannelsNow();
   }
 
   /// The channels as the wallet holds them; when those a payer can pay change, Receive's code is
@@ -2084,11 +2096,12 @@ class LeafService extends ChangeNotifier {
         args,
         run: (c, a) => pinned(c, a, person ? LeafPriority.user : LeafPriority.waiting),
         waits: (c, a) => pinned(c, a, LeafPriority.waiting),
+        now: _now,
         cancelled: cancelled,
         synced: (v) async {
           // A sync of a wallet closed meanwhile: nothing of it is the next wallet's.
           if (generation != _gen) return;
-          lastSync = DateTime.now();
+          lastSync = _now();
           _mailReadAt = lastSync;
           _mailReadEnd = lastSync;
           noteUnreachable(unreachableOf(v, 'sync'));
@@ -2448,7 +2461,7 @@ class LeafService extends ChangeNotifier {
     }
     noteUnreachable(unreachableOf(r, 'sync'));
     _heldFor = null;
-    lastSync = DateTime.now();
+    lastSync = _now();
     _mailReadAt = lastSync;
     _mailReadEnd = lastSync;
     await _syncArrivals(gen, r);
@@ -2481,9 +2494,9 @@ class LeafService extends ChangeNotifier {
     final gen = _gen;
     final last = _caredThisRun ? (lastCareAt ?? await careClock()) : null;
     if (gen != _gen) return;
-    if (!force && !careDue(last, DateTime.now())) return;
+    if (!force && !careDue(last, _now())) return;
     _caredThisRun = true;
-    final at = DateTime.now();
+    final at = _now();
     try {
       final dev = DevMode.instance.on;
       final args = careArgs(await scanNext(), channels: dev);
@@ -2550,7 +2563,7 @@ class LeafService extends ChangeNotifier {
   Future<void> readClaims({bool force = false}) async {
     if (!open || _readingClaims) return;
     final at = claimsAt;
-    if (!force && at != null && DateTime.now().difference(at) < kClaimsEvery) return;
+    if (!force && at != null && _now().difference(at) < kClaimsEvery) return;
     final gen = _gen;
     _readingClaims = true;
     try {
@@ -2559,7 +2572,7 @@ class LeafService extends ChangeNotifier {
       final c = await run('claims', args);
       if (gen != _gen) return;
       claims = c is List ? c : const [];
-      claimsAt = DateTime.now();
+      claimsAt = _now();
       claimsError = null;
       await _keepClaims();
       if (gen != _gen) return;
@@ -2834,6 +2847,21 @@ class LeafService extends ChangeNotifier {
     _mailReadAt = null;
     _mailReadEnd = null;
     _mailCostMs = 0;
+    _chanReadAt = null;
+    _holdUntil = null;
+    _boardReadAt = null;
+    _boardRefused.clear();
+    _boardSpent.clear();
+    _arrived.clear();
+    _keepUntil = null;
+    _personAt = null;
+    _usedAt = null;
+    _openedAt = null;
+    _channelIn = null;
+    _caredThisRun = false;
+    lastCareAt = null;
+    claimsAt = null;
+    lastSync = null;
   }
 
   void _plan(Duration d) {
@@ -2877,7 +2905,7 @@ class LeafService extends ChangeNotifier {
         debugPrint('[leaves] sync for the catch-up: ${catchUp?.pending.length} coin(s) of the phrase waited for');
         await syncNow(by: 'catch-up', args: const {'deposits': false});
         if (gen != _gen) return;
-      } else if ((_inForeground ? requestWaits(s) : freshRequestWaits(s, DateTime.now())) && _mailDue(DateTime.now())) {
+      } else if ((_inForeground ? requestWaits(s) : freshRequestWaits(s, _now())) && _mailDue(_now())) {
         final mb = await _mailboxRead();
         if (gen != _gen) return;
         for (final a in arrivals(mb)) {
@@ -3532,6 +3560,7 @@ Future<Map<String, dynamic>> leafBackgroundPass(
   @visibleForTesting Future<String?> Function()? readPhrase,
   @visibleForTesting Future<List<String>> Function()? readNames,
   @visibleForTesting Future<bool> Function()? hasWalletMarker,
+  @visibleForTesting Future<String> Function()? dataDir,
 }) async {
   // On Android the job's engine holds a read-only handle on the store. Not ready (the import runs), no
   // store yet, a store that does not open, a phrase that waits for the person's pick: each is "try again
@@ -3571,7 +3600,7 @@ Future<Map<String, dynamic>> leafBackgroundPass(
   }
   if (m == null && walletExists) return {'ok': false, 'wake_in': 3600, 'summary': 'no current phrase; one is kept on this phone'};
   if (m == null) return {'ok': true, 'wake_in': null, 'summary': 'no wallet'};
-  final dir = await LeafService.dataDir();
+  final dir = await (dataDir ?? LeafService.dataDir)();
   // Care rides along when it is due, on the clock the app keeps too.
   final now = DateTime.now();
   // The wallet's mode decides whether care keeps channels (developer mode) or none (default mode).

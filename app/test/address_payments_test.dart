@@ -6,18 +6,34 @@
 // never ends when a pass comes due during another sync (the board RX1 waited 25 min for).
 //
 //   cd app && flutter test test/address_payments_test.dart
-import 'dart:io';
+import 'dart:convert';
 
 import 'package:ambra/src/data/address_payments.dart';
 import 'package:ambra/src/data/default_words.dart';
+import 'package:ambra/src/data/dev_mode.dart';
 import 'package:ambra/src/data/leaf_service.dart';
+import 'package:ambra/src/data/lightning_to_ark.dart';
 import 'package:ambra/src/data/wallet_cache.dart';
+import 'package:ambra/src/rust/api.dart' as core;
+import 'package:ambra/src/rust/frb_generated.dart';
 import 'package:ambra/src/screens/history_screen.dart' show paymentRowForTest;
-import 'package:ambra/src/screens/send_screen.dart' show chainReviewSheetForTest;
-import 'package:ambra/src/screens/shell.dart' show PaymentEndsCard;
+import 'package:ambra/src/screens/send_screen.dart' show SendTab, chainReviewSheetForTest, sendSyncForTest;
+import 'package:ambra/src/screens/shell.dart' show PaymentEndsCard, balanceRowsForTest;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+class _AddressPayCore implements RustLibApi {
+  @override
+  dynamic noSuchMethod(Invocation i) {
+    if (i.memberName == #crateApiLeavesLeavesWakeIn) return null;
+    if (i.memberName == #crateApiArkBtcArkKindOf) return 'onchain';
+    if (i.memberName == #crateApiIsConflictRefusal) return false;
+    throw StateError('Unexpected core call: ${i.memberName}');
+  }
+}
 
 const asset = '4dfe69c334a9cdf4005ddf3889bba1bc397703fa8da669254877f3209caf7c8f';
 const addr = 'tb1q68apqvgwpsnewuwvtjy2xra4g3phq23quqzedu';
@@ -30,7 +46,17 @@ Future<void> asked({String? stage = 'pending', String atoms = '100000000', Strin
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  setUp(() => SharedPreferences.setMockInitialValues({}));
+  setUpAll(() {
+    RustLib.initMock(api: _AddressPayCore());
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('ambra/leaves'),
+      (_) async => null,
+    );
+  });
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+  });
 
   test('only unlocking and paid are made; waiting, in_round and anything unknown are not', () {
     expect(offboardStage('waiting'), 'pending');
@@ -84,11 +110,112 @@ void main() {
     expect(DefaultWords.rowNotMadeSub, 'Nothing left your wallet.');
     expect(DefaultWords.rowNotArrived, 'Did not arrive');
     expect(DefaultWords.newsOk, 'OK');
-    // The send screen never says "Sent" for a payment to an address before the follow says made.
-    final src = File('lib/src/screens/send_screen.dart').readAsStringSync();
-    final body = src.substring(src.indexOf('Future<void> _reviewOffboard('), src.indexOf('Future<bool> _maybeArkBtc('));
-    expect(body.contains('DefaultWords.sentThen('), isFalse);
-    expect(RegExp(r"if \(stage == 'made'\) \{\s*sending\.close\(\);\s*messenger\.showSnackBar\(ambraSnack\(DefaultWords\.sentMade\(").hasMatch(body), isTrue);
+  });
+
+  testWidgets('Send shows "Sending" for an offboard payment and only says "Sent" once follow reports made', (t) async {
+    await DevMode.instance.loadFor('offboard-follow-wallet');
+    await DevMode.instance.set(false);
+    final l = LeafService.instance;
+    final oldOpen = l.open, oldJoined = l.joined, oldInfo = l.info, oldBalance = l.balance;
+    var offboardState = 'waiting';
+    var offboardsPolls = 0;
+    l.open = true;
+    l.joined = true;
+    l.info = {
+      'operator': 'op',
+      'genesis_hash': 'gen',
+      'server_info': {
+        'fills': {'round_interval_seconds': 60, 'block_seconds': 60},
+      },
+    };
+    l.balance = {
+      'arca': {
+        asset: {'live': '500000000'},
+      },
+    };
+    LeafService.debugLibrary = (cmd, raw) async {
+      Object answer = {};
+      switch (cmd) {
+        case 'offboard_quote':
+          answer = {
+            'fee': {'asset': asset, 'amount': '0'},
+            'round_within_seconds': 60,
+          };
+        case 'offboard':
+          answer = {'offboard': id, 'state': 'waiting'};
+        case 'offboards':
+          offboardsPolls++;
+          answer = [
+            {'offboard': id, 'address': addr, 'asset': asset, 'amount': '100000000', 'state': offboardState},
+          ];
+        case 'sync':
+          answer = {'mailbox': {'accepted': []}};
+        case 'balance':
+          answer = l.balance!;
+        case 'coins':
+        case 'participations':
+        case 'channels':
+        case 'claims':
+          answer = [];
+        case 'schedule':
+          answer = {'now': 1000, 'due': false};
+        case 'care':
+        case 'plans':
+        case 'bond':
+        case 'watch_bond':
+          answer = {};
+        case 'info':
+          answer = l.info!;
+      }
+      return jsonEncode({'result': answer});
+    };
+    sendSyncForTest = () async => core.WalletSync(tipHeight: 1, tipHash: '', nextIndex: 0, balances: [], largestCoins: []);
+    addTearDown(() async {
+      LeafService.debugLibrary = null;
+      sendSyncForTest = null;
+      l.open = oldOpen;
+      l.joined = oldJoined;
+      l.info = oldInfo;
+      l.balance = oldBalance;
+      l.resetReadsForTest();
+      await DevMode.instance.load();
+    });
+
+    await t.pumpWidget(const MaterialApp(home: Scaffold(body: SendTab(isActive: true))));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('send-asset-picker')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('OILX').last);
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField).at(0), addr);
+    await t.enterText(find.byType(TextField).at(1), '1');
+    await t.ensureVisible(find.byKey(const Key('send-review')));
+    await t.tap(find.byKey(const Key('send-review')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('send-offboard-confirm')));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 200));
+
+    // Before the follow reports made, the screen shows "Sending" and never "Sent".
+    expect(find.byKey(const Key('send-offboard-sending')), findsOneWidget);
+    expect(find.text(DefaultWords.sendingLater('1', 'OILX')), findsOneWidget);
+    expect(find.textContaining('Sent 1 OILX'), findsNothing);
+
+    // One follow poll while still waiting keeps "Sending" and never says "Sent".
+    await t.pump(const Duration(seconds: 5));
+    await t.pumpAndSettle();
+    expect(offboardsPolls, 1);
+    expect(find.byKey(const Key('send-offboard-sending')), findsOneWidget);
+    expect(find.textContaining('Sent 1 OILX'), findsNothing);
+
+    // Once follow reports unlocking (made), "Sending" closes and "Sent" appears.
+    offboardState = 'unlocking';
+    await t.pump(const Duration(seconds: 5));
+    await t.pumpAndSettle();
+    expect(offboardsPolls, 2);
+    expect(find.byKey(const Key('send-offboard-sending')), findsNothing);
+    expect(find.text(DefaultWords.sentMade('1', 'OILX', 15)), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
   });
 
   test('what is still arriving is said with when, never as not enough (web#607)', () async {
@@ -146,21 +273,78 @@ void main() {
     expect(find.text('Confirm payment'), findsOneWidget);
   });
 
-  test('the lines under a figure that say part of it is on its way are developer mode\'s (ambra#239)', () {
-    final src = File('lib/src/screens/shell.dart').readAsStringSync();
-    for (final cond in [
-      'if (widget.dev && (widget.moving ?? BigInt.zero) > BigInt.zero)',
-      'if (widget.dev && _arrivingOnly > BigInt.zero)',
-      'if (widget.dev && _redoing > BigInt.zero)',
-      'if (widget.dev && (widget.keptSafe ?? BigInt.zero) > BigInt.zero)',
+  testWidgets('the lines under a figure that say part of it is on its way are developer mode\'s (ambra#239)', (t) async {
+    await DevMode.instance.loadFor('under-figure-lines-wallet');
+    final moves = LightningToArk.instance;
+    final one = BigInt.from(100000000);
+    final two = BigInt.from(200000000);
+    moves.moving = one;
+    moves.movingAssets = {asset: one};
+    addTearDown(() async {
+      moves.moving = null;
+      moves.movingAssets = const {};
+      await DevMode.instance.load();
+    });
+
+    Future<void> pumpRows({required bool dev}) async {
+      await DevMode.instance.set(dev);
+      await t.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: balanceRowsForTest(
+              asset: core.AssetBalance(assetId: asset, atoms: '500000000'),
+              total: BigInt.from(500000000),
+              arriving: two,
+              redoing: one,
+              keptSafe: one,
+            ),
+          ),
+        ),
+      ));
+      await t.pump();
+    }
+
+    // Default mode: none of the transit/status lines show under asset or BTC rows.
+    await pumpRows(dev: false);
+    for (final key in ['moving-OILX', 'arriving-OILX', 'redoing-OILX', 'kept-safe-OILX', 'moving-BTC', 'arriving-BTC']) {
+      expect(find.byKey(Key(key)), findsNothing, reason: 'default mode must hide $key');
+    }
+    for (final line in [
+      DefaultWords.moving('1', 'OILX'),
+      DefaultWords.arriving('1', 'OILX'),
+      DefaultWords.redoing('1', 'OILX'),
+      DefaultWords.keptSafe('1', 'OILX'),
+      DefaultWords.moving('1', 'BTC'),
+      DefaultWords.arriving('2', 'BTC'),
     ]) {
-      expect(src.contains(cond), isTrue, reason: cond);
+      expect(find.text(line), findsNothing, reason: 'default mode must not render "$line"');
     }
-    for (final old in ['if (!widget.dev && _arrivingOnly', 'if (!widget.dev && _redoing', 'if (!widget.dev && (widget.moving', 'if (!widget.dev && (widget.keptSafe']) {
-      expect(src.contains(old), isFalse, reason: old);
-    }
-    // BTC's row: the same.
-    expect(src.contains('if (widget.dev)\n        ListenableBuilder(\n          listenable: LightningToArk.instance,'), isTrue);
+    moves.moving = null;
+    await pumpRows(dev: false);
+    expect(find.byKey(const Key('arriving-BTC')), findsNothing);
+    expect(find.text(DefaultWords.arriving('2', 'BTC')), findsNothing);
+
+    // Developer mode: all four asset lines and BTC's moving/arriving lines appear.
+    moves.moving = one;
+    await pumpRows(dev: true);
+    expect(find.byKey(const Key('moving-OILX')), findsOneWidget);
+    expect(find.byKey(const Key('arriving-OILX')), findsOneWidget);
+    expect(find.byKey(const Key('redoing-OILX')), findsOneWidget);
+    expect(find.byKey(const Key('kept-safe-OILX')), findsOneWidget);
+    expect(find.byKey(const Key('moving-BTC')), findsOneWidget);
+    expect(find.text(DefaultWords.moving('1', 'OILX')), findsOneWidget);
+    expect(find.text(DefaultWords.arriving('1', 'OILX')), findsOneWidget);
+    expect(find.text(DefaultWords.redoing('1', 'OILX')), findsOneWidget);
+    expect(find.text(DefaultWords.keptSafe('1', 'OILX')), findsOneWidget);
+    expect(find.text(DefaultWords.moving('1', 'BTC')), findsOneWidget);
+
+    // Clearing BTC moving switches the developer BTC row to arriving.
+    moves.moving = null;
+    await pumpRows(dev: true);
+    expect(find.byKey(const Key('moving-BTC')), findsNothing);
+    expect(find.byKey(const Key('arriving-BTC')), findsOneWidget);
+    expect(find.text(DefaultWords.arriving('2', 'BTC')), findsOneWidget);
+    await t.pumpWidget(const SizedBox.shrink());
   });
 
   test('a pass that comes due while another sync runs waits for it, never ends the schedule', () async {

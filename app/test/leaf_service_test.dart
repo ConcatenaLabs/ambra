@@ -1,9 +1,46 @@
-import 'dart:io';
+import 'dart:async';
+import 'dart:convert';
 
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:ambra/src/data/dev_mode.dart';
 import 'package:ambra/src/data/leaf_service.dart';
+import 'package:ambra/src/data/payment_name_service.dart';
 import 'package:ambra/src/data/user_trade.dart' show forbiddenIn, admittedSources, admittedReceives;
+import 'package:ambra/src/rust/api.dart' as core;
+import 'package:ambra/src/rust/frb_generated.dart';
+
+class _LeafServiceCore implements RustLibApi {
+  String? lastJobCareJson;
+  int jobCalls = 0;
+
+  @override
+  dynamic noSuchMethod(Invocation i) {
+    final a = i.namedArguments;
+    switch (i.memberName) {
+      case #crateApiReceiveAddressAt:
+        final idx = a[#index] as int;
+        return Future.value(core.AddressInfo(address: 'tb1qstock$idx', index: idx));
+      case #crateApiLeavesLeavesJob:
+        jobCalls++;
+        lastJobCareJson = a[#careJson] as String;
+        return Future.value(jsonEncode({
+          'joined': true,
+          'arrived': const [],
+          'closed': {'closed': ['ch1']},
+          'schedule': {'now': 1000, 'next_sync_at': 2000},
+          'wake_in': 600,
+          'care': const {},
+        }));
+      case #crateApiLeavesLeavesWakeIn:
+        return null;
+    }
+    throw StateError('Unexpected core call: ${i.memberName}');
+  }
+}
 
 class _FrbLike {
   _FrbLike(this.message);
@@ -11,6 +48,16 @@ class _FrbLike {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final fakeCore = _LeafServiceCore();
+  setUpAll(() {
+    RustLib.initMock(api: fakeCore);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('ambra/leaves'),
+      (_) async => null,
+    );
+  });
+
   test('of what is arriving, the coins a Bitcoin reorganisation took back are counted apart', () {
     final coins = [
       {'asset': 'a', 'value': '700', 'state': 'pending', 'redoing': true},
@@ -116,38 +163,188 @@ void main() {
         reason: 'the library\'s own planning reach, and the wallet\'s channels cared for');
   });
 
-  // The reliability run of 2026-11-18: Ambra mobile held channels in five assets in default mode,
-  // and a payment of 1 USDX found 1 USDX of live coins and waited 97 s for a round. Default mode
-  // keeps its money in coins (the web wallet's contract): no channel opened, each held one closed.
-  // Review RV93 F1 / KR97 A1: the contract's "names none in its receive code". The library names
-  // every usable channel unless `receive` is asked with channels false (web main's receiveArgs).
-  // The reviewer's source test, its call form matched to receiveArgs; the name stock's codes too.
-  test('F1: default mode asks receive with channels false, for the code and the name stock', () {
+  // Default mode keeps its money in coins: no channel named in receive codes or name-stock codes,
+  // and receiveCode runs at user priority ahead of queued upkeep.
+  test('default mode asks receive with channels false, for the code and the name stock', () async {
     expect(receiveArgs(false), {'channels': false});
     expect(receiveArgs(true), isEmpty);
-    final src = File('lib/src/data/leaf_service.dart').readAsStringSync();
-    final i = src.indexOf('Future<String?> receiveCode()');
-    final body = src.substring(i, src.indexOf('\n  }\n', i));
-    // A person waits for the code, so it is asked as their command (LeafPriority.user).
-    expect(body, contains("run('receive', receiveArgs(DevMode.instance.on), LeafPriority.user)"),
-        reason: 'receiveCode asks the library for a code naming no channel in default mode');
-    final stock = File('lib/src/data/payment_name_service.dart').readAsStringSync();
-    final j = stock.indexOf('Future<String?> _stockCode(');
-    expect(stock.substring(j, stock.indexOf('\n  }\n', j)), contains("run('receive', receiveArgs(DevMode.instance.on))"));
+
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({
+      'ambra.mnemonic': 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about',
+    });
+    await DevMode.instance.loadFor('receive-args-wallet');
+
+    final l = LeafService.instance;
+    final oldOpen = l.open;
+    l.open = true;
+
+    final calls = <({String cmd, Map<String, dynamic> args})>[];
+    Completer<void>? gate;
+    LeafService.debugLibrary = (cmd, raw) async {
+      final args = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+      calls.add((cmd: cmd, args: args));
+      if (cmd == 'balance' && gate != null) {
+        await gate.future;
+      }
+      if (cmd == 'receive') {
+        return jsonEncode({'result': {'request': 'req-${args['channels'] ?? 'default'}'}});
+      }
+      return jsonEncode({'result': {}});
+    };
+    addTearDown(() async {
+      LeafService.debugLibrary = null;
+      l.open = oldOpen;
+      l.resetReadsForTest();
+      await DevMode.instance.load();
+    });
+
+    // Default mode: receiveCode passes channels: false AND jumps ahead of BOTH waiting and upkeep commands (LeafPriority.user).
+    await DevMode.instance.set(false);
+    gate = Completer<void>();
+    final blocker = l.run('balance');
+    final queuedWaiting = l.run('schedule', const {}, LeafPriority.waiting);
+    final queuedUpkeep = l.run('coins');
+    final codeF = l.receiveCode();
+    gate.complete();
+    gate = null;
+    await blocker;
+    final codeDefault = await codeF;
+    await queuedWaiting;
+    await queuedUpkeep;
+    expect(codeDefault, 'req-false');
+    expect(calls.map((c) => c.cmd).toList(), ['balance', 'receive', 'schedule', 'coins'],
+        reason: 'receiveCode must run at LeafPriority.user ahead of both waiting and upkeep commands');
+    expect(calls[1].args, {'channels': false});
+
+    // Developer mode: receiveCode passes empty args (channels allowed).
+    calls.clear();
+    await DevMode.instance.set(true);
+    expect(await l.receiveCode(), 'req-default');
+    expect(calls.single.cmd, 'receive');
+    expect(calls.single.args, isEmpty);
+
+    // Name stock codes follow the same default-vs-developer receiveArgs rule.
+    calls.clear();
+    await DevMode.instance.set(false);
+    final stockDefault = await PaymentNameService.instance.stockCodeForTest(3);
+    expect(stockDefault, isNotNull);
+    expect(stockDefault, contains('req-false'));
+    expect(calls.single.cmd, 'receive');
+    expect(calls.single.args, {'channels': false});
+
+    calls.clear();
+    await DevMode.instance.set(true);
+    final stockDev = await PaymentNameService.instance.stockCodeForTest(4);
+    expect(stockDev, isNotNull);
+    expect(stockDev, contains('req-default'));
+    expect(calls.single.cmd, 'receive');
+    expect(calls.single.args, isEmpty);
   });
 
-  // Review KR97 A2: the closed-app job closes the channels default mode still holds, as the app's
-  // foreground care does (ambra_core leaves.rs background_sync; its own test covers the commands).
-  test('A2: the closed-app job closes channels after default mode\'s care', () {
-    final rs = File('../ambra_core/src/leaves.rs').readAsStringSync();
-    final i = rs.indexOf('pub fn background_sync(');
-    final body = rs.substring(i, rs.indexOf('\n    }\n', i));
-    expect(body, contains('care.is_some_and(default_mode_care)'));
-    expect(body, contains('close_channels('));
-    final dart = File('lib/src/data/leaf_service.dart').readAsStringSync();
-    expect(dart, contains('careArgs(await LeafService.scanNext(), channels: DevMode.instance.on)'),
-        reason: 'the job\'s care is default mode\'s in default mode');
-    expect(careArgs(7, channels: false)['channels'], false);
+  // The closed-app job passes default mode's care args (channels: false) when care is due,
+  // and foreground care closes live channels in default mode only.
+  test('the closed-app job passes default mode care args and foreground care closes live channels', () async {
+    const phrase = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
+    SharedPreferences.setMockInitialValues({'ambra.leaves.scan_next': 7});
+    FlutterSecureStorage.setMockInitialValues({'ambra.mnemonic': phrase});
+    await DevMode.instance.loadFor(phrase);
+    await DevMode.instance.set(false);
+    fakeCore.lastJobCareJson = null;
+    fakeCore.jobCalls = 0;
+
+    final l = LeafService.instance;
+    addTearDown(() async {
+      LeafService.debugLibrary = null;
+      l.open = false;
+      await l.forget();
+      l.channels = const [];
+      l.resetReadsForTest();
+      await DevMode.instance.load();
+    });
+
+    // Default mode background job: careJson carries channels: false and scan: 27, and summary reports closed channels.
+    const host = MethodChannel('ambra/leaves');
+    final rDefault = await leafBackgroundPass(
+      host,
+      isAndroid: true,
+      readPhrase: () async => phrase,
+      dataDir: () async => '/tmp',
+    );
+    expect(fakeCore.jobCalls, 1);
+    expect(jsonDecode(fakeCore.lastJobCareJson!), {'channels': false, 'scan': 27});
+    expect(rDefault['summary'], contains('1 channel(s) closing'));
+
+    // Immediately running again (care not due): careJson is empty.
+    await leafBackgroundPass(
+      host,
+      isAndroid: true,
+      readPhrase: () async => phrase,
+      dataDir: () async => '/tmp',
+    );
+    expect(fakeCore.lastJobCareJson, '');
+
+    // Developer mode background job (after clearing care clock): careJson carries channels: true.
+    await LeafService.forgetCare(channel: host);
+    SharedPreferences.setMockInitialValues({'ambra.leaves.scan_next': 7});
+    await DevMode.instance.loadFor(phrase);
+    await DevMode.instance.set(true);
+    await leafBackgroundPass(
+      host,
+      isAndroid: true,
+      readPhrase: () async => phrase,
+      dataDir: () async => '/tmp',
+    );
+    expect(jsonDecode(fakeCore.lastJobCareJson!), {'channels': true, 'scan': 27});
+
+    // Foreground careIfDue in default mode runs care with channels: false AND closes live channels.
+    final cmds = <({String cmd, Map<String, dynamic> args})>[];
+    l.open = true;
+    l.resetReadsForTest();
+    LeafService.debugLibrary = (cmd, raw) async {
+      final args = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+      cmds.add((cmd: cmd, args: args));
+      Object answer = {};
+      switch (cmd) {
+        case 'care':
+          answer = {'claims': [], 'cancelled': [], 'planned': [], 'refreshing': []};
+        case 'channels':
+          answer = [{'leaf_id': 'ch1', 'coin_state': 'live'}];
+        case 'coins':
+          answer = [{'leaf_id': 'ch1', 'state': 'live'}];
+        case 'quote':
+          answer = {'coins': [{'leaf_id': 'ch1', 'fee': '3'}]};
+        case 'participate':
+          answer = {'participation': 'p1'};
+        case 'participations':
+        case 'claims':
+          answer = [];
+        case 'schedule':
+          answer = {'now': 1000, 'due': false};
+        case 'balance':
+        case 'plans':
+        case 'bond':
+        case 'watch_bond':
+        case 'info':
+          answer = {};
+      }
+      return jsonEncode({'result': answer});
+    };
+
+    await DevMode.instance.set(false);
+    await l.careIfDue(force: true);
+    final defaultCare = cmds.firstWhere((c) => c.cmd == 'care');
+    expect(defaultCare.args['channels'], isFalse);
+    expect(cmds.any((c) => c.cmd == 'quote' && (c.args['leaves'] as List).contains('ch1')), isTrue);
+    expect(cmds.any((c) => c.cmd == 'participate' && (c.args['leaves'] as List).contains('ch1')), isTrue);
+
+    // Foreground careIfDue in developer mode runs care with channels: true and does NOT close channels.
+    cmds.clear();
+    await DevMode.instance.set(true);
+    await l.careIfDue(force: true);
+    final devCare = cmds.firstWhere((c) => c.cmd == 'care');
+    expect(devCare.args['channels'], isTrue);
+    expect(cmds.any((c) => c.cmd == 'participate'), isFalse);
   });
 
   test('default mode keeps its money in coins: care opens no channel, and each live one is closed', () {

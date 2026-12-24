@@ -1,13 +1,53 @@
 // The automatic board of everything held less its own fee, against a library that prices a
 // board's coins at a size before it knows the real one (wallet.rs board_tx: value plus the fee of
 // 300 vB must be held, then the real fee of the smaller transaction is charged).
-import 'dart:io';
+import 'dart:convert';
 
 import 'package:ambra/src/data/default_words.dart';
+import 'package:ambra/src/data/dev_mode.dart';
 import 'package:ambra/src/data/leaf_service.dart';
 import 'package:ambra/src/data/stake_words.dart';
-import 'package:ambra/src/screens/shell.dart' show kChainReadEvery;
+import 'package:ambra/src/rust/api.dart' as core;
+import 'package:ambra/src/rust/frb_generated.dart';
+import 'package:ambra/src/screens/shell.dart' show BalanceTab, kChainReadEvery;
+import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _BoardAllCore implements RustLibApi {
+  int syncCalls = 0;
+  String oilxAtoms = '100000000';
+
+  @override
+  dynamic noSuchMethod(Invocation i) {
+    switch (i.memberName) {
+      case #crateApiSyncWallet:
+        syncCalls++;
+        return Future.value(core.WalletSync(
+          tipHeight: 100 + syncCalls,
+          tipHash: '00' * 32,
+          nextIndex: 1,
+          balances: [
+            core.AssetBalance(
+              assetId: '4dfe69c334a9cdf4005ddf3889bba1bc397703fa8da669254877f3209caf7c8f',
+              atoms: oilxAtoms,
+            ),
+          ],
+          largestCoins: [],
+        ));
+      case #crateApiBtcSync:
+        return Future.value(const core.BtcBalance(balanceSats: '0', externalNext: 1, changeNext: 0));
+      case #crateApiLeavesLeavesWakeIn:
+        return null;
+      case #crateApiStakerPublicKey:
+        return Future.value('02${'00' * 32}');
+    }
+    throw StateError('Unexpected core call: ${i.memberName}');
+  }
+}
 
 void main() {
   final held = BigInt.parse('49799999999221');
@@ -108,14 +148,133 @@ void main() {
         'Sent 1 OILX. It arrives within 10 minutes. Keep this screen open meanwhile.');
   });
 
-  test('a payment to the address shows while Balance stays in front, and is boarded without waiting for a sync', () {
-    // Balance read the chain only when its tab became active, and the board looked at the balance
-    // the last sync read: a phone left on Balance showed nothing for half an hour (#574).
-    final shell = File('lib/src/screens/shell.dart').readAsStringSync();
-    expect(shell, contains('Timer.periodic(kChainReadEvery'));
+  testWidgets('a payment to the address shows while Balance stays in front', (t) async {
     expect(kChainReadEvery, const Duration(seconds: 60));
-    final leaves = File('lib/src/data/leaf_service.dart').readAsStringSync();
-    expect(RegExp(r"difference\(readAt\) >= boardRead\) \{\s*try \{\s*await _readBalance\(\)").hasMatch(leaves), isTrue);
+    final fakeCore = _BoardAllCore();
+    RustLib.initMock(api: fakeCore);
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({'ambra.mnemonic': 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'});
+    await DevMode.instance.loadFor('balance-chain-watch-wallet');
+    await DevMode.instance.set(false);
+    addTearDown(() async => DevMode.instance.load());
+
+    await http.runWithClient(() async {
+      await t.pumpWidget(const MaterialApp(home: Scaffold(body: BalanceTab(isActive: true))));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 100));
+      expect(fakeCore.syncCalls, 1);
+      expect(find.text('1'), findsOneWidget);
+
+      // A new payment lands on the chain while Balance remains open in front.
+      fakeCore.oilxAtoms = '300000000';
+      await t.pump(kChainReadEvery);
+      await t.pump(const Duration(milliseconds: 100));
+      expect(fakeCore.syncCalls, 2);
+      expect(find.text('3'), findsOneWidget);
+
+      // A second periodic interval fires too (rejecting a one-shot timer).
+      fakeCore.oilxAtoms = '400000000';
+      await t.pump(kChainReadEvery);
+      await t.pump(const Duration(milliseconds: 100));
+      expect(fakeCore.syncCalls, 3);
+      expect(find.text('4'), findsOneWidget);
+
+      // While Balance is not the active tab, the periodic timer does not re-read the chain.
+      await t.pumpWidget(const MaterialApp(home: Scaffold(body: BalanceTab(isActive: false))));
+      await t.pump();
+      final callsWhenInactive = fakeCore.syncCalls;
+      await t.pump(kChainReadEvery);
+      await t.pump(const Duration(milliseconds: 100));
+      expect(fakeCore.syncCalls, callsWhenInactive);
+
+      await t.pumpWidget(const SizedBox.shrink());
+    }, () => MockClient((_) async => http.Response('{}', 200)));
+  });
+
+  test('autoBoard reads the balance again without waiting for a sync, rate-limited by boardRead', () async {
     expect(LeafService.boardRead <= const Duration(seconds: 60), isTrue);
+    SharedPreferences.setMockInitialValues({});
+    await DevMode.instance.loadFor('auto-board-read-wallet');
+    await DevMode.instance.set(false);
+    final l = LeafService.instance;
+    final oldOpen = l.open, oldInfo = l.info, oldBalance = l.balance;
+    final oldBoards = l.boardsMade, oldArrived = l.arrivedCount;
+    var now = DateTime.utc(2026, 6, 1, 12, 0, 0);
+    const assetId = '4dfe69c334a9cdf4005ddf3889bba1bc397703fa8da669254877f3209caf7c8f';
+    var chainAtoms = '5000000';
+    final cmds = <String>[];
+    final boardedAmounts = <String>[];
+
+    l.resetReadsForTest();
+    l.open = true;
+    l.info = {
+      'server_info': {
+        'assets': [
+          {'asset': assetId, 'min_leaf': '1000000'},
+        ],
+      },
+    };
+    // Stale balance from an earlier sync showing 0 on-chain.
+    l.balance = {'sequentia_onchain': {assetId: '0'}};
+    LeafService.debugNow = () => now;
+    LeafService.debugLibrary = (cmd, raw) async {
+      cmds.add(cmd);
+      final a = jsonDecode(raw) as Map;
+      Object answer = {};
+      switch (cmd) {
+        case 'balance':
+          answer = {'sequentia_onchain': {assetId: chainAtoms}};
+        case 'board_quote':
+          answer = {'fee': {'asset': assetId, 'amount': '30'}};
+        case 'board':
+          boardedAmounts.add('${a['amount']}');
+          chainAtoms = '0';
+          answer = {'boarded': true};
+        case 'coins':
+        case 'participations':
+        case 'channels':
+          answer = [];
+        case 'schedule':
+          answer = {'now': 1000, 'due': false};
+        case 'plans':
+          answer = {};
+        case 'info':
+          answer = l.info!;
+      }
+      return jsonEncode({'result': answer});
+    };
+    addTearDown(() async {
+      LeafService.debugLibrary = null;
+      LeafService.debugNow = DateTime.now;
+      l.open = oldOpen;
+      l.info = oldInfo;
+      l.balance = oldBalance;
+      l.boardsMade = oldBoards;
+      l.arrivedCount = oldArrived;
+      l.resetReadsForTest();
+      await DevMode.instance.load();
+    });
+
+    // First autoBoard reads the fresh balance and boards without any sync.
+    await l.autoBoard();
+    expect(cmds, contains('balance'));
+    expect(cmds, isNot(contains('sync')));
+    expect(boardedAmounts, ['4999970']);
+
+    // 1 ms before boardRead expires: a second autoBoard does NOT re-read balance.
+    cmds.clear();
+    chainAtoms = '6000000';
+    now = now.add(LeafService.boardRead - const Duration(milliseconds: 1));
+    await l.autoBoard();
+    expect(cmds, isNot(contains('balance')));
+    expect(boardedAmounts, ['4999970']);
+
+    // At the exact boardRead boundary (+1 ms): autoBoard reads balance again and boards the new coin.
+    cmds.clear();
+    now = now.add(const Duration(milliseconds: 1));
+    await l.autoBoard();
+    expect(cmds, contains('balance'));
+    expect(cmds, isNot(contains('sync')));
+    expect(boardedAmounts, ['4999970', '5999970']);
   });
 }

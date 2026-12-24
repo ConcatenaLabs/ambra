@@ -1,12 +1,18 @@
 // The user-mode composer's engine (data/user_trade.dart) against a stand-in leaf library and
 // maker, and its words against the word list. The same cases as the web wallet's
 // user-trade.test.mjs.
+import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
+import 'package:ambra/src/data/restricted_trade.dart';
 import 'package:ambra/src/data/user_trade.dart';
 import 'package:ambra/src/data/user_trade_btc.dart';
+import 'package:ambra/src/screens/user_composer.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'support/restricted_fake.dart';
 
 final x = 'aa' * 32, y = 'bb' * 32;
 
@@ -354,14 +360,273 @@ void main() {
     expect(eng.confirmingNow(id), isFalse);
   });
 
-  test('no string the user composer shows names a rail or developer word', () {
+  test('no UserWords or RestrictedWords entry names a rail or developer word', () {
     for (final w in UserWords.all()) {
       expect(forbiddenIn(w), isEmpty, reason: w);
     }
-    final src = File('lib/src/screens/user_composer.dart').readAsStringSync();
-    // Every Text the composer draws is a UserWords entry or an amount, never a literal.
-    final literals = RegExp(r"Text\('([^']+)'").allMatches(src).map((m) => m.group(1)).toList();
-    expect(literals, isEmpty);
+    for (final w in [
+      RestrictedWords.copyCode,
+      RestrictedWords.choice('pay', 'XT'),
+      RestrictedWords.choice('get', 'YT'),
+      RestrictedWords.keep('1 XT'),
+      RestrictedWords.takes(5),
+    ]) {
+      expect(forbiddenIn(w), isEmpty, reason: w);
+    }
+  });
+
+  testWidgets('no string the user composer renders across its states names a rail or developer word', (t) async {
+    List<String> renderedStrings() {
+      final out = <String>[];
+      void collect(String? s) {
+        if (s != null && s.trim().isNotEmpty) out.add(s);
+      }
+
+      for (final e in find.byType(Text).evaluate()) {
+        final w = e.widget as Text;
+        collect(w.data);
+        collect(w.textSpan?.toPlainText());
+      }
+      for (final e in find.byType(RichText).evaluate()) {
+        final w = e.widget as RichText;
+        collect(w.text.toPlainText());
+      }
+      for (final e in find.byType(TextField).evaluate()) {
+        final d = (e.widget as TextField).decoration;
+        collect(d?.hintText);
+        collect(d?.labelText);
+        collect(d?.prefixText);
+        collect(d?.helperText);
+        collect(d?.errorText);
+      }
+      for (final e in find.byType(Tooltip).evaluate()) {
+        collect((e.widget as Tooltip).message);
+      }
+      for (final e in find.byType(Semantics).evaluate()) {
+        collect((e.widget as Semantics).properties.label);
+      }
+      return out;
+    }
+
+    void assertClean(String phase) {
+      final strings = renderedStrings();
+      expect(strings, isNotEmpty, reason: '$phase rendered no strings');
+      for (final s in strings) {
+        expect(forbiddenIn(s), isEmpty, reason: '$phase rendered forbidden word in "$s"');
+      }
+    }
+
+    SharedPreferences.setMockInitialValues({});
+    final s = StandIn();
+    final seededTrades = [
+      {
+        'id': 'tr-open',
+        'state': 'sent',
+        'source': 'leaf-maker',
+        'at': DateTime.now().millisecondsSinceEpoch,
+        'ticket': {'payAsset': x, 'receiveAsset': y, 'amountIn': '400000', 'amountOut': '300000'},
+      },
+      {
+        'id': 'tr-settled',
+        'state': 'settled',
+        'source': 'leaf-maker',
+        'at': DateTime.now().millisecondsSinceEpoch - 60000,
+        'ticket': {'payAsset': x, 'receiveAsset': y, 'amountIn': '400000', 'amountOut': '300000'},
+      },
+      {
+        'id': 'tr-returned',
+        'state': 'returned',
+        'source': 'leaf-maker',
+        'at': DateTime.now().millisecondsSinceEpoch - 120000,
+        'feesPaid': [
+          {'asset': x, 'atoms': '100'},
+        ],
+        'ticket': {'payAsset': x, 'receiveAsset': y, 'amountIn': '400000', 'amountOut': '300000'},
+      },
+      {
+        'id': 'tr-composed',
+        'state': 'sent',
+        'source': 'composed',
+        'via': y,
+        'viaHeld': true,
+        'ended': 'via',
+        'at': DateTime.now().millisecondsSinceEpoch - 180000,
+        'ticket': {'payAsset': kUserBtc, 'receiveAsset': x, 'amountIn': '100000', 'amountOut': '300000'},
+      },
+    ];
+    s.stored = jsonEncode(seededTrades);
+    final eng = s.engine(now: () => DateTime.now().millisecondsSinceEpoch);
+
+    await t.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: UserComposer(
+          engine: eng,
+          assets: () => [x, y],
+          known: () => [x, y],
+          held: (a) => a == x ? BigInt.from(3000000) : BigInt.zero,
+          ticker: (a) => a == x ? 'XT' : a == y ? 'YT' : 'BTC',
+          precision: (_) => 4,
+          admittedReceives: (_) async => [y],
+        ),
+      ),
+    ));
+    await t.pumpAndSettle();
+
+    // 1. Idle state + open/past trade rows (settled, returned with fees, composed viaHeld).
+    expect(find.byKey(const ValueKey('ucTrade-tr-open')), findsOneWidget);
+    expect(find.byKey(const ValueKey('ucTrade-tr-settled')), findsOneWidget);
+    expect(find.byKey(const ValueKey('ucTrade-tr-returned')), findsOneWidget);
+    expect(find.byKey(const ValueKey('ucTrade-tr-composed')), findsOneWidget);
+    assertClean('idle + trades');
+
+    // 2. Empty review -> validation error.
+    await t.tap(find.byKey(const ValueKey('ucReview')));
+    await t.pumpAndSettle();
+    expect(find.text(UserWords.enter), findsOneWidget);
+    assertClean('empty review error');
+
+    // 3. Asset chooser sheet.
+    await t.tap(find.byKey(const ValueKey('ucPay')));
+    await t.pumpAndSettle();
+    expect(find.text(UserWords.pay), findsAtLeastNWidgets(2));
+    assertClean('pay chooser sheet');
+    await t.tap(find.text('XT').last);
+    await t.pumpAndSettle();
+
+    // 4. Live estimate.
+    await t.enterText(find.byKey(const ValueKey('ucAmount')), '40');
+    await t.pump(const Duration(milliseconds: 400));
+    await t.pumpAndSettle();
+    expect(t.widget<TextField>(find.byKey(const ValueKey('ucReceive'))).controller!.text, isNotEmpty);
+    assertClean('estimated pair');
+
+    // 5. In-progress pricing state, then firm review ticket + fees + Confirm/Cancel buttons.
+    final priceGate = Completer<void>();
+    final gatedEngine = UserTradeEngine(UserTradeDeps(
+      run: (cmd, a) async {
+        if (cmd == 'swap_read') await priceGate.future;
+        return s.run(cmd, a);
+      },
+      fetchJson: s.fetchJson,
+      makers: () => ['http://m'],
+      relayBook: (_, _) async => [],
+      admitted: () async => (
+            pairs: {
+              'chains': {
+                'g': {
+                  'pairs': [
+                    {'pay': x, 'receive': y, 'sources': ['leaf-maker']}
+                  ]
+                }
+              }
+            },
+            genesis: 'g',
+          ),
+      read: () async => null,
+      write: (_) async {},
+      now: () => DateTime.now().millisecondsSinceEpoch,
+    ));
+    await t.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: UserComposer(
+          key: const ValueKey('composer-gated'),
+          engine: gatedEngine,
+          assets: () => [x, y],
+          known: () => [x, y],
+          held: (a) => a == x ? BigInt.from(3000000) : BigInt.zero,
+          ticker: (a) => a == x ? 'XT' : a == y ? 'YT' : 'BTC',
+          precision: (_) => 4,
+          admittedReceives: (_) async => [y],
+        ),
+      ),
+    ));
+    await t.pumpAndSettle();
+    await t.enterText(find.byKey(const ValueKey('ucAmount')), '40');
+    await t.pump(const Duration(milliseconds: 400));
+    await t.ensureVisible(find.byKey(const ValueKey('ucReview')));
+    await t.tap(find.byKey(const ValueKey('ucReview')));
+    await t.pump();
+    try {
+      expect(find.text(UserWords.pricing), findsOneWidget);
+      assertClean('pricing in progress');
+    } finally {
+      if (!priceGate.isCompleted) priceGate.complete();
+      await t.pumpAndSettle();
+    }
+    expect(find.byKey(const ValueKey('ucIn')), findsOneWidget);
+    expect(find.byKey(const ValueKey('ucOut')), findsOneWidget);
+    expect(find.byKey(const ValueKey('ucCost')), findsOneWidget);
+    expect(find.byKey(const ValueKey('ucConfirm')), findsOneWidget);
+    expect(find.byKey(const ValueKey('ucCancel')), findsOneWidget);
+    assertClean('firm review ticket');
+
+    await t.tap(find.byKey(const ValueKey('ucCancel')));
+    await t.pumpAndSettle();
+
+    // 6. Refusal state (no quotes offered, fresh engine with empty maker book).
+    s.quotes = [];
+    final emptyEng = s.engine(now: () => DateTime.now().millisecondsSinceEpoch);
+    await t.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: UserComposer(
+          key: const ValueKey('composer-refusal'),
+          engine: emptyEng,
+          assets: () => [x, y],
+          known: () => [x, y],
+          held: (a) => a == x ? BigInt.from(3000000) : BigInt.zero,
+          ticker: (a) => a == x ? 'XT' : a == y ? 'YT' : 'BTC',
+          precision: (_) => 4,
+          admittedReceives: (_) async => [y],
+        ),
+      ),
+    ));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('ucGet')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('YT').last);
+    await t.pumpAndSettle();
+    await t.enterText(find.byKey(const ValueKey('ucAmount')), '40');
+    await t.pump(const Duration(milliseconds: 400));
+    await t.ensureVisible(find.byKey(const ValueKey('ucReview')));
+    await t.tap(find.byKey(const ValueKey('ucReview')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('ucNote')), findsOneWidget);
+    expect(find.text(UserWords.notOffered('YT', 'XT')), findsOneWidget);
+    assertClean('refusal state');
+
+    // 7. Restricted issuer approval card state.
+    final rHost = FakeRestrictedHost()..enrolled = false;
+    final rEngine = restrictedTestEngine(rHost);
+    await t.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: UserComposer(
+          key: const ValueKey('composer-restricted'),
+          engine: rEngine,
+          assets: () => [paymentAsset],
+          known: () => [restrictedAsset],
+          held: (_) => BigInt.from(100000),
+          ticker: (a) => a == restrictedAsset ? 'BOND' : 'USD',
+          precision: (_) => 0,
+          admittedReceives: (_) async => [restrictedAsset],
+        ),
+      ),
+    ));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('ucGet')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('BOND').last);
+    await t.pumpAndSettle();
+    await t.enterText(find.byKey(const ValueKey('ucAmount')), '500');
+    await t.pump(const Duration(milliseconds: 500));
+    await t.ensureVisible(find.byKey(const ValueKey('ucReview')));
+    await t.tap(find.byKey(const ValueKey('ucReview')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('ucCard')), findsOneWidget);
+    expect(find.text(RestrictedWords.copyCode), findsOneWidget);
+    assertClean('restricted issuer card');
+
+    await t.pumpWidget(const SizedBox.shrink());
+    await t.pump(const Duration(seconds: 5));
   });
 
   test('the word list catches rail words as words', () {
