@@ -260,6 +260,9 @@ class ArkBtcService extends ChangeNotifier {
   /// BTC on its way into the ark (a board, a round, a Lightning receive to claim).
   BigInt get arriving => _sats('pending_board') + _sats('pending_in_round') + _sats('claimable_lightning_receive');
 
+  /// Lightning receive sats held by the ark server and claimable by this wallet.
+  BigInt get claimableLightningReceive => _sats('claimable_lightning_receive');
+
   /// Everything of the ark that counts in the BTC figure.
   BigInt get held => spendable + arriving + _sats('pending_lightning_send');
 
@@ -841,6 +844,21 @@ class ArkBtcService extends ChangeNotifier {
     unawaited(_watch(hash, sats, until));
     return '${out['invoice']}';
   }
+
+  /// An invoice of [sats] paid into the ark, with its payment hash and expiry (unix seconds),
+  /// watched and claimed as [invoice] does.
+  Future<({String invoice, String paymentHash, int? expiresAt})> invoiceWithMeta(BigInt sats) async {
+    final out = jsonDecode(await ark.arkInvoice(sats: sats)) as Map;
+    final hash = '${out['payment_hash']}';
+    final exp = (out['expires_at'] as num?)?.toInt();
+    _watching = hash;
+    unawaited(_watch(hash, sats, (exp ?? 0) * 1000));
+    return (invoice: '${out['invoice']}', paymentHash: hash, expiresAt: exp);
+  }
+
+  /// One look at an ark Lightning receive [hash], claiming it when [claim] is true.
+  Future<Map<String, dynamic>> receiveStatus(String hash, {bool claim = true}) async =>
+      Map<String, dynamic>.from(jsonDecode(await ark.arkReceiveStatus(hash: hash, claim: claim)) as Map);
 
   /// How often an open invoice's payment is looked for.
   static const watchEvery = Duration(seconds: 3);

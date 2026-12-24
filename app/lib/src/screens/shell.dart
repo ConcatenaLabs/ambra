@@ -591,11 +591,12 @@ class _BalanceTabState extends State<BalanceTab> {
     };
     final chans = _lnChannels.cast<Map>();
     // What is on its way from a channel to the tree stays in the figure until its leaf counts.
-    final moving = dev ? const <String, BigInt>{} : LightningToArk.instance.movingAssets;
+    final moving = dev ? const <String, BigInt>{} : LightningToArk.instance.liveMovingAssets(LeafService.instance.coins);
     BigInt lnOf(String id) {
       final read = legLiquidity(chans, RailTarget.asset(hex: id, ticker: SeqAssets.labelFor(id).ticker)).balance;
       // What an emptied channel's close paid stays in the figure until the wallet's scan counts it.
-      return (dev ? read : LightningToArk.instance.channelPart(id, read)) + LightningToArk.instance.closing(id, chans);
+      return (dev ? read : LightningToArk.instance.channelPart(id, read, coins: LeafService.instance.coins)) +
+          LightningToArk.instance.closing(id, chans);
     }
     final stakedAtoms = StakeHoldings.instance.stakedAtoms;
     final staked = {if (stakedAtoms > BigInt.zero) SeqAssets.policy: stakedAtoms};
@@ -630,7 +631,11 @@ class _BalanceTabState extends State<BalanceTab> {
     // scan failed) plus Lightning. Its row comes first and is listed even at 0.
     final btcSatsStr = _btc?.balanceSats ?? _btcCachedSats;
     final btcOnchain = BigInt.tryParse(btcSatsStr ?? '0') ?? BigInt.zero;
-    final btcLn = legLiquidity(chans, RailTarget.btc()).balance + LightningToArk.instance.closing('BTC', chans);
+    final btcLnRead = legLiquidity(chans, RailTarget.btc()).balance;
+    final btcLn = (dev
+            ? btcLnRead
+            : LightningToArk.instance.btcPart(btcLnRead, arkClaimable: ArkBtcService.instance.claimableLightningReceive)) +
+        LightningToArk.instance.closing('BTC', chans);
     // User mode: what the Bitcoin ark holds and has on its way counts in BTC's one figure.
     final btcArk = ArkBtcService.instance.held;
     final btcTotal = btcOnchain + btcLn + btcArk;
@@ -753,7 +758,7 @@ class _BalanceTabState extends State<BalanceTab> {
                     redoing: redoing[h],
                     keptSafe: keptSafe[h],
                     vesting: vestingFor(vestingLines, h),
-                    moving: LightningToArk.instance.movingAssets[h],
+                    moving: moving[h] ?? LightningToArk.instance.movingFor(h, coins: LeafService.instance.coins),
                     channels: _lnChannels,
                     onChanged: _refresh,
                     onHide: () async {
