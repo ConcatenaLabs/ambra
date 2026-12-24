@@ -1250,23 +1250,42 @@ git clone -b sequentia-stable https://github.com/ConcatenaLabs/seqln.git
 cd ambra/ambra_core
 cargo build
 
-# 3. Cross-compile the core for Android
+# 3. Cross-compile the core for Android (remaps host paths out of libambra_core.so)
 rustup target add aarch64-linux-android
 cargo install cargo-ndk
-cargo ndk -t arm64-v8a -o ../app/android/app/src/main/jniLibs build --release
+./scripts/build-core-android.sh --abis arm64-v8a
 # Other ABIs as needed (e.g. armeabi-v7a for 32-bit ARM, x86_64 for emulators):
 #   rustup target add armv7-linux-androideabi x86_64-linux-android
-#   cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../app/android/app/src/main/jniLibs build --release
+#   ./scripts/build-core-android.sh --abis arm64-v8a,armeabi-v7a,x86_64
 
-# 4. Build the app
-cd ../app
-flutter pub get
-flutter build apk --release        # or: flutter run (device attached)
+# 4. Build a distributable release APK (stages outside /home/ and /Users/, remaps
+#    Rust paths, and verifies zero home paths in every packaged .so)
+./scripts/build-release-apk.sh --abis arm64-v8a
+# Or for local debug runs on a connected device:
+#   cd app && flutter pub get && flutter run
 ```
 
 `app/android/app/src/main/jniLibs/` is gitignored; the `.so` is rebuilt on demand by
 step 3. Whenever `ambra_core/` changes, rebuild every ABI present in `jniLibs/` —
 otherwise a stale `.so` survives `git pull` and the app silently runs older Rust code.
+
+### Release path hygiene
+
+Flutter compiles `.dart_tool/flutter_build/dart_plugin_registrant.dart` by its
+absolute `file://` URI and embeds that string into `libapp.so`, and Rust embeds
+source file paths from `file!()` / panic locations into `libambra_core.so`.
+Building a release APK directly inside a `/home/` or `/Users/` checkout therefore
+leaks the builder's path and user name and makes builds differ across machines.
+
+- `scripts/build-release-apk.sh` stages `app/` in a fixed canonical directory
+  outside `/home/` and `/Users/` (`/tmp/ambra-release-build` by default), cross-compiles
+  `ambra_core` via `scripts/build-core-android.sh` (which applies `--remap-path-prefix`
+  and `-ffile-prefix-map` for `$HOME`, `$RUSTUP_HOME`, `$CARGO_HOME`, `seqln`, and the
+  repository root), and verifies the resulting APK with `scripts/check-apk-paths.sh`.
+- `app/android/app/build.gradle.kts` enforces the same check on every release build
+  during `stripReleaseDebugSymbols`. Pass `-PallowHomePaths=true` (or
+  `AMBRA_ALLOW_HOME_PATHS=1`) only for local-only release runs from a home-directory
+  checkout.
 
 ### Release signing and R8
 

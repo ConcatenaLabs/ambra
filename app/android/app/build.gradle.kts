@@ -1,5 +1,7 @@
-import java.util.Properties
+import java.io.File
 import java.io.FileInputStream
+import java.util.Properties
+import org.gradle.api.GradleException
 
 plugins {
     id("com.android.application")
@@ -92,4 +94,118 @@ dependencies {
     androidTestImplementation("androidx.test:runner:1.3.0")
     androidTestImplementation("junit:junit:4.12")
     androidTestImplementation("com.google.crypto.tink:tink-android:1.9.0")
+}
+
+// Release native libraries (libapp.so, libambra_core.so, etc.) must not embed
+// builder home-directory paths (/home/, /Users/, Windows drive:\Users\, or $HOME/).
+// Flutter embeds .dart_tool/flutter_build/dart_plugin_registrant.dart by its
+// absolute file:// URI in libapp.so, so distributable release builds run through
+// scripts/build-release-apk.sh from a fixed directory outside /home/ and /Users/
+// and cross-compile ambra_core via scripts/build-core-android.sh with
+// --remap-path-prefix. Pass -PallowHomePaths=true (or AMBRA_ALLOW_HOME_PATHS=1)
+// only for local-only release testing from a home-directory checkout.
+val allowHomePathsProvider =
+    providers.gradleProperty("allowHomePaths")
+        .map { it.toBoolean() }
+        .orElse(providers.environmentVariable("AMBRA_ALLOW_HOME_PATHS").map { it == "1" })
+        .orElse(false)
+val releaseBuilderHomeProvider = providers.environmentVariable("HOME").orElse("")
+
+tasks.matching { it.name.matches(Regex("^strip.*ReleaseDebugSymbols$")) }.configureEach {
+    inputs.property("allowHomePathsInRelease", allowHomePathsProvider)
+    inputs.property("releaseBuilderHome", releaseBuilderHomeProvider)
+    doLast {
+        if (allowHomePathsProvider.get()) {
+            return@doLast
+        }
+        val soFiles = outputs.files.asFileTree.matching { include("**/*.so") }.files.sorted()
+        if (soFiles.none { it.name == "libapp.so" }) {
+            throw GradleException(
+                "Release native path check failed: libapp.so not found in ${name} outputs."
+            )
+        }
+        // Case-sensitive for /home/ and /Users/ so lowercase API routes like /v1/users/ do not match.
+        val asciiPatterns = mutableListOf(
+            Regex("/home/[A-Za-z0-9._-]+/"),
+            Regex("/Users/[A-Za-z0-9._-]+/"),
+            Regex("[A-Za-z]:[/\\\\]Users[/\\\\][A-Za-z0-9._ -]+[/\\\\]"),
+        )
+        val utf16Prefixes = linkedSetOf("/home/", "/Users/", ":\\Users\\", ":/Users/")
+        val rawHome = releaseBuilderHomeProvider.get()
+        val builderHomes = linkedSetOf<String>()
+        if (rawHome.isNotEmpty()) {
+            builderHomes.add(rawHome.trimEnd('/'))
+            try {
+                builderHomes.add(File(rawHome).canonicalPath.trimEnd('/'))
+            } catch (_: Exception) {
+                // Keep logical HOME if canonical resolution fails.
+            }
+        }
+        for (homeDir in builderHomes) {
+            if (homeDir.isNotEmpty() && homeDir != "/" && homeDir != "/tmp" && homeDir != "/var/tmp") {
+                val prefix = "$homeDir/"
+                asciiPatterns.add(Regex(Regex.escape(prefix)))
+                utf16Prefixes.add(prefix)
+            }
+        }
+        val utf16Needles = utf16Prefixes.map { it.toByteArray(Charsets.UTF_16LE) }
+        val failures = mutableListOf<String>()
+        for (so in soFiles) {
+            val bytes = so.readBytes()
+            val text = String(bytes, Charsets.ISO_8859_1)
+            val hits = linkedSetOf<String>()
+            for (pattern in asciiPatterns) {
+                for (match in pattern.findAll(text)) {
+                    var lo = match.range.first
+                    while (lo > 0 && lo > match.range.first - 200 && (bytes[lo - 1].toInt() and 0xFF) in 32..126) {
+                        lo--
+                    }
+                    var hi = match.range.last + 1
+                    val limit = minOf(bytes.size, hi + 200)
+                    while (hi < limit && (bytes[hi].toInt() and 0xFF) in 32..126) {
+                        hi++
+                    }
+                    hits.add(String(bytes, lo, hi - lo, Charsets.ISO_8859_1))
+                    if (hits.size >= 10) break
+                }
+                if (hits.size >= 10) break
+            }
+            if (hits.size < 10) {
+                for (needle in utf16Needles) {
+                    if (needle.isEmpty() || bytes.size < needle.size) continue
+                    val first = needle[0]
+                    var idx = 0
+                    val maxIdx = bytes.size - needle.size
+                    while (idx <= maxIdx) {
+                        if (bytes[idx] == first) {
+                            var match = true
+                            for (j in 1 until needle.size) {
+                                if (bytes[idx + j] != needle[j]) {
+                                    match = false
+                                    break
+                                }
+                            }
+                            if (match) {
+                                hits.add("(utf-16le) ${String(needle, Charsets.UTF_16LE)}")
+                                break
+                            }
+                        }
+                        idx++
+                    }
+                }
+            }
+            if (hits.isNotEmpty()) {
+                val rel = so.parentFile?.name?.let { "$it/${so.name}" } ?: so.name
+                failures.add("$rel:\n" + hits.joinToString("\n") { "    $it" })
+            }
+        }
+        if (failures.isNotEmpty()) {
+            throw GradleException(
+                "Release native libraries embed builder home-directory path(s):\n" +
+                    failures.joinToString("\n") +
+                    "\nBuild release APKs with scripts/build-release-apk.sh (fixed directory outside /home/ and /Users/, " +
+                    "with Rust --remap-path-prefix). Pass -PallowHomePaths=true only for local-only testing."
+            )
+        }
+    }
 }
