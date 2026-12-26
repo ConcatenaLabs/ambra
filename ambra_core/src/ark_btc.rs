@@ -284,7 +284,7 @@ pub fn sync() -> Result<Value, Value> {
         // it) cannot be refreshed: it leaves the ark to the phrase's own first address, where
         // the app boards it again in coins the server takes. The maintenance then refreshes
         // the rest in refreshes that each fit under the largest.
-        let offboarded = arca_bark_wasm::exit::offboard_oversized(&w).await.unwrap_or_else(|e| {
+        let offboarded = arca_bark_wasm::exit::offboard_oversized(&w, None).await.unwrap_or_else(|e| {
             log::warn!("offboarding coins above the server's largest: {:#}", e);
             vec![]
         });
