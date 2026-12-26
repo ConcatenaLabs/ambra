@@ -601,13 +601,14 @@ pub fn covenant_prepare_offer(
     let expiry = covd::order_expiry(tip_height, expiry_blocks);
     // The leaf bakes the asset ids in INTERNAL byte order: that is what the covenant's
     // output-asset introspection compares against. The wallet speaks display hex.
-    prepare_with(&signer, &sell_asset, sell_atoms, &buy_asset, buy_atoms, expiry, maker_index, true)
+    prepare_with(&signer, &sell_asset, sell_atoms, &buy_asset, buy_atoms, expiry, maker_index, true, false)
 }
 
 /// The prepared parameters of the covenant resting order with these terms: the one derivation
-/// behind an order placed now ([`covenant_prepare_offer`], `ids_internal` true) and an order its
-/// note rebuilds ([`covenant_orders_from_notes`], in the byte order its script says). The covenant
-/// is [`order_note::derive_order`]'s, the same the funding's note is checked against.
+/// behind an order placed now ([`covenant_prepare_offer`], `ids_internal` true, `legacy` false)
+/// and an order its note rebuilds ([`covenant_orders_from_notes`], in the byte order and leaf
+/// generation its funded script says). The covenant is [`order_note::derive_order`]'s, the same
+/// the funding's note is checked against.
 #[allow(clippy::too_many_arguments)]
 fn prepare_with(
     signer: &SwSigner,
@@ -618,6 +619,7 @@ fn prepare_with(
     expiry: u32,
     maker_index: u32,
     ids_internal: bool,
+    legacy: bool,
 ) -> Result<CovenantPrepared> {
     if sell_atoms == 0 || buy_atoms == 0 {
         return Err(err("amounts must be greater than zero".into()));
@@ -633,7 +635,11 @@ fn prepare_with(
     };
     let order = order_note::derive_order(sell_asset, sell_atoms, &terms, &maker, ids_internal).map_err(err)?;
     let (rate_num, rate_den, min_lot) = (order.rate_num, order.rate_den, order.min_lot);
-    let tap = covd::derive_taptree(&order).map_err(err)?;
+    let tap = if legacy {
+        covd::derive_legacy_taptree(&order).map_err(err)?
+    } else {
+        covd::derive_taptree(&order).map_err(err)?
+    };
     let spk_hex = tohex(&tap.script_pubkey);
     let cov_address = covenant_address_of(&tap.script_pubkey)?;
 
@@ -642,7 +648,7 @@ fn prepare_with(
     let internal_key_hex = tohex(&tap.internal_key);
     let merkle_path: Vec<String> = tap.merkle_path.iter().map(|p| tohex(p)).collect();
 
-    let prepared = serde_json::json!({
+    let mut prepared = serde_json::json!({
         // Display ids; `ids_internal` says the leaf was derived from them byte-reversed.
         "sell_asset": sell_asset,
         "buy_asset": buy_asset,
@@ -664,6 +670,9 @@ fn prepare_with(
         "maker_pubkey": maker_pubkey,
         "spk_hex": spk_hex,
     });
+    if legacy {
+        prepared["legacy_fill_leaf"] = serde_json::json!(true);
+    }
 
     Ok(CovenantPrepared {
         prepared_json: prepared.to_string(),
@@ -753,7 +762,12 @@ fn funding_of(signer: &SwSigner, prepared_json: &str) -> Result<Funding> {
     }
     let (program, _, x) = maker_payout_of(signer, terms.maker_index)?;
     let maker = order_note::MakerKey { program, x };
-    if order_note::terms_derive(&pay, sell_atoms, &terms, &maker, &spk) != Some(terms.ids_internal) {
+    // New fundings must always commit to internal-order asset IDs and the issuance-guarded FILL leaf.
+    if !terms.ids_internal
+        || p.get("legacy_fill_leaf").and_then(|v| v.as_bool()).unwrap_or(false)
+        || order_note::terms_derive(&pay, sell_atoms, &terms, &maker, &spk)
+            != Some(order_note::DerivedMatch { ids_internal: true, legacy: false })
+    {
         return Err(err("the order's note would not derive its covenant: not funded".into()));
     }
     Ok(Funding { pay: AssetId::from_str(&pay).map_err(rerr)?, sell_atoms, spk, terms })
@@ -885,7 +899,7 @@ fn notes_in(
 /// against the script it was found at.
 fn note_order(signer: &SwSigner, o: order_note::FoundOrder) -> Result<NoteOrder> {
     let t = &o.terms;
-    let p = prepare_with(signer, &o.pay, o.sell_atoms, &t.receive, t.recv_atoms, t.expiry, t.maker_index, o.ids_internal)?;
+    let p = prepare_with(signer, &o.pay, o.sell_atoms, &t.receive, t.recv_atoms, t.expiry, t.maker_index, o.ids_internal, o.legacy)?;
     if p.covenant_spk_hex != o.spk_hex {
         return Err(err("a rebuilt order's recipe derives another script".into()));
     }
@@ -932,14 +946,22 @@ pub fn covenant_finalize_offer(
         if a.is_empty() { sell_asset.clone() } else { a.to_string() }
     };
 
-    // CovenantTerms carry the ids the leaf baked: internal byte order for every record
-    // prepared with `ids_internal`, display for an older record (whose leaf baked display).
+    // Refuse finalizing/advertising pre-upgrade legacy or display-order recipes on the relay.
     let ids_internal = p.get("ids_internal").and_then(|v| v.as_bool()).unwrap_or(false);
-    let (terms_a, terms_b) = if ids_internal {
-        (rev_hex(&sell_asset), rev_hex(&buy_asset))
-    } else {
-        (sell_asset.clone(), buy_asset.clone())
-    };
+    let legacy_leaf = p.get("legacy_fill_leaf").and_then(|v| v.as_bool()).unwrap_or(false);
+    if !ids_internal || legacy_leaf {
+        return Err(err("pre-upgrade covenant orders cannot be listed on the relay (reclaim only)".into()));
+    }
+    let (terms_a, terms_b) = (rev_hex(&sell_asset), rev_hex(&buy_asset));
+    let spk_hex = s("spk_hex");
+    if spk_hex.is_empty() {
+        return Err(err("covenant recipe missing spk_hex: refusing to finalize unverified offer".into()));
+    }
+    let mut ord = order_from_terms(&p)?;
+    ord.asset_a = terms_a.clone();
+    ord.asset_b = terms_b.clone();
+    let spk_bytes = hexbytes(&spk_hex)?;
+    covd::verify_against_spk(&ord, &spk_bytes, false).map_err(err)?;
     let covenant = serde_json::json!({
         "covenant_txid": covenant_txid,
         "covenant_vout": covenant_vout,
@@ -1247,7 +1269,7 @@ pub fn covenant_build_refund_tx(
         fetch_utxo(&esplora_url, &covenant_txid, covenant_vout)
             .map_err(|e| err(format!("covenant output not found or already spent: {e}")))?;
     let onchain_spk_bytes = hexbytes(&onchain_spk)?;
-    let tap = covd::verify_against_spk(&order, &onchain_spk_bytes, false).map_err(err)?;
+    let tap = covd::verify_refund_against_spk(&order, &onchain_spk_bytes, false).map_err(err)?;
     let (a_display, _) = covenant_display_ids(&order, &onchain_asset, "prepared")?;
 
     let a_asset = AssetId::from_str(&a_display).map_err(rerr)?;
@@ -4388,6 +4410,7 @@ mod swap_lock_tests {
                 height: 0,
                 ext: lwk_wollet::elements::BlockExtData::default(),
                 bitcoin_anchor: Some((0, lwk_wollet::elements::BlockHash::all_zeros())),
+                pos_witness: Default::default(),
             },
             unspent: vec![],
             last_unused: lwk_wollet::clients::LastUnused::default(),
@@ -4672,6 +4695,7 @@ mod order_note_tests {
                 height: 100,
                 ext: lwk_wollet::elements::BlockExtData::default(),
                 bitcoin_anchor: Some((0, lwk_wollet::elements::BlockHash::all_zeros())),
+                pos_witness: Default::default(),
             },
             unspent: vec![],
             last_unused: lwk_wollet::clients::LastUnused::default(),
@@ -4750,7 +4774,10 @@ mod order_note_tests {
         );
         let (program, _, x) = maker_payout_of(&s, 7).unwrap();
         let maker = order_note::MakerKey { program, x };
-        assert_eq!(order_note::terms_derive(&sell(), 1_000_000, &terms, &maker, &spk), Some(true));
+        assert_eq!(
+            order_note::terms_derive(&sell(), 1_000_000, &terms, &maker, &spk),
+            Some(order_note::DerivedMatch { ids_internal: true, legacy: false })
+        );
         // Another phrase's key opens it to nothing that derives it.
         let theirs = order_note::open_note(&key_of(OTHER), &note);
         assert!(theirs.is_none_or(|t| order_note::terms_derive(&sell(), 1_000_000, &t, &maker, &spk).is_none()));
@@ -4889,7 +4916,12 @@ mod order_note_tests {
 
     /// The order of `terms` beside a coin of `sell` atoms of the sold asset, as the wallet places it.
     fn spk_of(sell_atoms: u64, recv: u64, maker_index: u32, expiry: u32, ids_internal: bool) -> Script {
-        let p = prepare_with(&signer(), &sell(), sell_atoms, &buy(), recv, expiry, maker_index, ids_internal).unwrap();
+        let p = prepare_with(&signer(), &sell(), sell_atoms, &buy(), recv, expiry, maker_index, ids_internal, false).unwrap();
+        Script::from(hexbytes(&p.covenant_spk_hex).unwrap())
+    }
+
+    fn legacy_spk_of(sell_atoms: u64, recv: u64, maker_index: u32, expiry: u32, ids_internal: bool) -> Script {
+        let p = prepare_with(&signer(), &sell(), sell_atoms, &buy(), recv, expiry, maker_index, ids_internal, true).unwrap();
         Script::from(hexbytes(&p.covenant_spk_hex).unwrap())
     }
 
@@ -4945,27 +4977,58 @@ mod order_note_tests {
 
     #[test]
     fn an_order_of_the_older_byte_order_comes_back_in_it() {
-        // A covenant derived from display ids (before wallets reversed them), with a height lock:
-        // the note's flag says display, and the rebuilt recipe derives the funded script.
+        // Pre-issuance-guard covenants — both Gen 0 (display ids, height lock) and Gen 1
+        // (internal ids, time lock) — must still rebuild from notes and stay refundable,
+        // while refusing new funding and relay finalization.
         let s = signer();
         let key = key_of(WORDS);
-        let terms = order_note::NoteTerms { receive: buy(), recv_atoms: 123_456, expiry: 4_321, maker_index: 65_535, ids_internal: false };
-        let spk = spk_of(777_777, 123_456, 65_535, 4_321, false);
-        // The flag is only the first guess: a note that names the other order finds it all the same.
-        for flag in [false, true] {
-            let f = tx(9, vec![txout(asset(&sell()), 777_777, spk.clone()), txout(asset(&fee()), 0, note_script_of(WORDS, &order_note::NoteTerms { ids_internal: flag, ..terms.clone() }))]);
-            let maker_at = |i: u32| maker_payout_of(&s, i).ok().map(|(program, _, x)| order_note::MakerKey { program, x });
-            let found = order_note::orders_from_notes([(f.txid(), &f)], |n| order_note::open_note(&key, n), maker_at, &HashSet::new());
-            assert_eq!(found.len(), 1, "flag {flag}");
-            assert!(!found[0].ids_internal, "the script says display order");
-            let r = note_order(&s, found[0].clone()).unwrap();
-            let pj: serde_json::Value = serde_json::from_str(&r.prepared_json).unwrap();
-            assert_eq!(pj["ids_internal"], false);
-            assert_eq!(r.expiry_locktime, 4_321);
-            assert_eq!(r.maker_index, 65_535);
-            // Reclaim's derivation: display ids as they are.
-            let o = order_from_terms(&pj).unwrap();
-            covd::verify_against_spk(&o, spk.as_bytes(), false).unwrap();
+        for (ids_internal, expiry, maker_index) in [(false, 4_321u32, 65_535u32), (true, 1_794_551_400u32, 12u32)] {
+            let terms = order_note::NoteTerms { receive: buy(), recv_atoms: 123_456, expiry, maker_index, ids_internal };
+            let spk = legacy_spk_of(777_777, 123_456, maker_index, expiry, ids_internal);
+            for flag in [false, true] {
+                let f = tx(9, vec![
+                    txout(asset(&sell()), 777_777, spk.clone()),
+                    txout(asset(&fee()), 0, note_script_of(WORDS, &order_note::NoteTerms { ids_internal: flag, ..terms.clone() })),
+                ]);
+                let maker_at = |i: u32| maker_payout_of(&s, i).ok().map(|(program, _, x)| order_note::MakerKey { program, x });
+                let found = order_note::orders_from_notes([(f.txid(), &f)], |n| order_note::open_note(&key, n), maker_at, &HashSet::new());
+                assert_eq!(found.len(), 1, "ids_internal={ids_internal} flag={flag}");
+                assert_eq!(found[0].ids_internal, ids_internal);
+                assert!(found[0].legacy, "pre-upgrade covenant must be marked legacy");
+                let r = note_order(&s, found[0].clone()).unwrap();
+                assert_eq!(r.covenant_spk_hex, tohex(spk.as_bytes()));
+                let pj: serde_json::Value = serde_json::from_str(&r.prepared_json).unwrap();
+                assert_eq!(pj["ids_internal"], ids_internal);
+                assert_eq!(pj["legacy_fill_leaf"], true);
+                assert_eq!(r.expiry_locktime, expiry);
+                assert_eq!(r.maker_index, maker_index);
+                // Reclaim verifies via verify_refund_against_spk, while taker verify_against_spk refuses it.
+                let mut o = order_from_terms(&pj).unwrap();
+                if ids_internal {
+                    o.asset_a = rev_hex(&o.asset_a);
+                    o.asset_b = rev_hex(&o.asset_b);
+                }
+                assert!(covd::verify_against_spk(&o, spk.as_bytes(), false).is_err());
+                covd::verify_refund_against_spk(&o, spk.as_bytes(), false).unwrap();
+                // New funding and relay finalization must refuse legacy recipes.
+                assert!(funding_of(&s, &r.prepared_json).is_err());
+                assert!(covenant_finalize_offer(WORDS.into(), r.prepared_json.clone(), "00".repeat(32), 0).is_err());
+                // Even an older saved Gen 1 recipe lacking the legacy_fill_leaf marker must be rejected.
+                if ids_internal {
+                    let mut unmarked = pj.clone();
+                    unmarked.as_object_mut().unwrap().remove("legacy_fill_leaf");
+                    let unmarked_s = unmarked.to_string();
+                    let f_err = funding_of(&s, &unmarked_s).err().expect("must reject legacy funding").to_string();
+                    assert!(f_err.contains("would not derive its covenant"), "unexpected funding error: {f_err}");
+                    let fin_err = covenant_finalize_offer(WORDS.into(), unmarked_s, "00".repeat(32), 0).unwrap_err().to_string();
+                    assert!(fin_err.contains("refund only"), "unexpected finalize error: {fin_err}");
+                    // Empty spk_hex must also fail closed.
+                    let mut no_spk = unmarked;
+                    no_spk["spk_hex"] = serde_json::json!("");
+                    let spk_err = covenant_finalize_offer(WORDS.into(), no_spk.to_string(), "00".repeat(32), 0).unwrap_err().to_string();
+                    assert!(spk_err.contains("missing spk_hex"), "unexpected empty-spk error: {spk_err}");
+                }
+            }
         }
     }
 }
@@ -5021,6 +5084,7 @@ mod last_scan_tests {
                 height: 0,
                 ext: lwk_wollet::elements::BlockExtData::default(),
                 bitcoin_anchor: Some((0, lwk_wollet::elements::BlockHash::all_zeros())),
+                pos_witness: Default::default(),
             },
             unspent: vec![],
             last_unused: lwk_wollet::clients::LastUnused::default(),
