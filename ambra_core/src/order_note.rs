@@ -217,14 +217,27 @@ pub fn min_lot(sell: u64) -> u64 {
     (sell / 1000).max(1)
 }
 
-/// Whether `terms` beside the coin locked derive `spk` exactly, and in which byte order of the
-/// asset ids: the note's own flag first, then the other (the flag only orders the search; the
-/// script decides).
-pub fn terms_derive(pay: &str, sell: u64, terms: &NoteTerms, maker: &MakerKey, spk: &[u8]) -> Option<bool> {
+/// Result of matching a note's terms against an on-chain taproot scriptPubKey.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DerivedMatch {
+    /// Whether the matched covenant leaf baked asset IDs in internal byte order.
+    pub ids_internal: bool,
+    /// True when the matched covenant used the pre-issuance-guard FILL leaf (reclaim only).
+    pub legacy: bool,
+}
+
+/// Whether `terms` beside the coin locked derive `spk` exactly, and in which byte order /
+/// leaf generation: the note's own byte-order flag first, then the other (the flag only orders
+/// the search; the script decides). Checks the issuance-guarded leaf first, then the legacy
+/// pre-guard leaf so pre-upgrade orders remain recoverable for refund.
+pub fn terms_derive(pay: &str, sell: u64, terms: &NoteTerms, maker: &MakerKey, spk: &[u8]) -> Option<DerivedMatch> {
     for ids_internal in [terms.ids_internal, !terms.ids_internal] {
         let Ok(order) = derive_order(pay, sell, terms, maker, ids_internal) else { continue };
         if covd::derive_taptree(&order).is_ok_and(|t| t.script_pubkey == spk) {
-            return Some(ids_internal);
+            return Some(DerivedMatch { ids_internal, legacy: false });
+        }
+        if covd::derive_legacy_taptree(&order).is_ok_and(|t| t.script_pubkey == spk) {
+            return Some(DerivedMatch { ids_internal, legacy: true });
         }
     }
     None
@@ -242,6 +255,8 @@ pub struct FoundOrder {
     pub terms: NoteTerms,
     /// The byte order of the asset ids the covenant was derived from (what the script says).
     pub ids_internal: bool,
+    /// True when the funded script used the pre-issuance-guard FILL leaf (reclaim only).
+    pub legacy: bool,
     pub spk_hex: String,
 }
 
@@ -282,9 +297,9 @@ pub fn orders_from_notes<'a>(
                 if pay.eq_ignore_ascii_case(&terms.receive) {
                     return None;
                 }
-                terms_derive(pay, *sell, &terms, &maker, spk).map(|ids| (i, ids))
+                terms_derive(pay, *sell, &terms, &maker, spk).map(|m| (i, m))
             });
-            if let Some((i, ids_internal)) = hit {
+            if let Some((i, matched)) = hit {
                 let (vout, pay, sell, spk) = locks.remove(i);
                 out.push(FoundOrder {
                     fund_txid: txid,
@@ -292,7 +307,8 @@ pub fn orders_from_notes<'a>(
                     pay,
                     sell_atoms: sell,
                     terms,
-                    ids_internal,
+                    ids_internal: matched.ids_internal,
+                    legacy: matched.legacy,
                     spk_hex: hex(spk),
                 });
             }
@@ -393,17 +409,33 @@ mod tests {
 
     #[test]
     fn the_vectors_terms_derive_the_web_wallets_covenant() {
-        // order-note.test.mjs's order p1 as the web wallet's planPlaceOrder derives it (sell 100.0 of
-        // A for 9,000,000 of B, a time lock, internal byte order; its test maker key: the x-only key
-        // of private key 10, as both program and refund key). The note's terms rebuild that script.
+        // Pre-issuance-guard (Gen 1) vector: sell 100.0 of A for 9,000,000 of B, time lock,
+        // internal byte order. terms_derive recovers it as legacy=true, ids_internal=true.
         let x = "a0434d9e47f3c86235477c7b1ae6ae5d3442d49b1943c2b752a68e2a47e247c7";
-        let spk = unhex("5120683ec5af4bb786fe06462e6bdc20f05c006a7c34de8079592f1e966594a00eb1");
+        let legacy_spk = unhex("5120683ec5af4bb786fe06462e6bdc20f05c006a7c34de8079592f1e966594a00eb1");
         let maker = MakerKey { program: x.into(), x: x.into() };
-        assert_eq!(terms_derive(&ids(0x10), 100_00000000, &vector_terms(), &maker, &spk), Some(true));
+        assert_eq!(
+            terms_derive(&ids(0x10), 100_00000000, &vector_terms(), &maker, &legacy_spk),
+            Some(DerivedMatch { ids_internal: true, legacy: true })
+        );
         // Another amount locked, or the flag's other byte order alone, derives another script.
-        assert_eq!(terms_derive(&ids(0x10), 100_00000001, &vector_terms(), &maker, &spk), None);
-        let order = derive_order(&ids(0x10), 100_00000000, &vector_terms(), &maker, false).unwrap();
-        assert_ne!(covd::derive_taptree(&order).unwrap().script_pubkey, spk);
+        assert_eq!(terms_derive(&ids(0x10), 100_00000001, &vector_terms(), &maker, &legacy_spk), None);
+        let display_order = derive_order(&ids(0x10), 100_00000000, &vector_terms(), &maker, false).unwrap();
+        let display_legacy_spk = covd::derive_legacy_taptree(&display_order).unwrap().script_pubkey;
+        assert_ne!(display_legacy_spk, legacy_spk);
+        // Gen 0 display-order legacy vector recovers as ids_internal=false, legacy=true.
+        assert_eq!(
+            terms_derive(&ids(0x10), 100_00000000, &vector_terms(), &maker, &display_legacy_spk),
+            Some(DerivedMatch { ids_internal: false, legacy: true })
+        );
+        // Guarded internal-order (Gen 2) vector recovers as ids_internal=true, legacy=false.
+        let guarded_order = derive_order(&ids(0x10), 100_00000000, &vector_terms(), &maker, true).unwrap();
+        let guarded_spk = covd::derive_taptree(&guarded_order).unwrap().script_pubkey;
+        assert_ne!(guarded_spk, legacy_spk);
+        assert_eq!(
+            terms_derive(&ids(0x10), 100_00000000, &vector_terms(), &maker, &guarded_spk),
+            Some(DerivedMatch { ids_internal: true, legacy: false })
+        );
     }
 
     #[test]

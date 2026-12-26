@@ -18,10 +18,10 @@
 //! covenant's output-key derivation.
 //!
 //! ASSET BYTE ORDER: the FILL leaf compares the introspected output asset to the
-//! 32 bytes fed here, and those bytes equal the asset id's DISPLAY hex (the same
-//! string the web wallet passes, and the same `AssetId` display form the fill-tx
-//! builder receives). So NO byte reversal is applied — the asset hex string flows
-//! unchanged into the leaf, the CovenantTerms, and `AssetId::from_str`.
+//! 32 bytes fed here. Callers supply the exact 32-byte hex committed to the leaf:
+//! internal byte order for current orders, and display byte order when recovering
+//! or refunding pre-internal-order historical covenants. No reversal is applied
+//! inside this module.
 
 use lwk_wollet::elements::hex::FromHex;
 use lwk_wollet::elements::taproot::{LeafVersion, TaprootBuilder};
@@ -53,6 +53,7 @@ const OP_CHECKSIG: u8 = 0xac;
 const OP_CHECKLOCKTIMEVERIFY: u8 = 0xb1;
 const OP_INSPECTINPUTVALUE: u8 = 0xc9;
 const OP_INSPECTINPUTSCRIPTPUBKEY: u8 = 0xca;
+const OP_INSPECTINPUTISSUANCE: u8 = 0xcc;
 const OP_PUSHCURRENTINPUTINDEX: u8 = 0xcd;
 const OP_INSPECTOUTPUTASSET: u8 = 0xce;
 const OP_INSPECTOUTPUTVALUE: u8 = 0xcf;
@@ -158,8 +159,9 @@ fn hex_fixed(hex: &str, want: usize, what: &str) -> Result<Vec<u8>, String> {
     Ok(v)
 }
 
-/// The pure covenant order parameters (all asset ids as DISPLAY hex — the exact
-/// bytes baked into the leaf and posted in CovenantTerms).
+/// The pure covenant order parameters (`asset_a` / `asset_b` are the exact
+/// 32-byte hex committed to the leaf — internal byte order for current orders,
+/// or display byte order when recovering/refunding historical Gen 0 orders).
 #[derive(Debug, Clone)]
 pub struct DeriveOrder {
     pub asset_a: String,
@@ -187,10 +189,8 @@ pub struct Taptree {
     pub internal_key: Vec<u8>,
 }
 
-/// `buildFillLeaf` — the permissionless FILL tapscript. `asset_a`/`asset_b` are
-/// 32-byte asset ids (display hex bytes); `maker_prog` is the 32-byte v1-taproot
-/// maker-credit witness program.
-pub fn build_fill_leaf(
+#[allow(clippy::too_many_arguments)]
+fn build_fill_leaf_with_guard(
     asset_a: &str,
     asset_b: &str,
     rate_num: u64,
@@ -198,6 +198,7 @@ pub fn build_fill_leaf(
     min_lot: u64,
     maker_prog: &str,
     maker_ver: u8,
+    guard_issuance: bool,
 ) -> Result<Vec<u8>, String> {
     let a = hex_fixed(asset_a, 32, "assetA")?;
     let b = hex_fixed(asset_b, 32, "assetB")?;
@@ -210,6 +211,15 @@ pub fn build_fill_leaf(
     }
 
     let mut s = SB::new();
+    if guard_issuance {
+        // Refuse any asset issuance or reissuance on this covenant input.
+        s.ops(&[
+            OP_PUSHCURRENTINPUTINDEX,
+            OP_INSPECTINPUTISSUANCE,
+            OP_0,
+            OP_EQUALVERIFY,
+        ]);
+    }
     // locked = this covenant input's own value (must be explicit).
     s.ops(&[OP_PUSHCURRENTINPUTINDEX, OP_INSPECTINPUTVALUE]);
     s.ops(&[OP_1, OP_EQUALVERIFY]);
@@ -277,6 +287,40 @@ pub fn build_fill_leaf(
     Ok(s.bytes())
 }
 
+/// `buildFillLeaf` — the permissionless FILL tapscript. `asset_a`/`asset_b` are
+/// 32-byte asset ids (internal byte order for current orders); `maker_prog` is
+/// the 32-byte v1-taproot maker-credit witness program.
+pub fn build_fill_leaf(
+    asset_a: &str,
+    asset_b: &str,
+    rate_num: u64,
+    rate_den: u64,
+    min_lot: u64,
+    maker_prog: &str,
+    maker_ver: u8,
+) -> Result<Vec<u8>, String> {
+    build_fill_leaf_with_guard(
+        asset_a, asset_b, rate_num, rate_den, min_lot, maker_prog, maker_ver, true,
+    )
+}
+
+/// Pre-issuance-guard FILL tapscript (without the leading
+/// `OP_INSPECTINPUTISSUANCE` check), solely for refunding or recovering orders
+/// already funded under that leaf.
+pub fn build_legacy_fill_leaf(
+    asset_a: &str,
+    asset_b: &str,
+    rate_num: u64,
+    rate_den: u64,
+    min_lot: u64,
+    maker_prog: &str,
+    maker_ver: u8,
+) -> Result<Vec<u8>, String> {
+    build_fill_leaf_with_guard(
+        asset_a, asset_b, rate_num, rate_den, min_lot, maker_prog, maker_ver, false,
+    )
+}
+
 /// `buildRefundLeaf` — absolute-CLTV reclaim by the maker after expiry.
 /// `maker_x` is the maker's 32-byte x-only pubkey.
 pub fn build_refund_leaf(expiry_locktime: u32, maker_x: &str) -> Result<Vec<u8>, String> {
@@ -289,12 +333,8 @@ pub fn build_refund_leaf(expiry_locktime: u32, maker_x: &str) -> Result<Vec<u8>,
     Ok(s.bytes())
 }
 
-/// `deriveTaptree` — build the {FILL, REFUND} taptree and return the covenant
-/// scriptPubKey, the FILL/REFUND control blocks, and the merkle path. Reuses
-/// `rust-elements`' taproot builder for the tweak/branch/control-block math so
-/// only the two leaf scripts are hand-emitted.
-pub fn derive_taptree(order: &DeriveOrder) -> Result<Taptree, String> {
-    let fill = build_fill_leaf(
+fn derive_taptree_with_fill(order: &DeriveOrder, guard_issuance: bool) -> Result<Taptree, String> {
+    let fill = build_fill_leaf_with_guard(
         &order.asset_a,
         &order.asset_b,
         order.rate_num,
@@ -302,6 +342,7 @@ pub fn derive_taptree(order: &DeriveOrder) -> Result<Taptree, String> {
         order.min_lot,
         &order.maker_prog,
         order.maker_ver,
+        guard_issuance,
     )?;
     let refund = build_refund_leaf(order.expiry_locktime, &order.maker_x)?;
 
@@ -358,6 +399,52 @@ pub fn derive_taptree(order: &DeriveOrder) -> Result<Taptree, String> {
         refund_control_block: refund_cb,
         internal_key: internal_bytes,
     })
+}
+
+/// `deriveTaptree` — build the {FILL, REFUND} taptree and return the covenant
+/// scriptPubKey, the FILL/REFUND control blocks, and the merkle path.
+pub fn derive_taptree(order: &DeriveOrder) -> Result<Taptree, String> {
+    derive_taptree_with_fill(order, true)
+}
+
+/// Pre-issuance-guard {FILL, REFUND} taptree, solely for refunding or
+/// recovering orders already funded under that leaf.
+pub fn derive_legacy_taptree(order: &DeriveOrder) -> Result<Taptree, String> {
+    derive_taptree_with_fill(order, false)
+}
+
+/// Re-derive the exact {FILL, REFUND} taptree paying `onchain_spk` for a maker
+/// refund: tries the issuance-guarded taptree first, then the pre-issuance-guard
+/// legacy tree, and fails if neither reproduces `onchain_spk`. Rejects a non-NUMS
+/// internal key unless `maker_cancellable_ok` is true.
+pub fn verify_refund_against_spk(
+    order: &DeriveOrder,
+    onchain_spk: &[u8],
+    maker_cancellable_ok: bool,
+) -> Result<Taptree, String> {
+    let nums = Vec::<u8>::from_hex(NUMS_HEX).expect("static NUMS hex");
+    let internal_hex = order.internal_key.as_deref().unwrap_or(NUMS_HEX);
+    let internal_bytes = hex_fixed(internal_hex, 32, "internalKey")?;
+    if !maker_cancellable_ok && internal_bytes != nums {
+        return Err(
+            "non-NUMS internal key: order is maker-cancellable (key-path rug risk); reject unless explicitly allowed"
+                .into(),
+        );
+    }
+    let guarded = derive_taptree(order)?;
+    if guarded.script_pubkey == onchain_spk {
+        return Ok(guarded);
+    }
+    let legacy = derive_legacy_taptree(order)?;
+    if legacy.script_pubkey == onchain_spk {
+        return Ok(legacy);
+    }
+    Err(format!(
+        "reconstructed spk {} (and legacy {}) != on-chain spk {}",
+        hex_of(&guarded.script_pubkey),
+        hex_of(&legacy.script_pubkey),
+        hex_of(onchain_spk)
+    ))
 }
 
 /// `ceilPrice` — required_B = ceil(filled * rateNum / rateDen), rounding in the
@@ -419,6 +506,14 @@ pub fn verify_against_spk(
     }
     let tap = derive_taptree(order)?;
     if tap.script_pubkey != onchain_spk {
+        if let Ok(legacy) = derive_legacy_taptree(order) {
+            if legacy.script_pubkey == onchain_spk {
+                return Err(
+                    "pre-upgrade covenant without input-issuance guard (refund only; taker fill refused)"
+                        .into(),
+                );
+            }
+        }
         return Err(format!(
             "reconstructed spk {} != on-chain spk {}",
             hex_of(&tap.script_pubkey),
@@ -478,9 +573,11 @@ mod tests {
     // in SWK's lwk_wollet/src/seqob_covenant.rs golden vectors: asset_a = 0..31,
     // asset_b = 32..63, rate 3/7, min_lot 5e8, maker_prog = 0x11*32, expiry 400,
     // maker_x = 0x22*32, internal_key = NUMS.
-    const GOLD_FILL_LEAF: &str = "cdc95188cd76938bd59f63cd76938bce518820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f8763cd76938bd1cdca7b8888cd76938bcf518876080065cd1d00000000df6967080000000000000000686708000000000000000068d86976080065cd1d00000000df69080300000000000000d969080600000000000000d769080700000000000000da6977cd7693ce518820202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f88cd7693d1518820111111111111111111111111111111111111111111111111111111111111111188cd7693cf51887cdf";
+    const GOLD_FILL_LEAF: &str = "cdcc0088cdc95188cd76938bd59f63cd76938bce518820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f8763cd76938bd1cdca7b8888cd76938bcf518876080065cd1d00000000df6967080000000000000000686708000000000000000068d86976080065cd1d00000000df69080300000000000000d969080600000000000000d769080700000000000000da6977cd7693ce518820202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f88cd7693d1518820111111111111111111111111111111111111111111111111111111111111111188cd7693cf51887cdf";
+    const GOLD_LEGACY_FILL_LEAF: &str = "cdc95188cd76938bd59f63cd76938bce518820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f8763cd76938bd1cdca7b8888cd76938bcf518876080065cd1d00000000df6967080000000000000000686708000000000000000068d86976080065cd1d00000000df69080300000000000000d969080600000000000000d769080700000000000000da6977cd7693ce518820202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f88cd7693d1518820111111111111111111111111111111111111111111111111111111111111111188cd7693cf51887cdf";
     const GOLD_CTRL_BLOCK: &str = "c550929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0b36045e27b7a5812d8d7339811db86ef98751c7e382a84a1d34949a83b4ae920";
-    const GOLD_ORDER_SPK: &str = "5120b22544534c99090050a06eece12231a2321f4144661ab3964408d5780821afaa";
+    const GOLD_ORDER_SPK: &str = "5120e2efa7e374b19b18b9ec28957013aa2dd746e581e2ba83e850607e0f8f45f15d";
+    const GOLD_LEGACY_ORDER_SPK: &str = "5120b22544534c99090050a06eece12231a2321f4144661ab3964408d5780821afaa";
 
     fn hex32(f: impl Fn(u8) -> u8) -> String {
         (0u8..32).map(|i| format!("{:02x}", f(i))).collect()
@@ -513,12 +610,32 @@ mod tests {
 
     #[test]
     fn taptree_matches_golden() {
-        let tap = derive_taptree(&gold_order()).unwrap();
+        let o = gold_order();
+        let tap = derive_taptree(&o).unwrap();
         assert_eq!(hex_of(&tap.fill_leaf), GOLD_FILL_LEAF, "fill leaf");
         assert_eq!(hex_of(&tap.control_block), GOLD_CTRL_BLOCK, "control block");
         assert_eq!(hex_of(&tap.script_pubkey), GOLD_ORDER_SPK, "order spk");
         // The FILL merkle path is the single REFUND-leaf sibling hash.
         assert_eq!(tap.merkle_path.len(), 1);
+
+        // Legacy pre-issuance-guard derivation stays reclaimable via verify_refund_against_spk,
+        // while taker verify_against_spk rejects it.
+        let leg = derive_legacy_taptree(&o).unwrap();
+        assert_eq!(hex_of(&leg.fill_leaf), GOLD_LEGACY_FILL_LEAF, "legacy fill leaf");
+        assert_eq!(hex_of(&leg.script_pubkey), GOLD_LEGACY_ORDER_SPK, "legacy spk");
+        let taker_err = verify_against_spk(&o, &leg.script_pubkey, false).unwrap_err();
+        assert!(taker_err.contains("refund only"), "unexpected taker error: {taker_err}");
+        let ref_leg = verify_refund_against_spk(&o, &leg.script_pubkey, false).unwrap();
+        assert_eq!(ref_leg.refund_control_block, leg.refund_control_block);
+        let ref_new = verify_refund_against_spk(&o, &tap.script_pubkey, false).unwrap();
+        assert_eq!(ref_new.refund_control_block, tap.refund_control_block);
+        // Non-NUMS internal key is rejected when maker_cancellable_ok is false.
+        let mut non_nums = o.clone();
+        non_nums.internal_key = Some(o.maker_x.clone());
+        let non_nums_tap = derive_taptree(&non_nums).unwrap();
+        let nums_err = verify_refund_against_spk(&non_nums, &non_nums_tap.script_pubkey, false).unwrap_err();
+        assert!(nums_err.contains("non-NUMS"), "unexpected NUMS error: {nums_err}");
+        assert_ne!(ref_leg.refund_control_block, ref_new.refund_control_block);
     }
 
     #[test]
