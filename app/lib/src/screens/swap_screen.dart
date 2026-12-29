@@ -28,6 +28,7 @@ import '../data/ln_take_service.dart';
 import '../data/lsp_bridge_service.dart';
 import '../data/lsp_client.dart' show LnOffer, LspSwapResult;
 import '../data/market_walk.dart';
+import '../data/paylock_service.dart';
 import '../data/placed_orders.dart';
 import '../data/price_service.dart';
 import '../data/sbtc_peg_service.dart';
@@ -51,6 +52,7 @@ import '../widgets/asset_sheet.dart';
 import '../widgets/widgets.dart';
 import '../data/cross_walk.dart';
 import 'cross_lift_screen.dart';
+import 'paylock_screen.dart';
 import 'cross_walk_screen.dart';
 import 'leaf_rail_panel.dart';
 import 'my_orders_screen.dart';
@@ -2174,6 +2176,7 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
         target: h == kBtcSentinel ? RailTarget.btc() : RailTarget.asset(hex: h, ticker: SeqAssets.labelFor(h).ticker));
     return UserComposer(
       key: ValueKey('userComposer-$tag-$_userGeneration'),
+      header: const PayLockCards(), // swaps under way show in both modes
       waitForLiveWallet: true,
       isActive: widget.isActive,
       engine: _userEngine!,
@@ -2267,6 +2270,7 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
             ),
             const SizedBox(height: 12),
           ],
+          const PayLockCards(),
           if (_xInFlight != null) ...[
             _inFlightCrossBanner(_xInFlight!),
             const SizedBox(height: 14),
@@ -2880,7 +2884,45 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
     return (a != null && a > BigInt.zero) ? a : null;
   }
 
-  Future<void> _liftCross(CrossOffer o, {BigInt? requestedAtoms}) async {
+  bool _askingPayLock = false;
+
+  /// Trades [offers] (one direction) for on-chain BTC with the payment lock, where the build names a
+  /// completion service and the maker speaks it. True when there is nothing left to do here; false to
+  /// trade the hash-locked way below. [offers] are tried best first, none more than 2% worse than the
+  /// best, those that cover [atoms] before those that do not (the web wallet's candidates).
+  Future<bool> _payLock(List<CrossOffer> offers, BigInt? atoms) async {
+    if (offers.isEmpty) return false;
+    if (_askingPayLock) return true; // a second tap while the services are asked
+    _askingPayLock = true;
+    try {
+      if (!await PayLockService.instance.ready()) return false;
+    } catch (e) {
+      if (mounted) _snack(prettyErr(e));
+      return true;
+    } finally {
+      _askingPayLock = false;
+    }
+    if (!mounted) return true;
+    final result = await Navigator.of(context)
+        .push<PayLockResult>(MaterialPageRoute(builder: (_) => PayLockScreen(offers: payLockCandidates(offers, atoms), requestedAtoms: atoms)));
+    if (result == PayLockResult.hashLocked) return false;
+    if (result == PayLockResult.started && mounted) {
+      // Cleared, so it is not placed twice.
+      _payAmount.clear();
+      _recvAmount.clear();
+      _resetPriceField();
+    }
+    if (mounted) {
+      _fetchBook();
+      _load();
+    }
+    return true;
+  }
+
+  /// [payLock]: false when the makers were asked for the payment lock already.
+  Future<void> _liftCross(CrossOffer o, {BigInt? requestedAtoms, bool payLock = true}) async {
+    if (payLock && o.assetOnchain && await _payLock([o], requestedAtoms)) return;
+    if (!mounted) return;
     await Navigator.of(context)
         .push(MaterialPageRoute<void>(builder: (_) => CrossLiftScreen(offer: o, requestedAtoms: requestedAtoms)));
     if (mounted) {
@@ -3334,6 +3376,8 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
           return;
         }
         asks.sort((a, b) => a.btcPerAssetAtom.compareTo(b.btcPerAssetAtom));
+        if (await _payLock(asks.where((o) => o.assetOnchain).toList(), reqAtoms)) return;
+        if (!mounted) return;
         if (reqAtoms != null && reqAtoms > BigInt.zero) {
           final plan = planCrossWalk(offers: asks, want: reqAtoms);
           if (plan.offersUsed > 1) {
@@ -3352,13 +3396,13 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
           }
           if (plan.offersUsed == 1) {
             // One offer covers it: the proven single-offer lift, partial-filling to the exact slice.
-            await _liftCross(plan.legs.first.offer, requestedAtoms: reqAtoms);
+            await _liftCross(plan.legs.first.offer, requestedAtoms: reqAtoms, payLock: false);
             return;
           }
           // Nothing plannable (dust-small slice / empty depth): fall through to the cheapest offer so
           // the existing lift path can state its own honest refusal.
         }
-        await _liftCross(asks.first, requestedAtoms: reqAtoms);
+        await _liftCross(asks.first, requestedAtoms: reqAtoms, payLock: false);
       } else {
         // SELL the asset for Bitcoin ON-CHAIN: the REVERSE cross swap (rail 1's sell direction),
         // driven by [XrSwapService] — the maker locks BTC first, then we fund the asset leg behind the
@@ -3712,6 +3756,8 @@ class _SwapTabState extends State<SwapTab> with WidgetsBindingObserver {
           '${hasPeggedBids ? ', or tap one of the offline-resting Bitcoin bids for $tk below.' : '.'}');
       return;
     }
+    if (await _payLock(bids, reqAtoms)) return;
+    if (!mounted) return;
     // Rank: prefer bids that COVER the typed slice (the take is then a partial of ONE offer), then the
     // BEST price for the seller (the MOST BTC per atom), then the closest size.
     if (reqAtoms != null && reqAtoms > BigInt.zero) {

@@ -39,6 +39,8 @@ pub mod contracts;
 /// (`bark::arca`) with the phone's HTTP and store, and the scheduled job's pass.
 pub mod leaves;
 pub mod ark_btc;
+/// The payment lock: signing, checking and finding the swaps of an asset for on-chain bitcoin.
+pub mod paylock;
 /// NIP-44 v2 encryption and BIP340-signed Nostr events: the transport of a site pairing.
 pub mod nostr;
 /// SeqOB passive-CLOB covenant DERIVATION (port of covenant.js: leaves, taptree,
@@ -85,6 +87,26 @@ static TEST_CHAIN: std::sync::Mutex<Option<(Network, u32)>> = std::sync::Mutex::
 pub fn use_test_chain(network: Network, statements_from: u32) {
     *TEST_CHAIN.lock().unwrap_or_else(|e| e.into_inner()) = Some((network, statements_from));
     api::forget_wallets();
+}
+
+/// [`use_test_chain`] for a test that drives the core from Dart: `policy` and `genesis` are
+/// NUL-terminated hex. Answers whether the chain was set. A test build only.
+///
+/// # Safety
+/// Both pointers are valid NUL-terminated strings.
+#[cfg(feature = "test-chain")]
+#[no_mangle]
+pub unsafe extern "C" fn ambra_use_test_chain(policy: *const std::ffi::c_char, genesis: *const std::ffi::c_char) -> bool {
+    let read = |p| std::ffi::CStr::from_ptr(p).to_str().unwrap_or_default().to_string();
+    let (Ok(policy), Ok(genesis)) = (read(policy).parse(), read(genesis).parse()) else { return false };
+    let network = lwk_common::ElementsParamsBuilder::new()
+        .with_policy_asset(policy)
+        .with_genesis_hash(genesis)
+        .with_address_params(Network::sequentia_testnet().address_params())
+        .build();
+    let Ok(network) = network else { return false };
+    use_test_chain(Network::CustomElements(network), 0);
+    true
 }
 
 /// The statements rule's height of the chain [`use_test_chain`] set, if any.

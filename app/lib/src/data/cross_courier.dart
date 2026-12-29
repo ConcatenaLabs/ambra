@@ -157,7 +157,11 @@ class CrossCourier {
   /// Await the next XcMsg of [wantType] for this session, opening sealed swap_msgs and skipping
   /// unknown/out-of-order ones (continue-on-open-failure, matching the Go driver). Surfaces a peer
   /// `fail` as an exception; times out (spending nothing) if the maker goes silent.
-  Future<Map<String, dynamic>> recv(String wantType, {Duration timeout = const Duration(seconds: 30)}) async {
+  Future<Map<String, dynamic>> recv(String wantType, {Duration timeout = const Duration(seconds: 30)}) =>
+      recvAny([wantType], timeout: timeout);
+
+  /// [recv], for the first message of any of [wantTypes].
+  Future<Map<String, dynamic>> recvAny(List<String> wantTypes, {Duration timeout = const Duration(seconds: 30)}) async {
     final deadline = DateTime.now().add(timeout);
     while (true) {
       final remaining = deadline.difference(DateTime.now());
@@ -179,7 +183,7 @@ class CrossCourier {
       if (t == XcType.fail) {
         throw Exception('The maker failed the lift: ${xc['code'] ?? ''} ${xc['message'] ?? ''}'.trim());
       }
-      if (t == wantType) return xc;
+      if (wantTypes.contains(t)) return xc;
       // else: an out-of-order/unknown XcMsg — skip and keep waiting.
     }
   }

@@ -7,6 +7,7 @@ import 'app_store.dart';
 import 'channel_move_service.dart';
 import 'ln_take_service.dart';
 import 'lsp_bridge_service.dart';
+import 'paylock_service.dart';
 import 'placed_orders.dart';
 import 'subasset_buy_service.dart';
 import 'subasset_sell_service.dart';
@@ -37,6 +38,7 @@ Future<List<String>> fundsInFlight({int Function()? nowMs}) async {
   await each('Asset sales', () async => [for (final r in await SubSellStore.loadAll()) if (r.inFlight) 'An asset sale (${_short(r.id)})']);
   await each('Swaps', () async => [for (final r in await SubswapStore.loadAll()) if (!r.terminal) 'A swap (${_short(r.id)})']);
   await each('Bitcoin swaps', () async => [for (final r in await XrSwapStore.inFlightWithFunds()) 'A bitcoin swap (${_short(r.id)})']);
+  await each('Bitcoin swaps', () async => [for (final r in await AppPayLockStore.underWay()) 'A bitcoin swap (${_short('${r['id']}')})']);
   await each('Lightning transfers', () async => [for (final r in await LspBridgeStore.inFlightWithFunds()) 'A Lightning transfer (${_short(r.id)})']);
   await each(
     'Lightning swaps',

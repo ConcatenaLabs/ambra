@@ -22,6 +22,7 @@ import '../data/address_payments.dart';
 import '../data/format.dart';
 import '../data/send_request.dart';
 import '../data/home_coins.dart';
+import '../data/paylock_service.dart';
 import '../data/pretty_error.dart';
 import '../data/hidden_assets.dart';
 import '../data/lightning_to_ark.dart';
@@ -143,12 +144,20 @@ class _ShellState extends State<Shell> {
     final m = await WalletRepository.instance.readMnemonic();
     if (m != null) await DevMode.instance.loadFor(m);
     _onMode();
+    // Swaps of an asset for on-chain BTC under way go on while the app runs.
+    _payLockSaid = PayLockService.instance.said.listen((text) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(ambraSnack(text));
+    });
+    unawaited(PayLockService.instance.start());
     // The sites this wallet is connected to reach it while the wallet is open.
     unawaited(AmbraSites.instance.start().catchError((Object _) {/* the sites screen says the pairings did not read */}));
   }
 
+  StreamSubscription<String>? _payLockSaid;
+
   @override
   void dispose() {
+    unawaited(_payLockSaid?.cancel());
     DevMode.instance.removeListener(_onMode);
     SendRequest.instance.removeListener(_onSendRequest);
     unawaited(AmbraSites.instance.stop());

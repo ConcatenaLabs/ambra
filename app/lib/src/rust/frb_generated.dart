@@ -8,6 +8,7 @@ import 'api/ark_btc.dart';
 import 'api/contracts.dart';
 import 'api/leaves.dart';
 import 'api/nostr.dart';
+import 'api/paylock.dart';
 import 'api/rewards.dart';
 import 'api/signer.dart';
 import 'api/site.dart';
@@ -71,7 +72,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.12.0';
 
   @override
-  int get rustContentHash => -210231720;
+  int get rustContentHash => -1638666879;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -671,6 +672,126 @@ abstract class RustLibApi extends BaseApi {
     required BigInt createdAt,
     required String plaintext,
   });
+
+  String crateApiPaylockPaylockBtcTxid({required String txHex});
+
+  Future<PayLockLock> crateApiPaylockPaylockBuildLock({
+    required String mnemonic,
+    required String esploraUrl,
+    required String terms,
+    required List<FeeAsset> fees,
+    required List<String> refused,
+  });
+
+  Future<void> crateApiPaylockPaylockCanPay({
+    required String mnemonic,
+    required String t4Api,
+    required BigInt sats,
+    required double feeRate,
+    required List<String> held,
+  });
+
+  Future<List<PayLockCandidate>> crateApiPaylockPaylockCandidates({
+    required String mnemonic,
+    required String esploraUrl,
+    required List<String> checked,
+  });
+
+  Future<List<String>> crateApiPaylockPaylockCheck({
+    required String terms,
+    required String lockTx,
+    required int vout,
+    required int lockAnchor,
+    required int btcTip,
+  });
+
+  Future<String> crateApiPaylockPaylockCollect({
+    required String mnemonic,
+    required String t4Api,
+    required int index,
+    required String terms,
+    required String txid,
+    required int vout,
+    required BigInt sats,
+    required double feeRate,
+  });
+
+  Future<String> crateApiPaylockPaylockComplete({
+    required String terms,
+    required String claim,
+    required int height,
+    required List<String> headers,
+    required List<String> txids,
+    required String coinbase,
+    required String payment,
+    required int lockAnchor,
+  });
+
+  Future<PayLockKeys> crateApiPaylockPaylockKeys({
+    required String mnemonic,
+    required int index,
+  });
+
+  Future<String?> crateApiPaylockPaylockOpenNote({
+    required String mnemonic,
+    required String lock,
+    required String sealed,
+  });
+
+  Future<PayLockPayment> crateApiPaylockPaylockPay({
+    required String mnemonic,
+    required String t4Api,
+    required String terms,
+    required double feeRate,
+    required List<String> held,
+  });
+
+  Future<PayLockSale?> crateApiPaylockPaylockSaleOfClaim({
+    required String mnemonic,
+    required String claimTx,
+    required String lockScript,
+    required String asset,
+    required BigInt atoms,
+    required int blockTime,
+  });
+
+  Future<PayLockScripts> crateApiPaylockPaylockScripts({required String terms});
+
+  Future<String> crateApiPaylockPaylockSealNote({
+    required String mnemonic,
+    required String lock,
+    required String note,
+  });
+
+  Future<void> crateApiPaylockPaylockSend({
+    required String esploraUrl,
+    required String txHex,
+  });
+
+  Future<String> crateApiPaylockPaylockSignClaim({
+    required String mnemonic,
+    required int index,
+    required String terms,
+    required String lockTx,
+    required int vout,
+    required BigInt fee,
+  });
+
+  Future<String> crateApiPaylockPaylockSignRefund({
+    required String mnemonic,
+    required int index,
+    required String terms,
+    required String lockTx,
+    required int vout,
+    required BigInt fee,
+  });
+
+  Future<BigInt> crateApiPaylockPaylockTopFee({
+    required String claim,
+    required BigInt value,
+  });
+
+  String crateApiPaylockPaylockTxid({required String txHex});
 
   Future<String> crateApiRewardsPlanRewardBatches({
     required String rewardsJson,
@@ -5066,6 +5187,724 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  String crateApiPaylockPaylockBtcTxid({required String txHex}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(txHex, serializer);
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 112,
+          )!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiPaylockPaylockBtcTxidConstMeta,
+        argValues: [txHex],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPaylockPaylockBtcTxidConstMeta =>
+      const TaskConstMeta(debugName: "paylock_btc_txid", argNames: ["txHex"]);
+
+  @override
+  Future<PayLockLock> crateApiPaylockPaylockBuildLock({
+    required String mnemonic,
+    required String esploraUrl,
+    required String terms,
+    required List<FeeAsset> fees,
+    required List<String> refused,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(mnemonic, serializer);
+          sse_encode_String(esploraUrl, serializer);
+          sse_encode_String(terms, serializer);
+          sse_encode_list_fee_asset(fees, serializer);
+          sse_encode_list_String(refused, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 113,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_pay_lock_lock,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiPaylockPaylockBuildLockConstMeta,
+        argValues: [mnemonic, esploraUrl, terms, fees, refused],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPaylockPaylockBuildLockConstMeta =>
+      const TaskConstMeta(
+        debugName: "paylock_build_lock",
+        argNames: ["mnemonic", "esploraUrl", "terms", "fees", "refused"],
+      );
+
+  @override
+  Future<void> crateApiPaylockPaylockCanPay({
+    required String mnemonic,
+    required String t4Api,
+    required BigInt sats,
+    required double feeRate,
+    required List<String> held,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(mnemonic, serializer);
+          sse_encode_String(t4Api, serializer);
+          sse_encode_u_64(sats, serializer);
+          sse_encode_f_64(feeRate, serializer);
+          sse_encode_list_String(held, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 114,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiPaylockPaylockCanPayConstMeta,
+        argValues: [mnemonic, t4Api, sats, feeRate, held],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPaylockPaylockCanPayConstMeta =>
+      const TaskConstMeta(
+        debugName: "paylock_can_pay",
+        argNames: ["mnemonic", "t4Api", "sats", "feeRate", "held"],
+      );
+
+  @override
+  Future<List<PayLockCandidate>> crateApiPaylockPaylockCandidates({
+    required String mnemonic,
+    required String esploraUrl,
+    required List<String> checked,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(mnemonic, serializer);
+          sse_encode_String(esploraUrl, serializer);
+          sse_encode_list_String(checked, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 115,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_pay_lock_candidate,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiPaylockPaylockCandidatesConstMeta,
+        argValues: [mnemonic, esploraUrl, checked],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPaylockPaylockCandidatesConstMeta =>
+      const TaskConstMeta(
+        debugName: "paylock_candidates",
+        argNames: ["mnemonic", "esploraUrl", "checked"],
+      );
+
+  @override
+  Future<List<String>> crateApiPaylockPaylockCheck({
+    required String terms,
+    required String lockTx,
+    required int vout,
+    required int lockAnchor,
+    required int btcTip,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(terms, serializer);
+          sse_encode_String(lockTx, serializer);
+          sse_encode_u_32(vout, serializer);
+          sse_encode_u_32(lockAnchor, serializer);
+          sse_encode_u_32(btcTip, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 116,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_String,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiPaylockPaylockCheckConstMeta,
+        argValues: [terms, lockTx, vout, lockAnchor, btcTip],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPaylockPaylockCheckConstMeta =>
+      const TaskConstMeta(
+        debugName: "paylock_check",
+        argNames: ["terms", "lockTx", "vout", "lockAnchor", "btcTip"],
+      );
+
+  @override
+  Future<String> crateApiPaylockPaylockCollect({
+    required String mnemonic,
+    required String t4Api,
+    required int index,
+    required String terms,
+    required String txid,
+    required int vout,
+    required BigInt sats,
+    required double feeRate,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(mnemonic, serializer);
+          sse_encode_String(t4Api, serializer);
+          sse_encode_u_32(index, serializer);
+          sse_encode_String(terms, serializer);
+          sse_encode_String(txid, serializer);
+          sse_encode_u_32(vout, serializer);
+          sse_encode_u_64(sats, serializer);
+          sse_encode_f_64(feeRate, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 117,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiPaylockPaylockCollectConstMeta,
+        argValues: [mnemonic, t4Api, index, terms, txid, vout, sats, feeRate],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPaylockPaylockCollectConstMeta =>
+      const TaskConstMeta(
+        debugName: "paylock_collect",
+        argNames: [
+          "mnemonic",
+          "t4Api",
+          "index",
+          "terms",
+          "txid",
+          "vout",
+          "sats",
+          "feeRate",
+        ],
+      );
+
+  @override
+  Future<String> crateApiPaylockPaylockComplete({
+    required String terms,
+    required String claim,
+    required int height,
+    required List<String> headers,
+    required List<String> txids,
+    required String coinbase,
+    required String payment,
+    required int lockAnchor,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(terms, serializer);
+          sse_encode_String(claim, serializer);
+          sse_encode_u_32(height, serializer);
+          sse_encode_list_String(headers, serializer);
+          sse_encode_list_String(txids, serializer);
+          sse_encode_String(coinbase, serializer);
+          sse_encode_String(payment, serializer);
+          sse_encode_u_32(lockAnchor, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 118,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiPaylockPaylockCompleteConstMeta,
+        argValues: [
+          terms,
+          claim,
+          height,
+          headers,
+          txids,
+          coinbase,
+          payment,
+          lockAnchor,
+        ],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPaylockPaylockCompleteConstMeta =>
+      const TaskConstMeta(
+        debugName: "paylock_complete",
+        argNames: [
+          "terms",
+          "claim",
+          "height",
+          "headers",
+          "txids",
+          "coinbase",
+          "payment",
+          "lockAnchor",
+        ],
+      );
+
+  @override
+  Future<PayLockKeys> crateApiPaylockPaylockKeys({
+    required String mnemonic,
+    required int index,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(mnemonic, serializer);
+          sse_encode_u_32(index, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 119,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_pay_lock_keys,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiPaylockPaylockKeysConstMeta,
+        argValues: [mnemonic, index],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPaylockPaylockKeysConstMeta => const TaskConstMeta(
+    debugName: "paylock_keys",
+    argNames: ["mnemonic", "index"],
+  );
+
+  @override
+  Future<String?> crateApiPaylockPaylockOpenNote({
+    required String mnemonic,
+    required String lock,
+    required String sealed,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(mnemonic, serializer);
+          sse_encode_String(lock, serializer);
+          sse_encode_String(sealed, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 120,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_String,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiPaylockPaylockOpenNoteConstMeta,
+        argValues: [mnemonic, lock, sealed],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPaylockPaylockOpenNoteConstMeta =>
+      const TaskConstMeta(
+        debugName: "paylock_open_note",
+        argNames: ["mnemonic", "lock", "sealed"],
+      );
+
+  @override
+  Future<PayLockPayment> crateApiPaylockPaylockPay({
+    required String mnemonic,
+    required String t4Api,
+    required String terms,
+    required double feeRate,
+    required List<String> held,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(mnemonic, serializer);
+          sse_encode_String(t4Api, serializer);
+          sse_encode_String(terms, serializer);
+          sse_encode_f_64(feeRate, serializer);
+          sse_encode_list_String(held, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 121,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_pay_lock_payment,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiPaylockPaylockPayConstMeta,
+        argValues: [mnemonic, t4Api, terms, feeRate, held],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPaylockPaylockPayConstMeta => const TaskConstMeta(
+    debugName: "paylock_pay",
+    argNames: ["mnemonic", "t4Api", "terms", "feeRate", "held"],
+  );
+
+  @override
+  Future<PayLockSale?> crateApiPaylockPaylockSaleOfClaim({
+    required String mnemonic,
+    required String claimTx,
+    required String lockScript,
+    required String asset,
+    required BigInt atoms,
+    required int blockTime,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(mnemonic, serializer);
+          sse_encode_String(claimTx, serializer);
+          sse_encode_String(lockScript, serializer);
+          sse_encode_String(asset, serializer);
+          sse_encode_u_64(atoms, serializer);
+          sse_encode_u_32(blockTime, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 122,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_box_autoadd_pay_lock_sale,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiPaylockPaylockSaleOfClaimConstMeta,
+        argValues: [mnemonic, claimTx, lockScript, asset, atoms, blockTime],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPaylockPaylockSaleOfClaimConstMeta =>
+      const TaskConstMeta(
+        debugName: "paylock_sale_of_claim",
+        argNames: [
+          "mnemonic",
+          "claimTx",
+          "lockScript",
+          "asset",
+          "atoms",
+          "blockTime",
+        ],
+      );
+
+  @override
+  Future<PayLockScripts> crateApiPaylockPaylockScripts({
+    required String terms,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(terms, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 123,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_pay_lock_scripts,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiPaylockPaylockScriptsConstMeta,
+        argValues: [terms],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPaylockPaylockScriptsConstMeta =>
+      const TaskConstMeta(debugName: "paylock_scripts", argNames: ["terms"]);
+
+  @override
+  Future<String> crateApiPaylockPaylockSealNote({
+    required String mnemonic,
+    required String lock,
+    required String note,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(mnemonic, serializer);
+          sse_encode_String(lock, serializer);
+          sse_encode_String(note, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 124,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiPaylockPaylockSealNoteConstMeta,
+        argValues: [mnemonic, lock, note],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPaylockPaylockSealNoteConstMeta =>
+      const TaskConstMeta(
+        debugName: "paylock_seal_note",
+        argNames: ["mnemonic", "lock", "note"],
+      );
+
+  @override
+  Future<void> crateApiPaylockPaylockSend({
+    required String esploraUrl,
+    required String txHex,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(esploraUrl, serializer);
+          sse_encode_String(txHex, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 125,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiPaylockPaylockSendConstMeta,
+        argValues: [esploraUrl, txHex],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPaylockPaylockSendConstMeta => const TaskConstMeta(
+    debugName: "paylock_send",
+    argNames: ["esploraUrl", "txHex"],
+  );
+
+  @override
+  Future<String> crateApiPaylockPaylockSignClaim({
+    required String mnemonic,
+    required int index,
+    required String terms,
+    required String lockTx,
+    required int vout,
+    required BigInt fee,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(mnemonic, serializer);
+          sse_encode_u_32(index, serializer);
+          sse_encode_String(terms, serializer);
+          sse_encode_String(lockTx, serializer);
+          sse_encode_u_32(vout, serializer);
+          sse_encode_u_64(fee, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 126,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiPaylockPaylockSignClaimConstMeta,
+        argValues: [mnemonic, index, terms, lockTx, vout, fee],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPaylockPaylockSignClaimConstMeta =>
+      const TaskConstMeta(
+        debugName: "paylock_sign_claim",
+        argNames: ["mnemonic", "index", "terms", "lockTx", "vout", "fee"],
+      );
+
+  @override
+  Future<String> crateApiPaylockPaylockSignRefund({
+    required String mnemonic,
+    required int index,
+    required String terms,
+    required String lockTx,
+    required int vout,
+    required BigInt fee,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(mnemonic, serializer);
+          sse_encode_u_32(index, serializer);
+          sse_encode_String(terms, serializer);
+          sse_encode_String(lockTx, serializer);
+          sse_encode_u_32(vout, serializer);
+          sse_encode_u_64(fee, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 127,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiPaylockPaylockSignRefundConstMeta,
+        argValues: [mnemonic, index, terms, lockTx, vout, fee],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPaylockPaylockSignRefundConstMeta =>
+      const TaskConstMeta(
+        debugName: "paylock_sign_refund",
+        argNames: ["mnemonic", "index", "terms", "lockTx", "vout", "fee"],
+      );
+
+  @override
+  Future<BigInt> crateApiPaylockPaylockTopFee({
+    required String claim,
+    required BigInt value,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(claim, serializer);
+          sse_encode_u_64(value, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 128,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_u_64,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiPaylockPaylockTopFeeConstMeta,
+        argValues: [claim, value],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPaylockPaylockTopFeeConstMeta =>
+      const TaskConstMeta(
+        debugName: "paylock_top_fee",
+        argNames: ["claim", "value"],
+      );
+
+  @override
+  String crateApiPaylockPaylockTxid({required String txHex}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(txHex, serializer);
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 129,
+          )!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiPaylockPaylockTxidConstMeta,
+        argValues: [txHex],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPaylockPaylockTxidConstMeta =>
+      const TaskConstMeta(debugName: "paylock_txid", argNames: ["txHex"]);
+
+  @override
   Future<String> crateApiRewardsPlanRewardBatches({
     required String rewardsJson,
     required String settingsJson,
@@ -5081,7 +5920,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 112,
+            funcId: 130,
             port: port_,
           );
         },
@@ -5112,7 +5951,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 113,
+            funcId: 131,
             port: port_,
           );
         },
@@ -5140,7 +5979,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 114,
+            funcId: 132,
             port: port_,
           );
         },
@@ -5168,7 +6007,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 115,
+            funcId: 133,
             port: port_,
           );
         },
@@ -5208,7 +6047,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 116,
+            funcId: 134,
             port: port_,
           );
         },
@@ -5246,7 +6085,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 117,
+            funcId: 135,
             port: port_,
           );
         },
@@ -5280,7 +6119,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 118,
+            funcId: 136,
             port: port_,
           );
         },
@@ -5314,7 +6153,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 119,
+            funcId: 137,
             port: port_,
           );
         },
@@ -5353,7 +6192,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 120,
+            funcId: 138,
             port: port_,
           );
         },
@@ -5387,7 +6226,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 121,
+            funcId: 139,
             port: port_,
           );
         },
@@ -5421,7 +6260,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 122,
+            funcId: 140,
             port: port_,
           );
         },
@@ -5471,7 +6310,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 123,
+            funcId: 141,
             port: port_,
           );
         },
@@ -5532,7 +6371,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 124,
+            funcId: 142,
             port: port_,
           );
         },
@@ -5566,7 +6405,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 125,
+            funcId: 143,
           )!;
         },
         codec: SseCodec(
@@ -5600,7 +6439,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 126,
+            funcId: 144,
           )!;
         },
         codec: SseCodec(
@@ -5632,7 +6471,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 127,
+            funcId: 145,
           )!;
         },
         codec: SseCodec(
@@ -5668,7 +6507,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 128,
+            funcId: 146,
             port: port_,
           );
         },
@@ -5704,7 +6543,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 129,
+            funcId: 147,
             port: port_,
           );
         },
@@ -5733,7 +6572,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 130,
+            funcId: 148,
             port: port_,
           );
         },
@@ -5761,7 +6600,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 131,
+            funcId: 149,
             port: port_,
           );
         },
@@ -5797,7 +6636,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 132,
+            funcId: 150,
             port: port_,
           );
         },
@@ -5831,7 +6670,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 133,
+            funcId: 151,
             port: port_,
           );
         },
@@ -5861,7 +6700,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 134,
+            funcId: 152,
             port: port_,
           );
         },
@@ -5890,7 +6729,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 135,
+            funcId: 153,
             port: port_,
           );
         },
@@ -5920,7 +6759,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 136,
+            funcId: 154,
           )!;
         },
         codec: SseCodec(
@@ -5947,7 +6786,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 137,
+            funcId: 155,
           )!;
         },
         codec: SseCodec(
@@ -5974,7 +6813,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 138,
+            funcId: 156,
           )!;
         },
         codec: SseCodec(
@@ -6007,7 +6846,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 139,
+            funcId: 157,
             port: port_,
           );
         },
@@ -6041,7 +6880,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 140,
+            funcId: 158,
             port: port_,
           );
         },
@@ -6076,7 +6915,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 141,
+            funcId: 159,
             port: port_,
           );
         },
@@ -6114,7 +6953,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 142,
+            funcId: 160,
             port: port_,
           );
         },
@@ -6143,7 +6982,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 143,
+            funcId: 161,
           )!;
         },
         codec: SseCodec(
@@ -6178,7 +7017,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 144,
+            funcId: 162,
             port: port_,
           );
         },
@@ -6218,7 +7057,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 145,
+            funcId: 163,
             port: port_,
           );
         },
@@ -6252,7 +7091,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 146,
+            funcId: 164,
             port: port_,
           );
         },
@@ -6290,7 +7129,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 147,
+            funcId: 165,
             port: port_,
           );
         },
@@ -6320,7 +7159,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 148,
+            funcId: 166,
             port: port_,
           );
         },
@@ -6348,7 +7187,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 149,
+            funcId: 167,
             port: port_,
           );
         },
@@ -6376,7 +7215,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 150,
+            funcId: 168,
             port: port_,
           );
         },
@@ -6410,7 +7249,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 151,
+            funcId: 169,
             port: port_,
           );
         },
@@ -6449,7 +7288,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 152,
+            funcId: 170,
             port: port_,
           );
         },
@@ -6483,7 +7322,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 153,
+            funcId: 171,
             port: port_,
           );
         },
@@ -6517,7 +7356,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 154,
+            funcId: 172,
             port: port_,
           );
         },
@@ -6547,7 +7386,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 155,
+            funcId: 173,
             port: port_,
           );
         },
@@ -6579,7 +7418,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 156,
+            funcId: 174,
             port: port_,
           );
         },
@@ -6609,7 +7448,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 157,
+            funcId: 175,
             port: port_,
           );
         },
@@ -6637,7 +7476,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 158,
+            funcId: 176,
             port: port_,
           );
         },
@@ -6673,7 +7512,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 159,
+            funcId: 177,
             port: port_,
           );
         },
@@ -6707,7 +7546,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 160,
+            funcId: 178,
             port: port_,
           );
         },
@@ -6741,7 +7580,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 161,
+            funcId: 179,
             port: port_,
           );
         },
@@ -6788,7 +7627,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 162,
+            funcId: 180,
             port: port_,
           );
         },
@@ -6836,7 +7675,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 163,
+            funcId: 181,
             port: port_,
           );
         },
@@ -6875,7 +7714,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 164,
+            funcId: 182,
             port: port_,
           );
         },
@@ -6921,7 +7760,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 165,
+            funcId: 183,
             port: port_,
           );
         },
@@ -6969,7 +7808,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 166,
+            funcId: 184,
             port: port_,
           );
         },
@@ -7006,7 +7845,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 167,
+            funcId: 185,
             port: port_,
           );
         },
@@ -7036,7 +7875,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 168,
+            funcId: 186,
             port: port_,
           );
         },
@@ -7072,7 +7911,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 169,
+            funcId: 187,
             port: port_,
           );
         },
@@ -7107,7 +7946,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 170,
+            funcId: 188,
             port: port_,
           );
         },
@@ -7159,7 +7998,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 171,
+            funcId: 189,
             port: port_,
           );
         },
@@ -7213,7 +8052,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 172,
+            funcId: 190,
             port: port_,
           );
         },
@@ -7252,7 +8091,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 173,
+            funcId: 191,
             port: port_,
           );
         },
@@ -7296,7 +8135,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 174,
+            funcId: 192,
             port: port_,
           );
         },
@@ -7335,7 +8174,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 175,
+            funcId: 193,
             port: port_,
           );
         },
@@ -7389,7 +8228,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 176,
+            funcId: 194,
             port: port_,
           );
         },
@@ -7449,7 +8288,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 177,
+            funcId: 195,
             port: port_,
           );
         },
@@ -7644,6 +8483,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   JoinPlan dco_decode_box_autoadd_join_plan(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_join_plan(raw);
+  }
+
+  @protected
+  PayLockSale dco_decode_box_autoadd_pay_lock_sale(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_pay_lock_sale(raw);
   }
 
   @protected
@@ -8100,6 +8945,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<FeeAsset> dco_decode_list_fee_asset(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_fee_asset).toList();
+  }
+
+  @protected
   List<MempoolStep> dco_decode_list_mempool_step(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_mempool_step).toList();
@@ -8109,6 +8960,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   List<NoteOrder> dco_decode_list_note_order(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_note_order).toList();
+  }
+
+  @protected
+  List<PayLockCandidate> dco_decode_list_pay_lock_candidate(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_pay_lock_candidate).toList();
   }
 
   @protected
@@ -8231,6 +9088,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  PayLockSale? dco_decode_opt_box_autoadd_pay_lock_sale(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_pay_lock_sale(raw);
+  }
+
+  @protected
   StakeCoin? dco_decode_opt_box_autoadd_stake_coin(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_stake_coin(raw);
@@ -8290,6 +9153,90 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       fromHex: dco_decode_String(arr[0]),
       createdAt: dco_decode_u_64(arr[1]),
       text: dco_decode_String(arr[2]),
+    );
+  }
+
+  @protected
+  PayLockCandidate dco_decode_pay_lock_candidate(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    return PayLockCandidate(
+      txid: dco_decode_String(arr[0]),
+      vout: dco_decode_u_32(arr[1]),
+      asset: dco_decode_String(arr[2]),
+      atoms: dco_decode_u_64(arr[3]),
+      script: dco_decode_String(arr[4]),
+      txHex: dco_decode_String(arr[5]),
+    );
+  }
+
+  @protected
+  PayLockKeys dco_decode_pay_lock_keys(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return PayLockKeys(
+      buyer: dco_decode_String(arr[0]),
+      seller: dco_decode_String(arr[1]),
+      receiveKey: dco_decode_String(arr[2]),
+    );
+  }
+
+  @protected
+  PayLockLock dco_decode_pay_lock_lock(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return PayLockLock(
+      hex: dco_decode_String(arr[0]),
+      txid: dco_decode_String(arr[1]),
+      vout: dco_decode_u_32(arr[2]),
+      parents: dco_decode_list_String(arr[3]),
+    );
+  }
+
+  @protected
+  PayLockPayment dco_decode_pay_lock_payment(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    return PayLockPayment(
+      hex: dco_decode_String(arr[0]),
+      txid: dco_decode_String(arr[1]),
+      feeSats: dco_decode_u_64(arr[2]),
+      inputs: dco_decode_list_String(arr[3]),
+      cancelHex: dco_decode_String(arr[4]),
+      cancelTxid: dco_decode_String(arr[5]),
+    );
+  }
+
+  @protected
+  PayLockSale dco_decode_pay_lock_sale(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return PayLockSale(
+      index: dco_decode_u_32(arr[0]),
+      terms: dco_decode_String(arr[1]),
+    );
+  }
+
+  @protected
+  PayLockScripts dco_decode_pay_lock_scripts(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return PayLockScripts(
+      scriptPubkey: dco_decode_String(arr[0]),
+      receiveAddress: dco_decode_String(arr[1]),
+      receiveScriptPubkey: dco_decode_String(arr[2]),
     );
   }
 
@@ -8788,6 +9735,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   JoinPlan sse_decode_box_autoadd_join_plan(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_join_plan(deserializer));
+  }
+
+  @protected
+  PayLockSale sse_decode_box_autoadd_pay_lock_sale(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_pay_lock_sale(deserializer));
   }
 
   @protected
@@ -9358,6 +10313,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<FeeAsset> sse_decode_list_fee_asset(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <FeeAsset>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_fee_asset(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   List<MempoolStep> sse_decode_list_mempool_step(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -9377,6 +10344,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <NoteOrder>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_note_order(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<PayLockCandidate> sse_decode_list_pay_lock_candidate(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <PayLockCandidate>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_pay_lock_candidate(deserializer));
     }
     return ans_;
   }
@@ -9566,6 +10547,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  PayLockSale? sse_decode_opt_box_autoadd_pay_lock_sale(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_pay_lock_sale(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   StakeCoin? sse_decode_opt_box_autoadd_stake_coin(
     SseDeserializer deserializer,
   ) {
@@ -9639,6 +10633,93 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       fromHex: var_fromHex,
       createdAt: var_createdAt,
       text: var_text,
+    );
+  }
+
+  @protected
+  PayLockCandidate sse_decode_pay_lock_candidate(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_txid = sse_decode_String(deserializer);
+    var var_vout = sse_decode_u_32(deserializer);
+    var var_asset = sse_decode_String(deserializer);
+    var var_atoms = sse_decode_u_64(deserializer);
+    var var_script = sse_decode_String(deserializer);
+    var var_txHex = sse_decode_String(deserializer);
+    return PayLockCandidate(
+      txid: var_txid,
+      vout: var_vout,
+      asset: var_asset,
+      atoms: var_atoms,
+      script: var_script,
+      txHex: var_txHex,
+    );
+  }
+
+  @protected
+  PayLockKeys sse_decode_pay_lock_keys(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_buyer = sse_decode_String(deserializer);
+    var var_seller = sse_decode_String(deserializer);
+    var var_receiveKey = sse_decode_String(deserializer);
+    return PayLockKeys(
+      buyer: var_buyer,
+      seller: var_seller,
+      receiveKey: var_receiveKey,
+    );
+  }
+
+  @protected
+  PayLockLock sse_decode_pay_lock_lock(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_hex = sse_decode_String(deserializer);
+    var var_txid = sse_decode_String(deserializer);
+    var var_vout = sse_decode_u_32(deserializer);
+    var var_parents = sse_decode_list_String(deserializer);
+    return PayLockLock(
+      hex: var_hex,
+      txid: var_txid,
+      vout: var_vout,
+      parents: var_parents,
+    );
+  }
+
+  @protected
+  PayLockPayment sse_decode_pay_lock_payment(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_hex = sse_decode_String(deserializer);
+    var var_txid = sse_decode_String(deserializer);
+    var var_feeSats = sse_decode_u_64(deserializer);
+    var var_inputs = sse_decode_list_String(deserializer);
+    var var_cancelHex = sse_decode_String(deserializer);
+    var var_cancelTxid = sse_decode_String(deserializer);
+    return PayLockPayment(
+      hex: var_hex,
+      txid: var_txid,
+      feeSats: var_feeSats,
+      inputs: var_inputs,
+      cancelHex: var_cancelHex,
+      cancelTxid: var_cancelTxid,
+    );
+  }
+
+  @protected
+  PayLockSale sse_decode_pay_lock_sale(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_index = sse_decode_u_32(deserializer);
+    var var_terms = sse_decode_String(deserializer);
+    return PayLockSale(index: var_index, terms: var_terms);
+  }
+
+  @protected
+  PayLockScripts sse_decode_pay_lock_scripts(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_scriptPubkey = sse_decode_String(deserializer);
+    var var_receiveAddress = sse_decode_String(deserializer);
+    var var_receiveScriptPubkey = sse_decode_String(deserializer);
+    return PayLockScripts(
+      scriptPubkey: var_scriptPubkey,
+      receiveAddress: var_receiveAddress,
+      receiveScriptPubkey: var_receiveScriptPubkey,
     );
   }
 
@@ -10153,6 +11234,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_pay_lock_sale(
+    PayLockSale self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_pay_lock_sale(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_stake_coin(
     StakeCoin self,
     SseSerializer serializer,
@@ -10578,6 +11668,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_fee_asset(
+    List<FeeAsset> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_fee_asset(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_mempool_step(
     List<MempoolStep> self,
     SseSerializer serializer,
@@ -10598,6 +11700,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_note_order(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_pay_lock_candidate(
+    List<PayLockCandidate> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_pay_lock_candidate(item, serializer);
     }
   }
 
@@ -10769,6 +11883,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_pay_lock_sale(
+    PayLockSale? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_pay_lock_sale(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_opt_box_autoadd_stake_coin(
     StakeCoin? self,
     SseSerializer serializer,
@@ -10840,6 +11967,69 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.fromHex, serializer);
     sse_encode_u_64(self.createdAt, serializer);
     sse_encode_String(self.text, serializer);
+  }
+
+  @protected
+  void sse_encode_pay_lock_candidate(
+    PayLockCandidate self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.txid, serializer);
+    sse_encode_u_32(self.vout, serializer);
+    sse_encode_String(self.asset, serializer);
+    sse_encode_u_64(self.atoms, serializer);
+    sse_encode_String(self.script, serializer);
+    sse_encode_String(self.txHex, serializer);
+  }
+
+  @protected
+  void sse_encode_pay_lock_keys(PayLockKeys self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.buyer, serializer);
+    sse_encode_String(self.seller, serializer);
+    sse_encode_String(self.receiveKey, serializer);
+  }
+
+  @protected
+  void sse_encode_pay_lock_lock(PayLockLock self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.hex, serializer);
+    sse_encode_String(self.txid, serializer);
+    sse_encode_u_32(self.vout, serializer);
+    sse_encode_list_String(self.parents, serializer);
+  }
+
+  @protected
+  void sse_encode_pay_lock_payment(
+    PayLockPayment self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.hex, serializer);
+    sse_encode_String(self.txid, serializer);
+    sse_encode_u_64(self.feeSats, serializer);
+    sse_encode_list_String(self.inputs, serializer);
+    sse_encode_String(self.cancelHex, serializer);
+    sse_encode_String(self.cancelTxid, serializer);
+  }
+
+  @protected
+  void sse_encode_pay_lock_sale(PayLockSale self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_32(self.index, serializer);
+    sse_encode_String(self.terms, serializer);
+  }
+
+  @protected
+  void sse_encode_pay_lock_scripts(
+    PayLockScripts self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.scriptPubkey, serializer);
+    sse_encode_String(self.receiveAddress, serializer);
+    sse_encode_String(self.receiveScriptPubkey, serializer);
   }
 
   @protected

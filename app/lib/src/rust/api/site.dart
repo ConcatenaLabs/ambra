@@ -6,7 +6,7 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `allowed_sighash`, `broadcast_tx`, `read_pset`, `refusal_json`, `refused`, `scope_answer`, `scope_json`, `scope_refusal`, `script_address`, `sign_answer`, `unreadable`, `utxos_of`
+// These functions are ignored because they are not marked as `pub`: `allowed_sighash`, `amount_refusal`, `approval_json`, `broadcast_tx`, `canonical_reading`, `checked_amounts`, `read_pset`, `refusal_json`, `refused`, `scope_answer`, `scope_json`, `scope_refusal`, `script_address`, `sign_answer`, `unreadable`, `utxos_of`
 
 /// `getNetwork`: the network's name and its genesis block hash.
 SiteNetwork siteNetwork() => RustLib.instance.api.crateApiSiteSiteNetwork();
@@ -29,7 +29,8 @@ Future<List<SiteUtxo>> siteUtxos({
 /// coversAllOutputs, fees: [{ asset, value }], coversAllInputs, issuances: [...] }` (the kit's
 /// `Wollet.signingScope`, with each output's address in the clear when its script has one), or `{
 /// refusal: { code, ... } }`. `allow_sighash` lists the hash types besides `all` the site declared,
-/// by the kit's names. The wallet is synced first, so its records are the chain's now.
+/// by the kit's names. `digest` carries a canonical encoding of the complete reading, including
+/// the kit digest, for approval. The wallet is synced first, so its records are the chain's now.
 Future<String> sitePsetScope({
   required String mnemonic,
   required String esploraUrl,
@@ -43,7 +44,8 @@ Future<String> sitePsetScope({
 );
 
 /// Signs `pset` as [`site_pset_scope`] read it: the reading is made again, with every key origin
-/// taken off, and nothing is signed unless it gives `shown_digest`. Answers `{ "pset": base64 }`,
+/// taken off, and nothing is signed unless its complete reading gives the approval token
+/// `shown_digest` (including the kit digest). Answers `{ "pset": base64 }`,
 /// signed for exactly the coins the reading named, with no key origin on it, neither finalized nor
 /// broadcast; or `{ "refusal": { code, ... } }` (the kit's codes, and `digest-mismatch`,
 /// `not-all-signed`), with nothing signed.

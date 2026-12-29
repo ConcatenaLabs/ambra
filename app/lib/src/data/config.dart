@@ -176,6 +176,19 @@ class Backend {
   /// Public block-explorer (Esplora SPA) page for a transaction.
   static String explorerTx(String txid) => '$_origin/explorer/tx/$txid';
 
+  /// The same for a Bitcoin (testnet4) transaction.
+  static String testnet4Tx(String txid) => '$_origin/testnet4/tx/$txid';
+
+  /// The completion services this build trades BTC through on the chain with the payment lock
+  /// (paylock_service.dart), best run by different operators: comma-separated addresses, a path being
+  /// one on the node's own. None: BTC on the chain trades the hash-locked way, as before. The web
+  /// wallet's `SEQ_PAYLOCK`.
+  static const _payLock = String.fromEnvironment('AMBRA_PAYLOCK');
+  static List<String> get payLockServices => [
+        for (final s in _payLock.split(','))
+          if (s.trim().isNotEmpty) s.trim().startsWith('/') ? '$_origin${s.trim()}' : s.trim(),
+      ];
+
   /// Public block-explorer page for an asset (restricted-asset terms link).
   static String explorerAsset(String assetId) => '$_origin/explorer/asset/$assetId';
 

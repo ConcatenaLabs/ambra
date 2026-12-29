@@ -327,9 +327,12 @@ UserTradeEngine _newTradeEngine(String walletTag) {
 const Duration kMakerPostTimeout = Duration(minutes: 5);
 
 class UserComposer extends StatefulWidget {
-  const UserComposer({super.key, required this.engine, required this.assets, required this.held, required this.ticker,
+  const UserComposer({super.key, this.header, required this.engine, required this.assets, required this.held, required this.ticker,
       required this.precision, this.admittedReceives, this.onMoved, this.known, this.isHidden, this.refValue, this.relay, this.marketGet,
       this.draftKey, this.notVested, this.waitForLiveWallet = false, this.isActive = true});
+
+  /// Shown above the composer, or nothing.
+  final Widget? header;
   final UserTradeEngine engine;
   /// What can be paid: BTC always, and every other asset the wallet holds.
   final List<String> Function() assets;
@@ -1094,6 +1097,7 @@ class _UserComposerState extends State<UserComposer> {
     bool done(Map r) => ['settled', 'returned', 'failed'].contains(r['state']);
     final dir = _pay != null && _get != null && _pay != _get ? canonicalPair(_pay!, _get!, widget.ticker) : null;
     return ListView(key: const ValueKey('userComposer'), padding: const EdgeInsets.fromLTRB(20, 20, 20, 24), children: [
+      ?widget.header,
       Text(UserWords.title, style: Theme.of(context).textTheme.headlineSmall),
       const SizedBox(height: 12),
       Text(UserWords.pay, style: Theme.of(context).textTheme.labelLarge),

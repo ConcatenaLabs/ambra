@@ -8,6 +8,7 @@ import 'api/ark_btc.dart';
 import 'api/contracts.dart';
 import 'api/leaves.dart';
 import 'api/nostr.dart';
+import 'api/paylock.dart';
 import 'api/rewards.dart';
 import 'api/signer.dart';
 import 'api/site.dart';
@@ -104,6 +105,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   JoinPlan dco_decode_box_autoadd_join_plan(dynamic raw);
+
+  @protected
+  PayLockSale dco_decode_box_autoadd_pay_lock_sale(dynamic raw);
 
   @protected
   StakeCoin dco_decode_box_autoadd_stake_coin(dynamic raw);
@@ -231,10 +235,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<FamilyJoin> dco_decode_list_family_join(dynamic raw);
 
   @protected
+  List<FeeAsset> dco_decode_list_fee_asset(dynamic raw);
+
+  @protected
   List<MempoolStep> dco_decode_list_mempool_step(dynamic raw);
 
   @protected
   List<NoteOrder> dco_decode_list_note_order(dynamic raw);
+
+  @protected
+  List<PayLockCandidate> dco_decode_list_pay_lock_candidate(dynamic raw);
 
   @protected
   Uint32List dco_decode_list_prim_u_32_strict(dynamic raw);
@@ -282,6 +292,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FeeAsset? dco_decode_opt_box_autoadd_fee_asset(dynamic raw);
 
   @protected
+  PayLockSale? dco_decode_opt_box_autoadd_pay_lock_sale(dynamic raw);
+
+  @protected
   StakeCoin? dco_decode_opt_box_autoadd_stake_coin(dynamic raw);
 
   @protected
@@ -303,6 +316,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PairingMessage dco_decode_pairing_message(dynamic raw);
+
+  @protected
+  PayLockCandidate dco_decode_pay_lock_candidate(dynamic raw);
+
+  @protected
+  PayLockKeys dco_decode_pay_lock_keys(dynamic raw);
+
+  @protected
+  PayLockLock dco_decode_pay_lock_lock(dynamic raw);
+
+  @protected
+  PayLockPayment dco_decode_pay_lock_payment(dynamic raw);
+
+  @protected
+  PayLockSale dco_decode_pay_lock_sale(dynamic raw);
+
+  @protected
+  PayLockScripts dco_decode_pay_lock_scripts(dynamic raw);
 
   @protected
   PoolThresholds dco_decode_pool_thresholds(dynamic raw);
@@ -460,6 +491,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   JoinPlan sse_decode_box_autoadd_join_plan(SseDeserializer deserializer);
 
   @protected
+  PayLockSale sse_decode_box_autoadd_pay_lock_sale(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   StakeCoin sse_decode_box_autoadd_stake_coin(SseDeserializer deserializer);
 
   @protected
@@ -613,10 +649,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<FamilyJoin> sse_decode_list_family_join(SseDeserializer deserializer);
 
   @protected
+  List<FeeAsset> sse_decode_list_fee_asset(SseDeserializer deserializer);
+
+  @protected
   List<MempoolStep> sse_decode_list_mempool_step(SseDeserializer deserializer);
 
   @protected
   List<NoteOrder> sse_decode_list_note_order(SseDeserializer deserializer);
+
+  @protected
+  List<PayLockCandidate> sse_decode_list_pay_lock_candidate(
+    SseDeserializer deserializer,
+  );
 
   @protected
   Uint32List sse_decode_list_prim_u_32_strict(SseDeserializer deserializer);
@@ -668,6 +712,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   FeeAsset? sse_decode_opt_box_autoadd_fee_asset(SseDeserializer deserializer);
 
   @protected
+  PayLockSale? sse_decode_opt_box_autoadd_pay_lock_sale(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   StakeCoin? sse_decode_opt_box_autoadd_stake_coin(
     SseDeserializer deserializer,
   );
@@ -691,6 +740,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PairingMessage sse_decode_pairing_message(SseDeserializer deserializer);
+
+  @protected
+  PayLockCandidate sse_decode_pay_lock_candidate(SseDeserializer deserializer);
+
+  @protected
+  PayLockKeys sse_decode_pay_lock_keys(SseDeserializer deserializer);
+
+  @protected
+  PayLockLock sse_decode_pay_lock_lock(SseDeserializer deserializer);
+
+  @protected
+  PayLockPayment sse_decode_pay_lock_payment(SseDeserializer deserializer);
+
+  @protected
+  PayLockSale sse_decode_pay_lock_sale(SseDeserializer deserializer);
+
+  @protected
+  PayLockScripts sse_decode_pay_lock_scripts(SseDeserializer deserializer);
 
   @protected
   PoolThresholds sse_decode_pool_thresholds(SseDeserializer deserializer);
@@ -872,6 +939,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_join_plan(
     JoinPlan self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_pay_lock_sale(
+    PayLockSale self,
     SseSerializer serializer,
   );
 
@@ -1062,6 +1135,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_fee_asset(List<FeeAsset> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_mempool_step(
     List<MempoolStep> self,
     SseSerializer serializer,
@@ -1070,6 +1146,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_note_order(
     List<NoteOrder> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_pay_lock_candidate(
+    List<PayLockCandidate> self,
     SseSerializer serializer,
   );
 
@@ -1140,6 +1222,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_pay_lock_sale(
+    PayLockSale? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_stake_coin(
     StakeCoin? self,
     SseSerializer serializer,
@@ -1169,6 +1257,33 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_pairing_message(
     PairingMessage self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_pay_lock_candidate(
+    PayLockCandidate self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_pay_lock_keys(PayLockKeys self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_pay_lock_lock(PayLockLock self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_pay_lock_payment(
+    PayLockPayment self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_pay_lock_sale(PayLockSale self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_pay_lock_scripts(
+    PayLockScripts self,
     SseSerializer serializer,
   );
 
