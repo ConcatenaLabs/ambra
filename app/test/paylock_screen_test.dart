@@ -125,10 +125,10 @@ void main() {
   });
 
   testWidgets("the wallet's own shortage is said as it is, and no other offer is asked", (t) async {
-    final m = _Maker({'a': PayLockException('Your BTC is split into too many small coins for one swap.'), 'b': 'terms'});
+    final m = _Maker({'a': PayLockException('Your BTC is split into too many pieces (UTXOs) for one swap.'), 'b': 'terms'});
     await open(t, [_offer('a', 100000000, 60000), _offer('b', 100000000, 60000)], m);
     expect(m.asked.length, 1);
-    expect(find.text('Your BTC is split into too many small coins for one swap. Nothing was spent.'), findsOneWidget);
+    expect(find.text('Your BTC is split into too many pieces (UTXOs) for one swap. Nothing was spent.'), findsOneWidget);
   });
 
   testWidgets('selling says what is sold, and what comes back', (t) async {

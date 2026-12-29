@@ -205,13 +205,13 @@ class PayLockSeqLive implements PayLockSeq {
         l = await core.paylockBuildLock(mnemonic: await _mnemonic(), esploraUrl: _api, terms: terms, fees: fees, refused: bad.toList());
       } catch (e) {
         if (!'$e'.contains('refused-coins')) rethrow;
-        throw PayLockException('The coins you received in the last hour or so cannot back this sale yet: try again a little later.');
+        throw PayLockException('What you received in the last hour or so cannot back this sale yet: try again a little later.');
       }
       final no = await refused(l.parents);
       if (no.isEmpty) return (hex: l.hex, txid: l.txid, vout: l.vout);
       bad.addAll(no);
     }
-    throw PayLockException('no coins a buyer would accept');
+    throw PayLockException('no UTXOs a buyer would accept');
   }
 
   @override

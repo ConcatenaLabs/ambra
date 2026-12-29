@@ -357,7 +357,7 @@ fn swap_select(coins: &[Coin], sats: u64, fee_rate: f64, held: &[String]) -> Res
     let short = "Your confirmed BTC does not cover this amount and the network fee. Bitcoin you received a moment ago can be used after its first confirmation.";
     let sel = select(&free, sats, fee_rate, 34, 22).map_err(|_| short.to_string())?;
     if sel.coins.len() > swap_inputs_most() {
-        return Err("Your BTC is split into too many small coins for one swap. Swap a smaller amount, or first send your BTC to yourself to join them.".into());
+        return Err("Your BTC is split into too many pieces (UTXOs) for one swap. Swap a smaller amount, or send all your BTC to your own address to join them and swap after one confirmation.".into());
     }
     Ok(sel)
 }
@@ -447,7 +447,7 @@ mod tests {
         let coins: Vec<Coin> = (1..=12).map(|n| coin(n, 10_000, true)).collect();
         assert_eq!(swap_inputs_most(), 7);
         assert_eq!(swap_select(&coins, 50_000, 1.0, &[]).unwrap().coins.len(), 6);
-        assert!(swap_select(&coins, 80_000, 1.0, &[]).unwrap_err().contains("too many small coins"));
+        assert!(swap_select(&coins, 80_000, 1.0, &[]).unwrap_err().contains("too many pieces (UTXOs)"));
         assert!(swap_select(&coins, 200_000, 1.0, &[]).unwrap_err().contains("does not cover"));
         let held = [coins[0].outpoint.to_string()];
         assert!(swap_select(&coins[..1], 5_000, 1.0, &held).unwrap_err().contains("does not cover"));
