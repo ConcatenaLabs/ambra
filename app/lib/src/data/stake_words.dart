@@ -148,7 +148,7 @@ class StakeWords {
   // The Send tab, when the network refused a send because it holds a step with a pool of this
   // wallet that uses the same coins.
   static const sendHeldStep =
-      'Nothing was sent: the network is holding a step with a pool from this wallet that uses these coins. The Stake '
+      'Nothing was sent: the network is holding a step with a pool from this wallet that uses these UTXOs. The Stake '
       'screen shows where that step stands; once it is in a block, this can be sent again.';
   static const rowJoin = 'Join';
   static const rowMove = 'Move';
@@ -161,7 +161,7 @@ class StakeWords {
   // the node's reason in plain words ([reasonWords]), never its own.
   static String notTaken(String reason) => 'The network did not take this join: $reason.';
   static const reasonFee = 'its fee is less than the network asks for today';
-  static const reasonSpent = 'a coin it spends is already spent, or not known to the network yet';
+  static const reasonSpent = 'a UTXO it spends is already spent, or not known to the network yet';
   static const reasonMember = 'the network already holds a membership of this wallet';
   static const reasonUnread = 'the network could not read it';
   static const reasonRule = 'it breaks one of the network’s rules';
@@ -181,13 +181,13 @@ class StakeWords {
   static const sendAllToSelf = 'Send all my tSEQ to myself';
   // The core's refusal of a join whose tSEQ is partly in confidential coins (the web wallet's words).
   static const joinCoinsConfidential =
-      'Some of the tSEQ this join needs is in confidential coins, which a join cannot spend. Send all of your tSEQ '
+      'Some of the tSEQ this join needs is in confidential UTXOs, which a join cannot spend. Send all of your tSEQ '
       'to yourself, then try again once that payment is in a block.';
   static const sendAllNoFee = 'This needs its fee paid in tSEQ, which this wallet cannot do just now. Nothing was sent.';
   // R5: a new step the node refused as a conflict with a step it holds, or as a replacement paying
   // too little.
   static const earlierWaits =
-      'The network is already holding an earlier step from this wallet that uses these coins. This screen shows where '
+      'The network is already holding an earlier step from this wallet that uses these UTXOs. This screen shows where '
       'you stand once it reaches a block.';
   static const stepChanged =
       'Something changed since this was shown, so nothing was sent. Here it is again with today\'s figures.';
@@ -197,7 +197,7 @@ class StakeWords {
       'shows it once it is read. Nothing more is paid.';
   static const stepNotNow = 'That step cannot be taken right now: the Stake screen shows where this wallet stands.';
   // Said once, when a join's family ended because its coins went to another transaction of this wallet.
-  static const noticeSpent = 'This join did not go through: its coins were used by another payment from this wallet.';
+  static const noticeSpent = 'This join did not go through: its UTXOs were used by another payment from this wallet.';
   // A pool that would hold a third or more of all stake with this wallet's stake in it.
   static String poolLarge(String pct) => 'With your stake in it, this pool would hold $pct of all stake: a third or more.';
   static String poolLargeNow(String pct) => 'With your stake in it, this pool holds $pct of all stake: a third or more.';

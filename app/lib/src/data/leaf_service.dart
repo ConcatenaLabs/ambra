@@ -836,7 +836,7 @@ class LeafService extends ChangeNotifier {
                 : personBusy
                     ? 'something a person asked for runs ($_asking asking)'
                     : _keptOnChain
-                        ? 'coins moved out for a payment are kept on the chain until ${_keepUntil!.toIso8601String()}'
+                        ? 'VTXOs moved out for a payment are kept on the chain until ${_keepUntil!.toIso8601String()}'
                         : null;
     if (skip != null || DevMode.instance.on) return _boardWhy(skip);
     // The library must read every key the balance may show a coin at, first. Then its balance is
@@ -3016,7 +3016,7 @@ const kReleaseTries = 3;
 
 /// The refusal when the round that frees the coins does not come in time.
 const kReleaseTimeout =
-    'the next round did not free the coins this payment needs in time; nothing was paid, and the payment can be asked again';
+    'the next round did not free the VTXOs this payment needs in time; nothing was paid, and the payment can be asked again';
 
 /// The refusal when what asked for a payment ended before it was made ([LeafService.payCancellable]):
 /// nothing more was asked of the library.

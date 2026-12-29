@@ -655,7 +655,7 @@ void main() {
     ));
     await tester.tap(find.text('Open'));
     await tester.pumpAndSettle();
-    for (final t in ['Get coins ready for Pignus?', 'Moves', '150000000 tSEQ', 'Fee for the move', '1200 tSEQ', 'Asked by', 'Pignus']) {
+    for (final t in ['Get funds ready for Pignus?', 'Moves', '150000000 tSEQ', 'Fee for the move', '1200 tSEQ', 'Asked by', 'Pignus']) {
       expect(find.text(t), findsOneWidget, reason: t);
     }
     cancel.abort();

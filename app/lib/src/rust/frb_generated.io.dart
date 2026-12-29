@@ -12,6 +12,7 @@ import 'api/paylock.dart';
 import 'api/rewards.dart';
 import 'api/signer.dart';
 import 'api/site.dart';
+import 'api/utxos.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' as ffi;
@@ -152,6 +153,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ConfidentialReceive dco_decode_confidential_receive(dynamic raw);
 
   @protected
+  Consolidation dco_decode_consolidation(dynamic raw);
+
+  @protected
   CovenantMakerAddress dco_decode_covenant_maker_address(dynamic raw);
 
   @protected
@@ -269,6 +273,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<WaitingRecordInfo> dco_decode_list_waiting_record_info(dynamic raw);
+
+  @protected
+  List<WalletUtxo> dco_decode_list_wallet_utxo(dynamic raw);
 
   @protected
   LnNodeKeys dco_decode_ln_node_keys(dynamic raw);
@@ -414,6 +421,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   WalletSync dco_decode_wallet_sync(dynamic raw);
 
   @protected
+  WalletUtxo dco_decode_wallet_utxo(dynamic raw);
+
+  @protected
   XchainSecret dco_decode_xchain_secret(dynamic raw);
 
   @protected
@@ -544,6 +554,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ConfidentialReceive sse_decode_confidential_receive(
     SseDeserializer deserializer,
   );
+
+  @protected
+  Consolidation sse_decode_consolidation(SseDeserializer deserializer);
 
   @protected
   CovenantMakerAddress sse_decode_covenant_maker_address(
@@ -687,6 +700,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<WaitingRecordInfo> sse_decode_list_waiting_record_info(
     SseDeserializer deserializer,
   );
+
+  @protected
+  List<WalletUtxo> sse_decode_list_wallet_utxo(SseDeserializer deserializer);
 
   @protected
   LnNodeKeys sse_decode_ln_node_keys(SseDeserializer deserializer);
@@ -842,6 +858,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   WalletSync sse_decode_wallet_sync(SseDeserializer deserializer);
+
+  @protected
+  WalletUtxo sse_decode_wallet_utxo(SseDeserializer deserializer);
 
   @protected
   XchainSecret sse_decode_xchain_secret(SseDeserializer deserializer);
@@ -1004,6 +1023,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     ConfidentialReceive self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_consolidation(Consolidation self, SseSerializer serializer);
 
   @protected
   void sse_encode_covenant_maker_address(
@@ -1195,6 +1217,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_wallet_utxo(
+    List<WalletUtxo> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_ln_node_keys(LnNodeKeys self, SseSerializer serializer);
 
   @protected
@@ -1379,6 +1407,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_wallet_sync(WalletSync self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_wallet_utxo(WalletUtxo self, SseSerializer serializer);
 
   @protected
   void sse_encode_xchain_secret(XchainSecret self, SseSerializer serializer);

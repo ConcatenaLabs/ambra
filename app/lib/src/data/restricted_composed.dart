@@ -236,7 +236,7 @@ Future<Map<String, dynamic>> composedAdvance(
       if (found['gone'] == true) return end('spent');
       if (found['merged'] == true) return end('merged');
       final coin = found['coin'] as Map?;
-      if (coin == null) return wait('its coin is being prepared.');
+      if (coin == null) return wait('its UTXO is being prepared.');
       final address = await host.address();
       final args = <String, dynamic>{
         'asset': rec['via'],

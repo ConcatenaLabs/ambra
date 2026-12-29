@@ -197,6 +197,6 @@ void main() {
   test('the words, as the web wallet has them', () {
     expect(StakeWords.sendAllToSelf, 'Send all my tSEQ to myself');
     expect(StakeWords.earlierWaits,
-        'The network is already holding an earlier step from this wallet that uses these coins. This screen shows where you stand once it reaches a block.');
+        'The network is already holding an earlier step from this wallet that uses these UTXOs. This screen shows where you stand once it reaches a block.');
   });
 }

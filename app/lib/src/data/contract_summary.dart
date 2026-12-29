@@ -43,7 +43,7 @@ List<SummarySection> summarySections(Map<String, dynamic> s) {
         ('Input ${_s(i['index'])}', _s(i['shown'])),
         if (i['request_says'] != null) ('Input ${_s(i['index'])}, as the request calls it', '${_s(i['request_says'])} (the request\'s word, not checked)'),
         if (i['is'] == 'foreign')
-          ('Input ${_s(i['index'])}, checked against the chain', i['checked_against_chain'] == true ? 'yes: the chain\'s record of the coin is what the request says' : 'no'),
+          ('Input ${_s(i['index'])}, checked against the chain', i['checked_against_chain'] == true ? 'yes: the chain\'s record of the UTXO is what the request says' : 'no'),
       ],
     ]));
   }
@@ -57,7 +57,7 @@ List<SummarySection> summarySections(Map<String, dynamic> s) {
       for (final x in _list(o['slots'])) ('${_s(x['label'])} [${_s(x['role'])}]', _s(x['shown'])),
     ]));
   }
-  out.add(SummarySection('Where the coins go', [
+  out.add(SummarySection('Where the UTXOs go', [
     for (final c in _list(contract['change'])) ('The contract', _s(c['shown'])),
     for (final x in _list(s['payments'])) ('Pays output ${_s(x['index'])}', '${_s(x['shown'])} to script ${_s(x['script_pubkey'])}'),
     for (final f in _list(s['fee'])) ('Network fee', '${_s(f['shown'])} (${_s(s['vsize'])} vB)'),

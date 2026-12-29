@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.12.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1638666879;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1751279910;
 
 // Section: executor
 
@@ -6948,6 +6948,120 @@ fn wire__crate__api__tx_status_impl(
         },
     )
 }
+fn wire__crate__api__utxos__utxos_btc_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "utxos_btc",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_mnemonic = <String>::sse_decode(&mut deserializer);
+            let api_t4_api = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || {
+                        let output_ok = crate::api::utxos::utxos_btc(api_mnemonic, api_t4_api)?;
+                        Ok(output_ok)
+                    })(),
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__utxos__utxos_consolidate_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "utxos_consolidate",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_mnemonic = <String>::sse_decode(&mut deserializer);
+            let api_t4_api = <String>::sse_decode(&mut deserializer);
+            let api_fee_rate = <f64>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || {
+                        let output_ok = crate::api::utxos::utxos_consolidate(
+                            api_mnemonic,
+                            api_t4_api,
+                            api_fee_rate,
+                        )?;
+                        Ok(output_ok)
+                    })(),
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__utxos__utxos_sequentia_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "utxos_sequentia",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_mnemonic = <String>::sse_decode(&mut deserializer);
+            let api_esplora_url = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || {
+                        let output_ok =
+                            crate::api::utxos::utxos_sequentia(api_mnemonic, api_esplora_url)?;
+                        Ok(output_ok)
+                    })(),
+                )
+            }
+        },
+    )
+}
 fn wire__crate__api__validate_address_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -8105,6 +8219,34 @@ impl SseDecode for crate::api::ConfidentialReceive {
     }
 }
 
+impl SseDecode for crate::api::utxos::Consolidation {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_refused = <Option<String>>::sse_decode(deserializer);
+        let mut var_hex = <String>::sse_decode(deserializer);
+        let mut var_txid = <String>::sse_decode(deserializer);
+        let mut var_address = <String>::sse_decode(deserializer);
+        let mut var_joined = <u32>::sse_decode(deserializer);
+        let mut var_fee = <String>::sse_decode(deserializer);
+        let mut var_out = <String>::sse_decode(deserializer);
+        let mut var_waiting = <u32>::sse_decode(deserializer);
+        let mut var_small = <u32>::sse_decode(deserializer);
+        let mut var_more = <u32>::sse_decode(deserializer);
+        return crate::api::utxos::Consolidation {
+            refused: var_refused,
+            hex: var_hex,
+            txid: var_txid,
+            address: var_address,
+            joined: var_joined,
+            fee: var_fee,
+            out: var_out,
+            waiting: var_waiting,
+            small: var_small,
+            more: var_more,
+        };
+    }
+}
+
 impl SseDecode for crate::api::CovenantMakerAddress {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -8626,6 +8768,18 @@ impl SseDecode for Vec<crate::api::WaitingRecordInfo> {
         let mut ans_ = Vec::with_capacity(len_ as usize);
         for idx_ in 0..len_ {
             ans_.push(<crate::api::WaitingRecordInfo>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::api::utxos::WalletUtxo> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::utxos::WalletUtxo>::sse_decode(deserializer));
         }
         return ans_;
     }
@@ -9294,6 +9448,32 @@ impl SseDecode for crate::api::WalletSync {
     }
 }
 
+impl SseDecode for crate::api::utxos::WalletUtxo {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_txid = <String>::sse_decode(deserializer);
+        let mut var_vout = <u32>::sse_decode(deserializer);
+        let mut var_asset = <String>::sse_decode(deserializer);
+        let mut var_value = <String>::sse_decode(deserializer);
+        let mut var_address = <String>::sse_decode(deserializer);
+        let mut var_confirmed = <bool>::sse_decode(deserializer);
+        let mut var_blinded = <bool>::sse_decode(deserializer);
+        let mut var_change = <bool>::sse_decode(deserializer);
+        let mut var_index = <u32>::sse_decode(deserializer);
+        return crate::api::utxos::WalletUtxo {
+            txid: var_txid,
+            vout: var_vout,
+            asset: var_asset,
+            value: var_value,
+            address: var_address,
+            confirmed: var_confirmed,
+            blinded: var_blinded,
+            change: var_change,
+            index: var_index,
+        };
+    }
+}
+
 impl SseDecode for crate::api::XchainSecret {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -9488,27 +9668,30 @@ fn pde_ffi_dispatcher_primary_impl(
         172 => wire__crate__api__rewards__tip_height_impl(port, ptr, rust_vec_len, data_len),
         173 => wire__crate__api__tx_id_of_impl(port, ptr, rust_vec_len, data_len),
         174 => wire__crate__api__tx_status_impl(port, ptr, rust_vec_len, data_len),
-        175 => wire__crate__api__validate_address_impl(port, ptr, rust_vec_len, data_len),
-        176 => wire__crate__api__validate_mnemonic_impl(port, ptr, rust_vec_len, data_len),
-        177 => wire__crate__api__view_sent_tx_impl(port, ptr, rust_vec_len, data_len),
-        178 => wire__crate__api__wallet_transactions_impl(port, ptr, rust_vec_len, data_len),
-        179 => wire__crate__api__rewards__wallet_tx_facts_impl(port, ptr, rust_vec_len, data_len),
-        180 => wire__crate__api__xchain_btc_claim_impl(port, ptr, rust_vec_len, data_len),
-        181 => wire__crate__api__xchain_btc_claim_pubkey_impl(port, ptr, rust_vec_len, data_len),
-        182 => wire__crate__api__xchain_btc_htlc_impl(port, ptr, rust_vec_len, data_len),
-        183 => wire__crate__api__xchain_btc_refund_impl(port, ptr, rust_vec_len, data_len),
-        184 => wire__crate__api__xchain_btc_refund_pubkey_impl(port, ptr, rust_vec_len, data_len),
-        185 => wire__crate__api__xchain_find_btc_funding_impl(port, ptr, rust_vec_len, data_len),
-        186 => wire__crate__api__xchain_new_secret_impl(port, ptr, rust_vec_len, data_len),
-        187 => wire__crate__api__xchain_read_seq_preimage_impl(port, ptr, rust_vec_len, data_len),
-        188 => wire__crate__api__xchain_seq_broadcast_impl(port, ptr, rust_vec_len, data_len),
-        189 => wire__crate__api__xchain_seq_claim_impl(port, ptr, rust_vec_len, data_len),
-        190 => wire__crate__api__xchain_seq_claim_pubkey_impl(port, ptr, rust_vec_len, data_len),
-        191 => wire__crate__api__xchain_seq_htlc_forward_impl(port, ptr, rust_vec_len, data_len),
-        192 => wire__crate__api__xchain_seq_htlc_reverse_impl(port, ptr, rust_vec_len, data_len),
-        193 => wire__crate__api__xchain_seq_redeem_script_impl(port, ptr, rust_vec_len, data_len),
-        194 => wire__crate__api__xchain_seq_refund_impl(port, ptr, rust_vec_len, data_len),
-        195 => wire__crate__api__xchain_verify_seq_leg_safe_impl(port, ptr, rust_vec_len, data_len),
+        175 => wire__crate__api__utxos__utxos_btc_impl(port, ptr, rust_vec_len, data_len),
+        176 => wire__crate__api__utxos__utxos_consolidate_impl(port, ptr, rust_vec_len, data_len),
+        177 => wire__crate__api__utxos__utxos_sequentia_impl(port, ptr, rust_vec_len, data_len),
+        178 => wire__crate__api__validate_address_impl(port, ptr, rust_vec_len, data_len),
+        179 => wire__crate__api__validate_mnemonic_impl(port, ptr, rust_vec_len, data_len),
+        180 => wire__crate__api__view_sent_tx_impl(port, ptr, rust_vec_len, data_len),
+        181 => wire__crate__api__wallet_transactions_impl(port, ptr, rust_vec_len, data_len),
+        182 => wire__crate__api__rewards__wallet_tx_facts_impl(port, ptr, rust_vec_len, data_len),
+        183 => wire__crate__api__xchain_btc_claim_impl(port, ptr, rust_vec_len, data_len),
+        184 => wire__crate__api__xchain_btc_claim_pubkey_impl(port, ptr, rust_vec_len, data_len),
+        185 => wire__crate__api__xchain_btc_htlc_impl(port, ptr, rust_vec_len, data_len),
+        186 => wire__crate__api__xchain_btc_refund_impl(port, ptr, rust_vec_len, data_len),
+        187 => wire__crate__api__xchain_btc_refund_pubkey_impl(port, ptr, rust_vec_len, data_len),
+        188 => wire__crate__api__xchain_find_btc_funding_impl(port, ptr, rust_vec_len, data_len),
+        189 => wire__crate__api__xchain_new_secret_impl(port, ptr, rust_vec_len, data_len),
+        190 => wire__crate__api__xchain_read_seq_preimage_impl(port, ptr, rust_vec_len, data_len),
+        191 => wire__crate__api__xchain_seq_broadcast_impl(port, ptr, rust_vec_len, data_len),
+        192 => wire__crate__api__xchain_seq_claim_impl(port, ptr, rust_vec_len, data_len),
+        193 => wire__crate__api__xchain_seq_claim_pubkey_impl(port, ptr, rust_vec_len, data_len),
+        194 => wire__crate__api__xchain_seq_htlc_forward_impl(port, ptr, rust_vec_len, data_len),
+        195 => wire__crate__api__xchain_seq_htlc_reverse_impl(port, ptr, rust_vec_len, data_len),
+        196 => wire__crate__api__xchain_seq_redeem_script_impl(port, ptr, rust_vec_len, data_len),
+        197 => wire__crate__api__xchain_seq_refund_impl(port, ptr, rust_vec_len, data_len),
+        198 => wire__crate__api__xchain_verify_seq_leg_safe_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -9877,6 +10060,35 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::ConfidentialReceive>
     for crate::api::ConfidentialReceive
 {
     fn into_into_dart(self) -> crate::api::ConfidentialReceive {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::utxos::Consolidation {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.refused.into_into_dart().into_dart(),
+            self.hex.into_into_dart().into_dart(),
+            self.txid.into_into_dart().into_dart(),
+            self.address.into_into_dart().into_dart(),
+            self.joined.into_into_dart().into_dart(),
+            self.fee.into_into_dart().into_dart(),
+            self.out.into_into_dart().into_dart(),
+            self.waiting.into_into_dart().into_dart(),
+            self.small.into_into_dart().into_dart(),
+            self.more.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::utxos::Consolidation
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::utxos::Consolidation>
+    for crate::api::utxos::Consolidation
+{
+    fn into_into_dart(self) -> crate::api::utxos::Consolidation {
         self
     }
 }
@@ -10800,6 +11012,31 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::WalletSync> for crate::api::W
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::utxos::WalletUtxo {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.txid.into_into_dart().into_dart(),
+            self.vout.into_into_dart().into_dart(),
+            self.asset.into_into_dart().into_dart(),
+            self.value.into_into_dart().into_dart(),
+            self.address.into_into_dart().into_dart(),
+            self.confirmed.into_into_dart().into_dart(),
+            self.blinded.into_into_dart().into_dart(),
+            self.change.into_into_dart().into_dart(),
+            self.index.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::utxos::WalletUtxo {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::utxos::WalletUtxo>
+    for crate::api::utxos::WalletUtxo
+{
+    fn into_into_dart(self) -> crate::api::utxos::WalletUtxo {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::XchainSecret {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -11005,6 +11242,22 @@ impl SseEncode for crate::api::ConfidentialReceive {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.address, serializer);
         <String>::sse_encode(self.blinding_pub_hex, serializer);
+    }
+}
+
+impl SseEncode for crate::api::utxos::Consolidation {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Option<String>>::sse_encode(self.refused, serializer);
+        <String>::sse_encode(self.hex, serializer);
+        <String>::sse_encode(self.txid, serializer);
+        <String>::sse_encode(self.address, serializer);
+        <u32>::sse_encode(self.joined, serializer);
+        <String>::sse_encode(self.fee, serializer);
+        <String>::sse_encode(self.out, serializer);
+        <u32>::sse_encode(self.waiting, serializer);
+        <u32>::sse_encode(self.small, serializer);
+        <u32>::sse_encode(self.more, serializer);
     }
 }
 
@@ -11390,6 +11643,16 @@ impl SseEncode for Vec<crate::api::WaitingRecordInfo> {
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::api::WaitingRecordInfo>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::utxos::WalletUtxo> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::utxos::WalletUtxo>::sse_encode(item, serializer);
         }
     }
 }
@@ -11859,6 +12122,21 @@ impl SseEncode for crate::api::WalletSync {
         <Vec<crate::api::AssetBalance>>::sse_encode(self.balances, serializer);
         <Vec<crate::api::AssetBalance>>::sse_encode(self.largest_coins, serializer);
         <u32>::sse_encode(self.next_index, serializer);
+    }
+}
+
+impl SseEncode for crate::api::utxos::WalletUtxo {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.txid, serializer);
+        <u32>::sse_encode(self.vout, serializer);
+        <String>::sse_encode(self.asset, serializer);
+        <String>::sse_encode(self.value, serializer);
+        <String>::sse_encode(self.address, serializer);
+        <bool>::sse_encode(self.confirmed, serializer);
+        <bool>::sse_encode(self.blinded, serializer);
+        <bool>::sse_encode(self.change, serializer);
+        <u32>::sse_encode(self.index, serializer);
     }
 }
 

@@ -333,7 +333,7 @@ class _FoundAgainScreenState extends State<FoundAgainScreen> {
       builder: (c) => AlertDialog(
         title: const Text('Hide this record?'),
         content: Text(warn
-            ? 'This record may hold what is needed to collect or refund coins. It is hidden, not deleted: it stays '
+            ? 'This record may hold what is needed to collect or refund funds. It is hidden, not deleted: it stays '
                 'in Ambra\'s storage on this phone, through Remove too, until the app\'s data is cleared.'
             : 'It is hidden, not deleted: it stays in Ambra\'s storage on this phone, through Remove too, until '
                 'the app\'s data is cleared.'),

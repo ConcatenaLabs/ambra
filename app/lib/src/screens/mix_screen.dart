@@ -129,9 +129,9 @@ class _MixScreenState extends State<MixScreen> {
         child: ListView(padding: const EdgeInsets.fromLTRB(20, 12, 20, 24), children: [
           const AmbraCard(
             child: Text(
-              'A mix joins your coins with other people\'s in one transaction. On Sequentia the '
+              'A mix joins your UTXOs with other people\'s in one transaction. On Sequentia the '
               'amounts are confidential, so the chain sees a transaction and not what moved in it, '
-              'and your change is hidden exactly like your mixed coins.',
+              'and your change is hidden exactly like your mixed UTXOs.',
               style: AmbraText.muted,
             ),
           ),
@@ -222,9 +222,9 @@ class _MixScreenState extends State<MixScreen> {
               ]),
               const SizedBox(height: 6),
               Text(
-                'You need that much in TRANSPARENT coins of ${_ticker(lane.asset)}. Confidential coins '
+                'You need that much in TRANSPARENT UTXOs of ${_ticker(lane.asset)}. Confidential UTXOs '
                 'cannot join a round: blinding it would need their blinding factors, and handing those '
-                'over would undo the privacy of every transaction those coins have ever been in.',
+                'over would undo the privacy of every transaction those UTXOs have ever been in.',
                 style: AmbraText.sub,
               ),
               const SizedBox(height: 18),
@@ -250,8 +250,8 @@ class _MixScreenState extends State<MixScreen> {
                 _kv('Transaction', _done!.txid),
                 const SizedBox(height: 8),
                 const Text(
-                  'Your mixed coins are in fresh confidential addresses of this wallet. They spend '
-                  'like any other coins — but spending them together, or straight back into one '
+                  'Your mixed UTXOs are in fresh confidential addresses of this wallet. They spend '
+                  'like any other UTXOs — but spending them together, or straight back into one '
                   'address, undoes what the round bought.',
                   style: AmbraText.sub,
                 ),

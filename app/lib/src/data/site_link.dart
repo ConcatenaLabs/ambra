@@ -63,7 +63,7 @@ class SiteLinkWords {
   static const pasteGo = 'Continue';
   static String pairTitle(String name) => 'Connect to $name?';
   static const pairText =
-      'The site will see your address, balances and coins, and can ask you to trade or to sign a transaction it built. Each is shown here first, and nothing moves until you approve it.';
+      'The site will see your address, balances and UTXOs, and can ask you to trade or to sign a transaction it built. Each is shown here first, and nothing moves until you approve it.';
   static const site = 'Site';
   static const saysItIs = 'Says it is';
   static const check = 'Check this address against the page in front of you: any page can show any address in its code.';

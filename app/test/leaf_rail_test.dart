@@ -157,7 +157,7 @@ void main() {
       await t.tap(find.text('Read the offer'));
       await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('leafReadRows')), findsOneWidget);
-      expect(find.textContaining('2 YLEAF: the margins your coins leave'), findsOneWidget);
+      expect(find.textContaining('2 YLEAF: the margins your VTXOs leave'), findsOneWidget);
       expect(find.textContaining('536 XLEAF as the reassignment'), findsOneWidget);
       expect(accepted, isNull, reason: 'nothing is signed by a read');
       await t.ensureVisible(find.byKey(const ValueKey('leafAcceptGo')));

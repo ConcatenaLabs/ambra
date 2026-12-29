@@ -46,7 +46,7 @@ void main() {
       'SHA-256 of this wallet\'s script',
       'Values the spender chose | PATH | Left(Left(()))',
       'Your balance change | This wallet | -2.00002000 YDEBT',
-      'Where the coins go | Pays output 1 | 2.00000000 YDEBT',
+      'Where the UTXOs go | Pays output 1 | 2.00000000 YDEBT',
       'Checked before signing | 5. Contract key | path repay takes no signature, so no contract key signs',
       'Checked before signing | Path chosen by | PATH = Left(Left(',
     ]) {

@@ -213,7 +213,7 @@ class _FaucetScreenState extends State<FaucetScreen> {
       ),
       body: AmbraBackground(
         child: ListView(padding: const EdgeInsets.all(20), children: [
-          const Text('Get free testnet coins sent to your wallet address.', style: AmbraText.muted),
+          const Text('Get free testnet funds sent to your wallet address.', style: AmbraText.muted),
           const SizedBox(height: 6),
           const Text(FaucetWords.rule, key: Key('faucet-rule'), style: AmbraText.sub),
           const SizedBox(height: 18),

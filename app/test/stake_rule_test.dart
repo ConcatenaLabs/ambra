@@ -192,7 +192,7 @@ void main() {
       expect((await shown(tester, s, after: StakeWords.notTaken(StakeWords.reasonWords('min relay fee not met, 10 < 37'))))[1],
           'The network did not take this join: its fee is less than the network asks for today.');
       expect((await shown(tester, s, after: StakeWords.earlierWaits))[1],
-          'The network is already holding an earlier step from this wallet that uses these coins. This screen shows where you stand once it reaches a block.');
+          'The network is already holding an earlier step from this wallet that uses these UTXOs. This screen shows where you stand once it reaches a block.');
     });
   });
 

@@ -1697,7 +1697,7 @@ class _SendTabState extends State<SendTab> {
               if (nothingHeld) ...[
                 const AmbraCard(
                     child: Text(
-                        'Nothing to send yet. Get free testnet coins from the faucet (More tab), '
+                        'Nothing to send yet. Get free testnet funds from the faucet (More tab), '
                         'or receive funds to your address.',
                         style: AmbraText.muted)),
                 const SizedBox(height: 18),

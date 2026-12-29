@@ -390,7 +390,7 @@ class AppRestrictedHost extends RestrictedHost {
     final s = await _explorer(
       '/tx/${outpoint['txid']}/outspend/${outpoint['vout']}',
     );
-    if (s == null) throw StateError('The explorer has not found the coin');
+    if (s == null) throw StateError('The explorer has not found the UTXO');
     return (s as Map)['spent'] == false;
   }
 
@@ -435,11 +435,11 @@ class AppRestrictedHost extends RestrictedHost {
     final outs = tx?['vout'] as List? ?? [];
     final v = (at['vout'] as num).toInt();
     if (v < 0 || v >= outs.length || !await unspent(at)) {
-      throw StateError('refused: coin unavailable');
+      throw StateError('refused: UTXO unavailable');
     }
     final o = outs[v] as Map;
     if (o['asset'] == null || o['value'] == null) {
-      throw StateError('refused: coin is confidential');
+      throw StateError('refused: UTXO is confidential');
     }
     return {
       'txid': at['txid'],
@@ -607,7 +607,7 @@ class AppRestrictedHost extends RestrictedHost {
           'vout': restrictedField(terms, 'covenant_vout', 'covenantVout') ?? 0,
         });
         if (order['asset'] != asset || owns.contains(_key(order))) {
-          throw StateError('refused: invalid order coin');
+          throw StateError('refused: invalid order UTXO');
         }
         if (gatedScript == null ||
             (await gatedScript!(terms)).toLowerCase() !=
@@ -694,7 +694,7 @@ class AppRestrictedHost extends RestrictedHost {
           });
           if (owns.contains(_key(coin)) ||
               coin['script'] == mine.scriptPubkey) {
-            throw StateError('refused: maker named our coin');
+            throw StateError('refused: maker named our UTXO');
           }
           theirs.add(coin);
         }
@@ -706,7 +706,7 @@ class AppRestrictedHost extends RestrictedHost {
                 (t) => t['asset'] != asset || t['script'] != makerScript,
               ) ||
               sum(theirs) < c.receive) {
-            throw StateError('refused: wrong maker coins');
+            throw StateError('refused: wrong maker UTXOs');
           }
           final pay = await _pick(
             assetB,

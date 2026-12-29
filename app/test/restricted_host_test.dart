@@ -338,7 +338,7 @@ void main() {
         isA<StateError>().having(
           (e) => e.message,
           'message',
-          contains('maker named our coin'),
+          contains('maker named our UTXO'),
         ),
       ),
     );
@@ -352,7 +352,7 @@ void main() {
         isA<StateError>().having(
           (e) => e.message,
           'message',
-          contains('wrong maker coins'),
+          contains('wrong maker UTXOs'),
         ),
       ),
     );

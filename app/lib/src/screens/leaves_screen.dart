@@ -195,7 +195,7 @@ class _JoinCardState extends State<_JoinCard> {
           const SectionLabel('Join an operator'),
           const SizedBox(height: 8),
           const Text(
-              'An operator holds coins of many people in one output on Sequentia, as leaves of a tree. '
+              'An operator holds the funds of many people in one output on Sequentia, as leaves of a tree. '
               'Each leaf is yours: it pays and receives off the chain with the operator\'s co-signature, '
               'and you can always take it on-chain yourself. Joining pins the operator\'s key and your node\'s chain, '
               'and restores the leaves of this wallet\'s recovery phrase.',
@@ -572,14 +572,14 @@ class _SettleCardState extends State<_SettleCard> {
           const SectionLabel('Settle now'),
           const SizedBox(height: 8),
           const Text(
-              'A coin received off the chain is operator-confirmed until it is refreshed into a leaf of its own in the '
+              'A VTXO received off the chain is operator-confirmed until it is refreshed into a leaf of its own in the '
               'operator\'s next round. Settling asks for that refresh now; the fee is shown before anything is signed.',
               style: AmbraText.sub),
           const SizedBox(height: 12),
           SecondaryButton(key: const Key('settle-quote'), label: 'Show the fee', icon: Icons.receipt_long, onPressed: _busy ? null : _ask),
           if (_quote != null) ...[
             const SizedBox(height: 10),
-            if (_quote!.isEmpty) const Text('No coin to settle.', style: AmbraText.muted),
+            if (_quote!.isEmpty) const Text('No VTXO to settle.', style: AmbraText.muted),
             for (final c in _quote!)
               SelectableText(jsonEncode(c), key: const Key('settle-fee'), style: AmbraText.mono.copyWith(fontSize: 11)),
             if (_quote!.isNotEmpty) ...[
@@ -721,7 +721,7 @@ class _CoinsCardState extends State<_CoinsCard> {
         backgroundColor: AmbraColors.panel,
         title: const Text('Run the exit drill?', style: AmbraText.title),
         content: Text(
-            'This takes the coin on-chain without the operator: its path from the batch is published, and once the '
+            'This takes the VTXO on-chain without the operator: its path from the batch is published, and once the '
             'exit delay has run, it is claimed to an address of this wallet. Run it again, or sync, to move it on.\n\n'
             'This run: $steps transaction(s), fee ${_fees(q['unroll'])}. The claim later: fee '
             '${claim['fee'] != null ? _fees(claim['fee']) : 'quoted when it is made'}. Each fee is the node\'s floor now, '
@@ -761,8 +761,8 @@ class _CoinsCardState extends State<_CoinsCard> {
     return AmbraCard(
       key: const Key('leaf-coins'),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        const SectionLabel('Coins and their dates'),
-        if (coins.isEmpty) const Padding(padding: EdgeInsets.only(top: 8), child: Text('No coins yet.', style: AmbraText.muted)),
+        const SectionLabel('VTXOs and their dates'),
+        if (coins.isEmpty) const Padding(padding: EdgeInsets.only(top: 8), child: Text('No VTXOs yet.', style: AmbraText.muted)),
         for (final c in coins.whereType<Map>()) ...[
           const Divider(color: AmbraColors.line),
           Text('${_amount('${c['asset']}', c['value'])} · ${c['state']} · ${c['kind']}', style: AmbraText.body),
@@ -853,10 +853,10 @@ class _BoardCardState extends State<_BoardCard> {
         context: context,
         builder: (_) => AlertDialog(
           backgroundColor: AmbraColors.panel,
-          title: const Text('Board this coin?', style: AmbraText.title),
+          title: const Text('Board this UTXO?', style: AmbraText.title),
           content: Text(
               'Board ${_leafAmount(args['asset']!, args['amount'])}: fee ${_leafAmount('${fee['asset']}', fee['amount'])}, the '
-              'node\'s floor now; ${quote['vsize']} vB, spending ${quote['inputs']} coin(s). The board goes ahead only on '
+              'node\'s floor now; ${quote['vsize']} vB, spending ${quote['inputs']} UTXO(s). The board goes ahead only on '
               'this fee.',
               key: const Key('board-quote'),
               style: AmbraText.muted),
@@ -884,7 +884,7 @@ class _BoardCardState extends State<_BoardCard> {
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           const SectionLabel('Board from on-chain'),
           const SizedBox(height: 8),
-          const Text('A board turns an on-chain coin of the leaf wallet into a leaf. Pay the coin to its address first.',
+          const Text('A board turns an on-chain UTXO of the leaf wallet into a leaf. Pay it to its address first.',
               style: AmbraText.sub),
           const SizedBox(height: 10),
           SecondaryButton(label: 'Show the leaf wallet\'s address', icon: Icons.account_balance_wallet_outlined, onPressed: _addr),
@@ -1029,7 +1029,7 @@ class _CareCardState extends State<_CareCard> {
     return Padding(
       padding: const EdgeInsets.only(top: 10),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Text('${_short('${p['plan_id']}', 6)} · ${p['state']} · coin ${_short('${p['coin']}', 6)}', style: AmbraText.mono.copyWith(fontSize: 11)),
+        Text('${_short('${p['plan_id']}', 6)} · ${p['state']} · VTXO ${_short('${p['coin']}', 6)}', style: AmbraText.mono.copyWith(fontSize: 11)),
         Text('${_amount('${p['asset']}', p['value'])} · covered until ${_when(p['covered_until'], null)} · sync by ${_when(p['sync_by'], null)}',
             style: AmbraText.sub),
         if (p['reason'] != null) Text('${p['reason']}', style: AmbraText.sub),
@@ -1056,12 +1056,12 @@ class _CareCardState extends State<_CareCard> {
         const SizedBox(height: 8),
         const Text(
             'At a sync (the first after the app starts, then at most every ten minutes, here and in the scheduled '
-            'job) the wallet takes up every claim named for an address it handed out, cancels each plan whose coin '
+            'job) the wallet takes up every claim named for an address it handed out, cancels each plan whose VTXO '
             'moved, and plans a leaf of a round once its refresh could run within ten days, two expiries ahead, each '
-            'step\'s fee at most 0.2% of the coin and taken from it in its own asset, so a closed wallet keeps it across '
-            'its expiry; until then the leaf is free to trade and pay. A coin of no round (a '
-            'board, a coin received or taken up out of round) is free to pay, and is refreshed into a round once its '
-            'refresh could run within ten days, then planned at a later sync. A coin the operator will not plan stays '
+            'step\'s fee at most 0.2% of the VTXO and taken from it in its own asset, so a closed wallet keeps it across '
+            'its expiry; until then the leaf is free to trade and pay. A VTXO of no round (a '
+            'board, a VTXO received or taken up out of round) is free to pay, and is refreshed into a round once its '
+            'refresh could run within ten days, then planned at a later sync. A VTXO the operator will not plan stays '
             'unplanned and is refreshed by the sync while the app is open. A planned leaf is paid out of round by no '
             'wallet: a payment the unplanned leaves cannot cover gives the planned leaves it needs up in the next '
             'round and is made once that round is final, by itself. Release does that for one plan now.',
@@ -1071,7 +1071,7 @@ class _CareCardState extends State<_CareCard> {
             svc.lastCareAt == null
                 ? 'Not run yet in this session.'
                 : 'Last run ${svc.lastCareAt!.toLocal().toString().substring(0, 19)}: claims taken up ${sum.claimed} · '
-                    'plans cancelled ${sum.cancelled} · coins planned ${sum.planned} · refreshed into a round '
+                    'plans cancelled ${sum.cancelled} · VTXOs planned ${sum.planned} · refreshed into a round '
                     '${sum.refreshing} · not yet within reach ${sum.later}',
             key: const Key('care-summary'),
             style: AmbraText.body),
@@ -1140,7 +1140,7 @@ class _BondCardState extends State<_BondCard> {
         const SectionLabel('The operator\'s bond'),
         const SizedBox(height: 8),
         const Text(
-            'The operator\'s equivocation bond: two messages its key signed under one coin\'s salt burn it whole. The '
+            'The operator\'s equivocation bond: two messages its key signed under one VTXO\'s salt burn it whole. The '
             'wallet reads it at care\'s pace and, once it has seen it bonded, takes no payment out of round while it is '
             'missing or in notice, nor more than it is worth. It also watches its evidence against the chain and sends '
             'the slash itself should the operator key sign twice.',
@@ -1150,7 +1150,7 @@ class _BondCardState extends State<_BondCard> {
         if (b != null) ...[
           Text('State: ${b['state']}', key: const Key('bond-state'), style: AmbraText.body),
           if (b['asset'] != null) Text('Bond: ${_amount('${b['asset']}', b['value'])}', key: const Key('bond-value'), style: AmbraText.mono),
-          if (b['coin'] != null) Text('Coin: ${b['coin']}', style: AmbraText.mono.copyWith(fontSize: 11)),
+          if (b['coin'] != null) Text('VTXO: ${b['coin']}', style: AmbraText.mono.copyWith(fontSize: 11)),
           if (b['withdrawable_at'] != null) Text('Withdrawable ${_when(b['withdrawable_at'], svc.schedule?['now'])}', style: AmbraText.sub),
           Text('Required by this wallet: ${b['required'] == true ? 'yes: seen bonded' : 'no: never seen bonded'}', style: AmbraText.sub),
           Text('Covers what this wallet holds out of round: ${covers == true ? 'yes' : covers == false ? 'no' : '$covers'}', style: AmbraText.sub),

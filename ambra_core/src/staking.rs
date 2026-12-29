@@ -1445,7 +1445,7 @@ pub fn send_join(esplora_url: &str, built: &JoinBuilt, family: &[FamilyJoin]) ->
     // The coin the record spends, read from its bytes, is the one noted.
     let noted_coin = lwk_wollet::elements::OutPoint::new(built.coin.txid, built.coin.vout);
     if record_tx.input.len() != 1 || record_tx.input[0].previous_output != noted_coin {
-        return Err(anyhow!("the record to send spends another coin than the one noted"));
+        return Err(anyhow!("the record to send spends another UTXO than the one noted"));
     }
     let pay = match (&built.payment_hex, &built.payment_txid) {
         (Some(hex), Some(id)) => {
@@ -1460,7 +1460,7 @@ pub fn send_join(esplora_url: &str, built: &JoinBuilt, family: &[FamilyJoin]) ->
             let mut noted = built.payment_coins.clone();
             noted.sort();
             if ins != noted {
-                return Err(anyhow!("the payment to send spends other coins than the ones noted"));
+                return Err(anyhow!("the payment to send spends other UTXOs than the ones noted"));
             }
             Some((hex, ptx.txid()))
         }
@@ -2184,7 +2184,7 @@ fn find_where_it_stands(
                                 ended_at = Some(ended_at.map_or(eh, |prev| prev.max(eh)));
                             }
                             Some(Membership::NotInABlock) => {
-                                return Err(anyhow!("the explorer's coin list and its transaction disagree"));
+                                return Err(anyhow!("the explorer's UTXO list and its transaction disagree"));
                             }
                             None => {}
                         }
@@ -3290,34 +3290,34 @@ type Utxo = (String, u32, u64, Option<u32>);
 fn parse_scripthash_utxos(list: &serde_json::Value) -> Result<Vec<Utxo>> {
     let arr = list
         .as_array()
-        .ok_or_else(|| anyhow!("the explorer's coin list is not a list"))?;
+        .ok_or_else(|| anyhow!("the explorer's UTXO list is not a list"))?;
     let mut out = Vec::with_capacity(arr.len());
     for u in arr {
         let txid = u
             .get("txid")
             .and_then(|v| v.as_str())
             .filter(|t| is_lower_hex64(t))
-            .ok_or_else(|| anyhow!("a coin in the explorer's list has an invalid txid"))?
+            .ok_or_else(|| anyhow!("a UTXO in the explorer's list has an invalid txid"))?
             .to_string();
         let vout = u
             .get("vout")
             .and_then(|v| v.as_u64())
             .and_then(|v| u32::try_from(v).ok())
-            .ok_or_else(|| anyhow!("a coin in the explorer's list has no vout"))?;
+            .ok_or_else(|| anyhow!("a UTXO in the explorer's list has no vout"))?;
         let value = u
             .get("value")
             .and_then(|v| v.as_u64())
-            .ok_or_else(|| anyhow!("a coin in the explorer's list has no value"))?;
+            .ok_or_else(|| anyhow!("a UTXO in the explorer's list has no value"))?;
         let confirmed = u
             .pointer("/status/confirmed")
             .and_then(|v| v.as_bool())
-            .ok_or_else(|| anyhow!("a coin in the explorer's list has no confirmed status"))?;
+            .ok_or_else(|| anyhow!("a UTXO in the explorer's list has no confirmed status"))?;
         let height = if confirmed {
             Some(
                 u.pointer("/status/block_height")
                     .and_then(|v| v.as_u64())
                     .and_then(|h| u32::try_from(h).ok())
-                    .ok_or_else(|| anyhow!("a confirmed coin in the explorer's list has no block height"))?,
+                    .ok_or_else(|| anyhow!("a confirmed UTXO in the explorer's list has no block height"))?,
             )
         } else {
             None

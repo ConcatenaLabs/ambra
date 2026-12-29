@@ -129,7 +129,7 @@ List<(String, String)> takeRows(Map<String, dynamic> q, String Function(String, 
       if (q['pays_itself_first'] == true) ('First', 'no single leaf holds exactly ${amt('${q['asset_b']}', q['gives'])}: the wallet first pays itself one out of round'),
       (
         'Your part',
-        'once the operator builds the round, this wallet hands over the forfeit of the coin it gives, within ${windowSeconds != null ? '${(windowSeconds / 60).round()} minutes' : 'the operator\'s window'}. Keep Ambra open until then. If it does not come in time, the take is voided and the coin is yours again.'
+        'once the operator builds the round, this wallet hands over the forfeit of the VTXO it gives, within ${windowSeconds != null ? '${(windowSeconds / 60).round()} minutes' : 'the operator\'s window'}. Keep Ambra open until then. If it does not come in time, the take is voided and the coin is yours again.'
       ),
     ];
 
@@ -140,13 +140,13 @@ List<(String, String)> swapReadRows(Map<String, dynamic> r, String Function(Stri
   return [
     ('You get', '${amt('${m('gets')['asset']}', m('gets')['value'])} as a leaf, in one reassignment both wallets sign and the operator co-signs'),
     ('You give', '${amt('${m('gives')['asset']}', m('gives')['value'])} from your leaves'),
-    ('You pay', '${amt('${m('pays')['asset']}', m('pays')['margins'])}: the margins your coins leave for the transfer\'s fees'),
+    ('You pay', '${amt('${m('pays')['asset']}', m('pays')['margins'])}: the margins your VTXOs leave for the transfer\'s fees'),
     ('The other wallet pays', '${amt('${m('maker_pays')['asset']}', m('maker_pays')['margin'])} as the reassignment\'s margin'),
     ('Change', _big(change['value']) > BigInt.zero ? '${amt('${change['asset']}', change['value'])} back as a leaf' : 'none'),
     if (d['exit_deadline'] != null)
       (
         'Dates',
-        'the coins you get rest on every coin the swap spends: take them on the chain by ${DateTime.fromMillisecondsSinceEpoch((d['exit_deadline'] as num).toInt() * 1000, isUtc: true).toIso8601String().replaceFirst('T', ' ').split('.').first} UTC (median time) at the latest'
+        'the VTXOs you get rest on every VTXO the swap spends: take them on the chain by ${DateTime.fromMillisecondsSinceEpoch((d['exit_deadline'] as num).toInt() * 1000, isUtc: true).toIso8601String().replaceFirst('T', ' ').split('.').first} UTC (median time) at the latest'
       ),
   ];
 }
@@ -157,8 +157,8 @@ List<(String, String)> swapOfferRows(Map<String, dynamic> o, String Function(Str
   return [
     ('You give', '${amt('${m('gives')['asset']}', m('gives')['value'])} from your leaves'),
     ('You get', '${amt('${m('gets')['asset']}', m('gets')['value'])} as a leaf'),
-    ('You pay', '${amt('${pays['asset']}', pays['margin'])} as the reassignment\'s margin, and ${amt('${pays['asset']}', pays['margins'])} the margins your coins leave'),
-    ('Your coins', 'held for this offer, signed for nothing, until it completes or you cancel it'),
+    ('You pay', '${amt('${pays['asset']}', pays['margin'])} as the reassignment\'s margin, and ${amt('${pays['asset']}', pays['margins'])} the margins your VTXOs leave'),
+    ('Your VTXOs', 'held for this offer, signed for nothing, until it completes or you cancel it'),
   ];
 }
 
