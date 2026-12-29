@@ -1,7 +1,5 @@
 // The payment lock's screen: what is shown before anything is committed, and what a wrong tap does.
 
-import 'dart:async';
-
 import 'package:ambra/src/data/config.dart';
 import 'package:ambra/src/data/paylock.dart';
 import 'package:ambra/src/data/paylock_service.dart';
