@@ -820,7 +820,7 @@ class PayLockEngine {
 
   Future<void> _lockAsset(PayLockRecord s) async {
     final l = await seq.buildLock(_terms(s), (txids) async {
-      final r = await ask(services.first, 'POST', '/check-funding', {'txids': txids});
+      final r = await ask(services.first, 'POST', '/check-funding', {'txids': txids, 'asset': _t(s)['asset']});
       return {for (final k in ((r['refused'] as Map?) ?? const {}).keys) '$k'};
     });
     s['lock'] = {'txid': l.txid, 'vout': l.vout, 'hex': l.hex};
