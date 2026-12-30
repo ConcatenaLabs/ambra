@@ -175,7 +175,7 @@ class _PayLockScreenState extends State<PayLockScreen> {
   /// A shortage said by this wallet about its own coins: shown as it is.
   static String? _ownWords(Object? e) {
     final m = payLockWords(e);
-    return RegExp(r'^(Your (confirmed )?BTC|What you received|Authentication)').hasMatch(m) ? m : null;
+    return RegExp(r'^(Your (confirmed )?BTC|You did not pay|What you received|Authentication)').hasMatch(m) ? m : null;
   }
 
   Future<PayLockAnswer> _confirm(Map<String, dynamic> terms, Duration within) {

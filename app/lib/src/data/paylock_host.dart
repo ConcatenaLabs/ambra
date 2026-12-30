@@ -119,8 +119,13 @@ class PayLockBtcLive implements PayLockBtc {
       core.paylockCanPay(mnemonic: await _mnemonic(), t4Api: _api, sats: BigInt.from(sats), feeRate: await feeRate(), held: held);
 
   @override
-  Future<PayLockSigned> pay(String terms, List<String> held) async {
-    final p = await core.paylockPay(mnemonic: await _mnemonic(), t4Api: _api, terms: terms, feeRate: await feeRate(), held: held);
+  Future<List<PayLockAsideCoin>> setAside(String terms, String maker, List<String> held) async => [
+        for (final c in await core.paylockSetAside(mnemonic: await _mnemonic(), t4Api: _api, terms: terms, maker: maker, feeRate: await feeRate(), held: held)) (coin: c.coin, sig: c.sig),
+      ];
+
+  @override
+  Future<PayLockSigned> pay(String terms, List<String> held, List<String> aside) async {
+    final p = await core.paylockPay(mnemonic: await _mnemonic(), t4Api: _api, terms: terms, feeRate: await feeRate(), held: held, aside: aside);
     return (hex: p.hex, txid: p.txid, inputs: p.inputs, cancelHex: p.cancelHex, cancelTxid: p.cancelTxid);
   }
 
@@ -259,6 +264,8 @@ class PayLockKitLive implements PayLockKit {
 class PayLockCourier implements PayLockSession {
   PayLockCourier(this._c);
   final CrossCourier _c;
+  @override
+  String get maker => _c.makerPubHex;
   @override
   Future<void> send(Map<String, dynamic> msg) => _c.send(msg);
   @override
