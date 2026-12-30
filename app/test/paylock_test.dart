@@ -198,7 +198,7 @@ void main() {
     expect(w.did.where((d) => d == 'post /check-lock').length, 2);
     expect(w.at('save paying'), allOf(greaterThan(w.at('sign payment')), lessThan(w.at('post /jobs')), lessThan(w.at('broadcast pay'))));
     expect(w.posted!['payment_hex'], 'pay');
-    expect(jsonEncode(w.posted), isNot(contains('cancel')), reason: 'the cancel stays in the wallet');
+    expect(w.posted!['cancel'], 'cancel', reason: 'a service takes the payment back if it does not confirm, this app closed or not');
     expect(jsonEncode(w.sent), isNot(contains('"pay"')), reason: 'the maker is never handed the payment');
   });
 

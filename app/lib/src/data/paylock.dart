@@ -658,12 +658,14 @@ class PayLockEngine {
 
   static int _capped(int fee, int cap) => max(1, min(fee, cap));
 
-  /// Gives the services the claims and the payment, and sends the payment. From here on it may be
+  /// Gives the services the claims, the payment and its cancel, and sends the payment. Bitcoin takes the
+  /// cancel from nobody before two blocks below the deadline, so a service cannot undo a payment that
+  /// has time left; from there it takes back one that did not confirm, this app closed or not. From here on it may be
   /// out, whatever an error says. It waits for one service: without any, only this app would
   /// complete the claim.
   Future<void> _handOver(PayLockRecord s) async {
     final hex = _payment(s)['hex'] as String;
-    final body = {'terms': s['terms'], 'lock': _lockName(s), 'claims': s['claims'], 'payment_hex': hex};
+    final body = {'terms': s['terms'], 'lock': _lockName(s), 'claims': s['claims'], 'payment_hex': hex, 'cancel': (s['payment'] as Map)['cancel']};
     for (;;) {
       if (_halted(s)) throw PayLockHalted();
       if (await _tooLate(s)) {
