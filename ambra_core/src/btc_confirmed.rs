@@ -494,7 +494,7 @@ fn signed_swap(
     let raw = lwk_wollet::bitcoin::consensus::encode::serialize(&pay);
     let back = key(secp, account, params, true, change_next + 1)?.address.script_pubkey();
     let fee = (sel.fee * 3).max(pl::cancel_fee_floor(&raw, &values, back.clone()).map_err(|e| e.to_string())?);
-    let undo = pl::cancel_template(&raw, &values, back, fee).map_err(|e| e.to_string())?;
+    let undo = pl::cancel_template(&raw, &values, back, fee, terms.deadline).map_err(|e| e.to_string())?;
     let undo = signed(secp, account, params, &sel.coins, undo.output, undo.lock_time)?;
     let ((hex, txid), (cancel_hex, cancel_txid)) = (hex_and_txid(&pay), hex_and_txid(&undo));
     Ok(SwapPayment { hex, txid, fee: sel.fee, inputs: sel.coins.iter().map(|c| c.outpoint.to_string()).collect(), cancel_hex, cancel_txid })
@@ -552,7 +552,7 @@ mod tests {
         let p = signed_swap(&secp, &account, &params, &terms, &sel, 3).unwrap();
         crate::paylock::check_payment(&t.to_string(), &p.hex).unwrap();
         let (pay, back): (Transaction, Transaction) = (deserialize_hex(&p.hex).unwrap(), deserialize_hex(&p.cancel_hex).unwrap());
-        assert_eq!(pay.lock_time.to_consensus_u32(), 100);
+        assert_eq!((pay.lock_time.to_consensus_u32(), back.lock_time.to_consensus_u32()), (100, 108));
         assert!(pay.input.iter().chain(&back.input).all(|i| i.sequence == Sequence(0xffff_fffd) && i.witness.len() == 2));
         assert_eq!(pay.input.iter().map(|i| i.previous_output).collect::<Vec<_>>(), back.input.iter().map(|i| i.previous_output).collect::<Vec<_>>());
         assert_eq!(back.output.len(), 1);
