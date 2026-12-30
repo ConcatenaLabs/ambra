@@ -201,7 +201,7 @@ class CoinjoinService {
         final present = await core.coinjoinTxOutpoints(txHex: txHex);
         for (final u in chosen) {
           if (!present.contains('${u.txid}:${u.vout}')) {
-            throw StateError('a coin I registered is missing from the round; refusing to sign');
+            throw StateError('a UTXO I registered is missing from the round; refusing to sign');
           }
         }
         onStatus?.call('signing', {'outputs': mine.length});

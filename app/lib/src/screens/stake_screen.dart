@@ -1096,7 +1096,7 @@ Future<StepEnd> joinFlow(PoolStepPort p, {required PoolState st, required String
           ? StakeWords.joinBody
           : 'Your stake’s block-signing rights go to ${target.length >= 16 ? target.substring(0, 16) : target}…\n\n'
               'Your stake does NOT move, and this pool can never spend it: only this wallet can. '
-              'The amount kept with the pool is a separate coin of this wallet’s staking key; it comes '
+              'The amount kept with the pool is a separate UTXO of this wallet’s staking key; it comes '
               'back when you leave.\n\n'
               'What you are trusting it for is the reward. Check what it has committed to paying.',
       if (moveOutNeed != null) StakeWords.joinMovesOut,
@@ -2170,7 +2170,7 @@ class _PoolSectionState extends State<PoolSection> {
       const SizedBox(height: 8),
       const Text(
         'A pool produces blocks on your behalf, so a stake too small to win blocks often, or a '
-        'wallet you would rather keep closed, still earns. Your coins never move and the pool can '
+        'wallet you would rather keep closed, still earns. Your funds never move and the pool can '
         'never spend them: it is lent only the right to sign with your weight. You can take that '
         'back at any moment, without asking anyone.',
         style: AmbraText.muted,

@@ -3530,7 +3530,7 @@ class UserTradeEngine {
             continue;
           }
         }
-        final why = id != null ? 'coin $id is not live yet' : 'no live coin of ${t['value']} of ${t['asset']} yet';
+        final why = id != null ? 'VTXO $id is not live yet' : 'no live VTXO of ${t['value']} of ${t['asset']} yet';
         if (rec['settleWhy'] != why) {
           rec['settleWhy'] = why;
           d.log('[user trade] settle waits: $why');

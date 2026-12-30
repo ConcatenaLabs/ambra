@@ -31,7 +31,7 @@ class SitePsetWords {
   static const gone = 'the site that asked is gone';
   static const psetRequired = 'pset is required';
   static const tooLarge = 'pset is too large for this wallet to read, so it signs nothing';
-  static const notRead = 'this wallet could not read its coins just now, so it signs nothing; try again in a moment';
+  static const notRead = 'this wallet could not read its UTXOs just now, so it signs nothing; try again in a moment';
   static const notSigned = 'this wallet could not sign that transaction just now; nothing was signed';
   static const assetId = 'asset must be a 64-hex asset id';
 

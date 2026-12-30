@@ -23,9 +23,9 @@ RegExp _re(String p) => RegExp(p, caseSensitive: false);
 // the first match wins (node-reject.js RULES).
 final List<(RegExp, String)> _rejectRules = [
   (_re(r'bad-txns-inputs-missingorspent|bad-txns-spends-conflicting-tx|missing-inputs'),
-      'A coin this transaction spends has already been spent, most likely by another payment from this wallet that it had not seen yet. Nothing was sent: refresh and try again.'),
+      'A UTXO this transaction spends has already been spent, most likely by another payment from this wallet that it had not seen yet. Nothing was sent: refresh and try again.'),
   (_re(r'txn-mempool-conflict'),
-      'A coin this transaction spends is already spent by a transaction still waiting for a block. Nothing was sent: wait for that one to confirm, or speed it up, then try again.'),
+      'A UTXO this transaction spends is already spent by a transaction still waiting for a block. Nothing was sent: wait for that one to confirm, or speed it up, then try again.'),
   (_re(r'bip125-replacement-disallowed'),
       'The transaction this one would replace does not allow replacement. Nothing was sent: wait for it to confirm, or speed it up with a child payment instead.'),
   (_re(r'too-long-mempool-chain'),
@@ -137,7 +137,7 @@ String prettyErr(Object? e, {AssetMeta Function(String hex)? meta}) {
     return 'The fee is too low for the network to accept; raise the fee rate and try again.';
   }
   if (has(r'transparent receive spends only explicit coins')) {
-    return 'The coins that would pay for this swap are held at a blinded address, and a swap that pays you at your usual address spends coins held in the clear. Send them to your usual address first, or turn on receiving at a blinded address of this wallet - nothing was sent.';
+    return 'The funds that would pay for this swap are held at a blinded address, and a swap that pays you at your usual address spends funds held in the clear. Send them to your usual address first, or turn on receiving at a blinded address of this wallet - nothing was sent.';
   }
   if (has(r"different swap from the one you reviewed|refusing the maker's swap")) {
     return 'The other side answered with a different swap from the one you reviewed (paying you less, paying elsewhere or changing how you are paid), so this wallet signed nothing and nothing moved. Take another offer.';

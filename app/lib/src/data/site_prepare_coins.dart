@@ -22,9 +22,9 @@ import 'site_link.dart';
 
 /// The words of the approval and of every refusal (none of default mode's forbidden words).
 class PrepareCoinsWords {
-  static String title(String name) => 'Get coins ready for $name?';
+  static String title(String name) => 'Get funds ready for $name?';
   static String text(String name) =>
-      '$name needs coins on the chain for what you asked there. The wallet moves them to your own address; they stay yours, and only the fee for the move is paid.';
+      '$name needs funds on the chain for what you asked there. The wallet moves them to your own address; they stay yours, and only the fee for the move is paid.';
   static const move = 'Moves';
   static const moveFee = 'Fee for the move';
   static const askedBy = 'Asked by';
@@ -32,17 +32,17 @@ class PrepareCoinsWords {
   static const tooMany = 'coins is limited to ${SitePrepareCoins.maxCoins} entries';
   static const assetId = 'asset must be a 64-hex asset id';
   static const amount = 'amount must be a positive number of atoms';
-  static const busy = 'another request to get coins ready is waiting; try again once it is done';
+  static const busy = 'another request to get funds ready is waiting; try again once it is done';
   static const gone = 'The wallet was locked, switched or disconnected, so nothing more was moved. Check your balance before trying again.';
   static const goneEarly = 'The wallet was locked, switched or disconnected before anything moved. Nothing was spent: ask again.';
-  static const partly = 'Some of these coins were already moved, and the rest could not be moved. Check your balance before trying again.';
-  static const notAll = 'These coins are no longer all on the chain: check your balance before asking again.';
-  static const notArrived = 'The coins are on their way but have not arrived yet: ask again in a few minutes.';
-  static const cannotQuote = 'These coins cannot be made ready just now. Nothing has moved: try again in a moment.';
-  static const cannotMove = 'These coins could not be made ready. Nothing was spent: try again in a moment.';
+  static const partly = 'Some of these funds were already moved, and the rest could not be moved. Check your balance before trying again.';
+  static const notAll = 'These funds are no longer all on the chain: check your balance before asking again.';
+  static const notArrived = 'The funds are on their way but have not arrived yet: ask again in a few minutes.';
+  static const cannotQuote = 'These funds cannot be made ready just now. Nothing has moved: try again in a moment.';
+  static const cannotMove = 'These funds could not be made ready. Nothing was spent: try again in a moment.';
   static const notKnown =
-      'This wallet cannot tell just now whether coins are already on their way to it, so it moves nothing. Nothing was spent: try again in a moment.';
-  static String short(String amount) => 'Not enough of these coins are on the chain: $amount short.';
+      'This wallet cannot tell just now whether funds are already on their way to it, so it moves nothing. Nothing was spent: try again in a moment.';
+  static String short(String amount) => 'Not enough of these funds are on the chain: $amount short.';
 
   /// The sentences a person reads (the site's own refusals of its params aside).
   static List<String> all() => [title('Pignus'), text('Pignus'), move, moveFee, askedBy, busy, gone, goneEarly, partly, notAll, notArrived,

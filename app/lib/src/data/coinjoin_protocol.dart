@@ -143,7 +143,7 @@ Future<RoundResult> runRound({
 
   // ---- 1. coins ------------------------------------------------------------
   final inputs = await selectInputs(asset: assetId, denom: denom, coordFee: coordFee, maxCredentials: cap);
-  if (inputs.isEmpty) throw StateError('no transparent coins of that asset to mix');
+  if (inputs.isEmpty) throw StateError('no transparent UTXOs of that asset to mix');
   final total = inputs.fold<BigInt>(BigInt.zero, (s, i) => s + i.atoms);
   final per = denom + coordFee;
   final whole = (total ~/ per).toInt();

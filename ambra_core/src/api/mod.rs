@@ -29,6 +29,8 @@ pub mod contracts;
 
 /// The payment lock: an asset traded for an ordinary on-chain bitcoin payment.
 pub mod paylock;
+/// The wallet's UTXOs, and joining the Bitcoin ones into one.
+pub mod utxos;
 
 /// A site paired by a `nostrconnect://` code: the pairing's own key, and its messages
 /// sealed and opened (NIP-44 v2, kind-24133 events).
@@ -2781,7 +2783,7 @@ fn sequence_fee(fee: &FeeAsset) -> Result<crate::staking::StakeFee> {
     let policy = *crate::sequentia_testnet().policy_asset();
     if AssetId::from_str(&fee.asset_id).map_err(rerr)? != policy {
         return Err(crate::staking::refusal(
-            "This step pays its fee in tSEQ, the coins it moves, and in nothing else.",
+            "This step pays its fee in tSEQ, the funds it moves, and in nothing else.",
         ));
     }
     debug_assert_eq!(

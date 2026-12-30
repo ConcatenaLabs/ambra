@@ -221,7 +221,7 @@ void main() {
         'refreshing',
       ].contains(state)) {
         expect(rec['ended'], isNull);
-        expect(rec['why'], 'its coin is being prepared.');
+        expect(rec['why'], 'its UTXO is being prepared.');
       } else {
         expect(rec['endWhy'], state == 'merged-inputs' ? 'merged' : 'spent');
       }

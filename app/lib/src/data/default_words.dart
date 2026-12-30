@@ -44,7 +44,7 @@ class DefaultWords {
       '$amount $ticker is arriving and can be sent once it is in a block.';
   static const maxNeedsAddress = 'Enter the address first: Max sends everything ready to it, less the fee.';
   static const maxInTheClear = 'Max sends to an address in the clear (tb1). Enter the amount for this one.';
-  static const maxAmountChanged = 'The amount changed: this wallet\'s coins changed since Max was pressed.';
+  static const maxAmountChanged = 'The amount changed: this wallet\'s funds changed since Max was pressed.';
   static const maxNoFee = 'This needs its fee paid in tSEQ, which this wallet cannot do just now. Nothing was sent.';
   /// A payment to an address whose coins are held but not spendable yet (the change of a payment
   /// just made, a coin just received): when it can go, as long as a payment to an address takes.
@@ -157,16 +157,16 @@ class DefaultWords {
   static const findingSlow = 'Syncing… this wallet has a long history, so finding everything it holds takes a few minutes. '
       'Nothing has moved, and it opens by itself once it has.';
   static const findingLong = 'Syncing… finding everything this wallet holds is taking far longer than it should. '
-      'Nothing has moved, and your coins are still yours. Close the app and open it again to start again.';
+      'Nothing has moved, and your funds are still yours. Close the app and open it again to start again.';
   /// A payment or trade asked then.
   static const findingLongPay = 'Your wallet is taking far longer than it should to find everything it holds, so nothing has moved. '
-      'Close the app and open it again to start again; your coins are still yours.';
+      'Close the app and open it again to start again; your funds are still yours.';
   static const findingTip = 'Scan or share to get paid in BTC or any asset. Your wallet is still finding everything it holds.';
   /// The same while the service that holds the coins for instant payments does not answer: the
   /// wallet asks again every half minute and never shows itself empty.
-  static const findingStalled = 'Syncing… the service that holds your coins for instant payments is not answering, so this wallet '
+  static const findingStalled = 'Syncing… the service that holds your funds for instant payments is not answering, so this wallet '
       'has not found them yet. They are still yours, and show here once it answers.';
-  static const findingStalledPay = 'The service that holds your coins for instant payments is not answering, so this wallet has not '
+  static const findingStalledPay = 'The service that holds your funds for instant payments is not answering, so this wallet has not '
       'found them yet. Nothing has moved. They are still yours: they show in your balance once it answers, and can be sent from then.';
   /// A payment or trade asked while the wallet opens: it goes on by itself once it has.
   static const waitOpening = 'Your wallet is still opening; this goes on by itself once it has.';
@@ -258,21 +258,21 @@ class DefaultWords {
   /// The service that holds the wallet's coins for instant payments does not answer: the coins
   /// are still the wallet's, and go home to its own address from what the wallet holds and the
   /// chain alone (home_coins.dart). Balance shows the card in either mode.
-  static const homeLine = 'The service that holds your coins for instant payments is not answering. '
-      'Your coins are still yours: wait for it to come back, or take them home to your own address now.';
-  static const homeButton = 'Take my coins home';
+  static const homeLine = 'The service that holds your funds for instant payments is not answering. '
+      'Your funds are still yours: wait for it to come back, or take them home to your own address now.';
+  static const homeButton = 'Take my funds home';
   static const homeQuoting = 'Working out what it costs\u2026';
-  static const homeTitle = 'Take your coins home?';
+  static const homeTitle = 'Take your funds home?';
   static String homeAsset(String amount, String ticker, String fees) =>
       '$amount $ticker${fees.isEmpty ? '' : ', network fees about $fees'}';
   static String homeWhen(int hours) => hours > 0
       ? 'They reach your own address in about $hours hours, and cannot be sent until then. Open this wallet again after that to finish.'
       : 'They reach your own address shortly, and cannot be sent until then.';
   static const homeConfirm = 'Take them home';
-  static const homeWorking = 'Taking your coins home\u2026';
+  static const homeWorking = 'Taking your funds home\u2026';
   static String homeNotNow(String amount, String ticker) =>
       '$amount $ticker cannot be taken home right now. Nothing of it was sent: try again later.';
-  static const homeNothing = 'None of your coins can be taken home right now. Nothing was sent: try again later.';
+  static const homeNothing = 'None of your funds can be taken home right now. Nothing was sent: try again later.';
   static String homeOnWay(String amount, String ticker, int hours) => hours > 0
       ? '$amount $ticker on its way to your own address: it arrives in about $hours hours, once this wallet is open.'
       : '$amount $ticker on its way to your own address.';

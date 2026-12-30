@@ -115,7 +115,7 @@ pub fn spends_exactly(tx: &Transaction, coins: &SendCoins) -> Result<()> {
     ins.sort();
     listed.sort();
     if ins != listed {
-        return Err(anyhow!("the drain spends {} coin(s), not the {} behind the figure", ins.len(), listed.len()));
+        return Err(anyhow!("the drain spends {} UTXO(s), not the {} behind the figure", ins.len(), listed.len()));
     }
     Ok(())
 }

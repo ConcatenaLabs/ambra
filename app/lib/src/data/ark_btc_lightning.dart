@@ -128,7 +128,7 @@ class ArkBtcLightning implements BtcLightning {
     if (r['state'] == 'failed') return {'state': 'failed', 'reason': r['reason'] ?? 'the payment failed'};
     // Bark keeps a payment from before its first HTLC until it is paid or revoked, so 'none'
     // means the payment was failed back and revoked for certain.
-    if (r['state'] == 'none') return {'state': 'failed', 'reason': 'the payment did not go through, and its coins came back'};
+    if (r['state'] == 'none') return {'state': 'failed', 'reason': 'the payment did not go through, and its VTXOs came back'};
     return {'state': 'pending'};
   }
 

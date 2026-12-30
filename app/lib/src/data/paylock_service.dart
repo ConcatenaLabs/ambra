@@ -83,6 +83,9 @@ class PayLockService extends ChangeNotifier {
   /// The swaps' records could not be read: said on the Swap tab, and no new one starts.
   bool unreadable = false;
 
+  /// A purchase is confirmed and its payment not sent yet: the BTC it pays with is spoken for.
+  bool get aboutToPay => (_engine?.active() ?? const []).any((s) => s['role'] == 'buyer' && (s['status'] == PL.agreed || s['status'] == PL.paying));
+
   List<PayLockRecord> get shown => _engine?.shown() ?? const [];
 
   Future<String> _mnemonic() async {

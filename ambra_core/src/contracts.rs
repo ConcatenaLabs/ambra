@@ -270,7 +270,7 @@ pub fn fund_from_wallet(
         }
         if got < short {
             return Err(format!(
-                "this wallet holds too little of {asset} in explicit coins: the spend needs {short} more atoms and finds {got}"
+                "this wallet holds too little of {asset} in explicit UTXOs: the spend needs {short} more atoms and finds {got}"
             ));
         }
         if got > short {

@@ -19,7 +19,7 @@ class SiteMessage {
   static const invalid =
       'message must be one line of text of at most 1000 characters';
   static const explanation =
-      'This proves the wallet is yours. It moves no coins.';
+      'This proves the wallet is yours. It moves no funds.';
 
   Future<Map<String, String>> request(String site, Object? message, {String? claims}) async {
     if (message is! String ||

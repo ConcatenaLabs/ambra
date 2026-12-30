@@ -56,6 +56,7 @@ import '../data/subasset_buy_service.dart';
 import '../data/subasset_sell_service.dart';
 import '../data/subswap_service.dart';
 import '../data/wallet_cache.dart';
+import '../data/utxos.dart';
 import '../data/wallet_repository.dart';
 import '../data/secret_import/phrase_acts.dart';
 import '../data/wallet_switch.dart';
@@ -75,6 +76,7 @@ import 'node_screen.dart';
 import 'send_screen.dart';
 import 'mix_screen.dart';
 import 'sites_screen.dart';
+import 'utxos_screen.dart';
 import 'stake_screen.dart';
 import 'swap_screen.dart';
 import 'kept_phrases_screen.dart';
@@ -737,7 +739,7 @@ class _BalanceTabState extends State<BalanceTab> {
             if (held.isEmpty && !hasBtc) ...[
               const AmbraCard(
                   child: Text(
-                      'No funds yet. Get free testnet coins from the faucet (More tab), '
+                      'No funds yet. Get free testnet funds from the faucet (More tab), '
                       'or share your address on Receive.',
                       style: AmbraText.muted)),
               const SizedBox(height: 18),
@@ -1520,15 +1522,15 @@ class _BtcExitDialogState extends State<_BtcExitDialog> {
       title: const Text('Exit from the Bitcoin ark'),
       content: SingleChildScrollView(
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-          const Text('Takes coins to your Bitcoin address without the ark server: every transaction above each coin is '
+          const Text('Takes your VTXOs to your Bitcoin address without the ark server: every transaction above each VTXO is '
               'broadcast, a block at a time, its fee paid from your Bitcoin address\'s confirmed BTC, and after the exit '
-              'delay the coin is claimed to your address. While the ark answers, sending to your Bitcoin address costs far less.'),
+              'delay the VTXO is claimed to your address. While the ark answers, sending to your Bitcoin address costs far less.'),
           const SizedBox(height: 8),
-          if (_busy) const Text('Pricing each coin…'),
+          if (_busy) const Text('Pricing each VTXO…'),
           for (final k in coins.cast<Map>())
             Text('${_b(k['amount'])} BTC, ${k['blocks_left']} blocks to expiry, exit costs '
                 '${k['cost'] == null ? 'unknown' : '${_b(k['cost'])} BTC'}${k['worth'] == true ? '' : ' — ${k['why_not'] ?? 'not worth its exit'}'}'),
-          if (e != null && coins.isEmpty) const Text('No coin in the ark to exit.'),
+          if (e != null && coins.isEmpty) const Text('No VTXO in the ark to exit.'),
           if (w != null)
             Text('Together: ${_b(w['cost'])} BTC in fees (${w['transactions']} transactions), paid from ${e!['address']}, which holds '
                 '${_b(e['funding_confirmed'])} BTC confirmed.${w['fundable'] == true ? '' : ' That is not enough for the whole walk: receive more BTC there first.'}'),
@@ -1546,7 +1548,7 @@ class _BtcExitDialogState extends State<_BtcExitDialog> {
                     setState(() => _busy = true);
                     try {
                       final r = await ArkBtcService.instance.exitStart([for (final v in (w['vtxos'] as List)) '$v']);
-                      _said = 'Exit started for ${(r['started'] as List).length} coin(s): ${_b(r['amount'])} BTC to ${e!['address']}, '
+                      _said = 'Exit started for ${(r['started'] as List).length} VTXO(s): ${_b(r['amount'])} BTC to ${e!['address']}, '
                           'about ${_b(r['cost'])} BTC in fees. It moves on by itself while the app runs.';
                     } catch (err) {
                       _said = prettyErr(err);
@@ -1554,7 +1556,7 @@ class _BtcExitDialogState extends State<_BtcExitDialog> {
                     }
                     if (mounted) setState(() {});
                   },
-            child: const Text('Exit the coins worth it'),
+            child: const Text('Exit the VTXOs worth it'),
           ),
       ],
     );
@@ -3562,10 +3564,25 @@ class MoreTab extends StatelessWidget {
         const SizedBox(height: 14),
         AmbraCard(
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            const SectionLabel(UtxoWords.card),
+            const SizedBox(height: 12),
+            const Text(UtxoWords.cardText, style: AmbraText.muted),
+            const SizedBox(height: 12),
+            SecondaryButton(
+              key: const Key('open-utxos'),
+              label: UtxoWords.open,
+              icon: Icons.grid_view_outlined,
+              onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const UtxosScreen())),
+            ),
+          ]),
+        ),
+        const SizedBox(height: 14),
+        AmbraCard(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             const SectionLabel('Testnet'),
             const SizedBox(height: 12),
             SecondaryButton(
-              label: 'Get testnet coins (faucet)',
+              label: 'Get testnet funds (faucet)',
               icon: Icons.water_drop_outlined,
               onPressed: () =>
                   Navigator.of(context).push(MaterialPageRoute(builder: (_) => const FaucetScreen())),

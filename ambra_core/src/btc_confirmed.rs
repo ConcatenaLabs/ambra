@@ -270,11 +270,11 @@ pub struct Coins {
 }
 
 fn fetch_list(client: &reqwest::blocking::Client, base: &str, addr: &str) -> Result<Value, String> {
-    let r = client.get(format!("{base}/address/{addr}/utxo")).send().map_err(|e| format!("the coins at {addr}: {e}"))?;
+    let r = client.get(format!("{base}/address/{addr}/utxo")).send().map_err(|e| format!("the UTXOs at {addr}: {e}"))?;
     if !r.status().is_success() {
-        return Err(format!("the coins at {addr}: HTTP {}", r.status()));
+        return Err(format!("the UTXOs at {addr}: HTTP {}", r.status()));
     }
-    r.json::<Value>().map_err(|e| format!("the coins at {addr}: {e}"))
+    r.json::<Value>().map_err(|e| format!("the UTXOs at {addr}: {e}"))
 }
 
 pub fn gather(params: &ChainAddressParams, mnemonic: &str, t4_api: &str) -> Result<Coins, String> {
@@ -300,7 +300,7 @@ fn gather_with(secp: &Secp256k1<All>, account: &Xpriv, params: &ChainAddressPara
         let lists: Vec<Result<Value, String>> = std::thread::scope(|s| {
             let client = &client;
             let handles: Vec<_> = chunk.iter().map(|(_, _, a)| s.spawn(move || fetch_list(client, base, a))).collect();
-            handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("a coin list read failed".into()))).collect()
+            handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("a UTXO list read failed".into()))).collect()
         });
         for ((internal, i, _), list) in chunk.iter().zip(lists) {
             coins.extend(parse_utxos(&list?, *internal, *i));
@@ -342,6 +342,87 @@ pub fn hex_and_txid(tx: &Transaction) -> (String, String) {
     (serialize_hex(tx), tx.compute_txid().to_string())
 }
 
+/// Every Bitcoin UTXO of the phrase with its address, largest first.
+pub fn listed(params: &ChainAddressParams, mnemonic: &str, t4_api: &str) -> Result<Vec<(Coin, String)>, String> {
+    let (secp, account) = (Secp256k1::new(), account(mnemonic, params)?);
+    let mut coins = gather_with(&secp, &account, params, mnemonic, t4_api)?.coins;
+    coins.sort_by(|a, b| b.value.cmp(&a.value).then_with(|| a.outpoint.cmp(&b.outpoint)));
+    coins
+        .into_iter()
+        .map(|c| key(&secp, &account, params, c.internal, c.index).map(|k| (c, k.address.to_string())))
+        .collect()
+}
+
+/// The most UTXOs one consolidation spends: about 27 kvB, well under the 100 kvB nodes relay.
+pub const MOST_JOINED: usize = 400;
+
+/// Which UTXOs a consolidation spends, and what it leaves: the web wallet's `planConsolidation`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ConsolidationPlan {
+    /// "one": fewer than two are confirmed. "small": they are worth less than the fee to join them.
+    pub refused: Option<&'static str>,
+    pub join: Vec<Coin>,
+    pub fee: u64,
+    pub out: u64,
+    pub waiting: u32,
+    pub small: u32,
+    pub more: u32,
+}
+
+pub fn plan_consolidation(coins: &[Coin], fee_rate: f64) -> ConsolidationPlan {
+    const OWN: usize = 22; // the wallet's own P2WPKH script
+    let sure: Vec<&Coin> = coins.iter().filter(|c| c.confirmed).collect();
+    let each = ((vbytes(2, &[OWN]) - vbytes(1, &[OWN])) as f64 * rate_of(fee_rate)).ceil() as u64;
+    let mut worth: Vec<Coin> = sure.iter().filter(|c| c.value > each).map(|c| (*c).clone()).collect();
+    worth.sort_by(|a, b| b.value.cmp(&a.value).then_with(|| a.outpoint.cmp(&b.outpoint)));
+    let mut plan = ConsolidationPlan {
+        waiting: (coins.len() - sure.len()) as u32,
+        small: (sure.len() - worth.len()) as u32,
+        more: worth.len().saturating_sub(MOST_JOINED) as u32,
+        ..Default::default()
+    };
+    worth.truncate(MOST_JOINED);
+    let (fee, total) = (drain_fee(worth.len(), fee_rate, OWN), worth.iter().map(|c| c.value).sum::<u64>());
+    if sure.len() < 2 {
+        plan.refused = Some("one");
+    } else if worth.len() < 2 || total <= fee + DUST {
+        plan.refused = Some("small");
+    } else {
+        (plan.join, plan.fee, plan.out) = (worth, fee, total - fee);
+    }
+    plan
+}
+
+/// The plan of the wallet's UTXOs as they stand and, unless refused, its signed transaction to the
+/// next change address, with that address.
+pub fn consolidate(
+    params: &ChainAddressParams,
+    mnemonic: &str,
+    t4_api: &str,
+    fee_rate: f64,
+) -> Result<(ConsolidationPlan, Option<(Transaction, String)>), String> {
+    let (secp, account) = (Secp256k1::new(), account(mnemonic, params)?);
+    let got = gather_with(&secp, &account, params, mnemonic, t4_api)?;
+    let plan = plan_consolidation(&got.coins, fee_rate);
+    let made = match plan.refused {
+        Some(_) => None,
+        None => Some(signed_consolidation(&secp, &account, params, &plan, got.change_next)?),
+    };
+    Ok((plan, made))
+}
+
+fn signed_consolidation(
+    secp: &Secp256k1<All>,
+    account: &Xpriv,
+    params: &ChainAddressParams,
+    plan: &ConsolidationPlan,
+    change_next: u32,
+) -> Result<(Transaction, String), String> {
+    let to = key(secp, account, params, true, change_next)?.address;
+    let out = vec![TxOut { value: Amount::from_sat(plan.out), script_pubkey: to.script_pubkey() }];
+    Ok((signed(secp, account, params, &plan.join, out, LockTime::ZERO)?, to.to_string()))
+}
+
 /// What a payment-lock swap's payment may weigh without its witness: the claim's fees are priced
 /// for no more (`pl::check_own_payment`). With a change output that is seven coins.
 fn swap_inputs_most() -> usize {
@@ -357,7 +438,7 @@ fn swap_select(coins: &[Coin], sats: u64, fee_rate: f64, held: &[String]) -> Res
     let short = "Your confirmed BTC does not cover this amount and the network fee. Bitcoin you received a moment ago can be used after its first confirmation.";
     let sel = select(&free, sats, fee_rate, 34, 22).map_err(|_| short.to_string())?;
     if sel.coins.len() > swap_inputs_most() {
-        return Err("Your BTC is split into too many pieces (UTXOs) for one swap. Swap a smaller amount, or send all your BTC to your own address to join them and swap after one confirmation.".into());
+        return Err("Your BTC is split into too many pieces (UTXOs) for one swap. Swap a smaller amount, or join them first: open More, Your UTXOs, and press Consolidate UTXOs. You can swap after one Bitcoin confirmation.".into());
     }
     Ok(sel)
 }
@@ -477,6 +558,58 @@ mod tests {
         assert_eq!(back.output.len(), 1);
         assert_eq!(back.output[0].script_pubkey, key(&secp, &account, &params, true, 4).unwrap().address.script_pubkey());
         assert!(45_500 - back.output[0].value.to_sat() >= 3 * p.fee);
+    }
+
+    #[test]
+    fn a_consolidation_joins_what_is_worth_joining() {
+        // The web wallet's cases (utxos.test.mjs).
+        let many = |n: u8, v: u64| (1..=n).map(|i| coin(i, v, true)).collect::<Vec<_>>();
+        let mut c = many(9, 10_000);
+        c.push(coin(50, 7_000, false));
+        let p = plan_consolidation(&c, 2.0);
+        assert_eq!((p.refused, p.join.len(), p.fee, p.fee + p.out), (None, 9, 1308, 90_000));
+        assert_eq!((p.waiting, p.small, p.more), (1, 0, 0));
+        let mut c = many(3, 10_000);
+        c.extend([coin(60, 136, true), coin(61, 137, true)]); // 68 vB at 2 sat/vB
+        let p = plan_consolidation(&c, 2.0);
+        assert_eq!((p.join.len(), p.small), (4, 1));
+        for (c, why) in [
+            (vec![], "one"),
+            (many(1, 50_000), "one"),
+            (vec![coin(1, 50_000, true), coin(2, 50_000, false)], "one"),
+            (many(5, 100), "small"),
+            (vec![coin(1, 50_000, true), coin(2, 100, true)], "small"),
+            (many(2, 300), "small"),
+        ] {
+            let p = plan_consolidation(&c, 2.0);
+            assert_eq!((p.refused, p.join.len()), (Some(why), 0));
+        }
+    }
+
+    #[test]
+    fn a_very_large_wallet_is_joined_a_part_at_a_time() {
+        let mut c: Vec<Coin> = (0..MOST_JOINED as u32 + 30)
+            .map(|i| Coin { outpoint: OutPoint { vout: i, ..coin(1, 0, true).outpoint }, ..coin(1, 5_000, true) })
+            .collect();
+        c.push(coin(9, 90_000, true));
+        let p = plan_consolidation(&c, 1.0);
+        assert_eq!((p.join.len(), p.join[0].value, p.more), (MOST_JOINED, 90_000, 31));
+    }
+
+    #[test]
+    fn a_consolidation_pays_the_wallet_alone_at_the_rate_asked() {
+        let params = ChainAddressParams::testnet();
+        let (secp, account) = (Secp256k1::new(), account(MNEMONIC, &params).unwrap());
+        for rate in [1.0, 2.0, 7.5] {
+            let c: Vec<Coin> = (1..=40).map(|n| coin(n, 10_000, true)).collect();
+            let p = plan_consolidation(&c, rate);
+            let (tx, to) = signed_consolidation(&secp, &account, &params, &p, 3).unwrap();
+            assert_eq!((tx.input.len(), tx.output.len(), tx.output[0].value.to_sat()), (40, 1, p.out));
+            let own = key(&secp, &account, &params, true, 3).unwrap().address;
+            assert_eq!((tx.output[0].script_pubkey.clone(), to), (own.script_pubkey(), own.to_string()));
+            assert!(tx.input.iter().all(|i| i.sequence == Sequence(0xffff_fffd)));
+            assert!(p.fee as f64 / tx.vsize() as f64 >= rate, "{} for {} at {rate}", p.fee, tx.vsize());
+        }
     }
 
     /// A board's funding address is P2TR: 34 bytes of script.

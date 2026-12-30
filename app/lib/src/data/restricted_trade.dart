@@ -271,7 +271,7 @@ String? checkTrade(Map tx, List<Map> coins, Map side) {
         (o) => '$o'.toLowerCase() == '$s'.toLowerCase(),
       );
   if (tx['locktime'] != 0) return 'the trade has a lock time';
-  if (ins.length != coins.length) return 'the input coins do not match';
+  if (ins.length != coins.length) return 'the input UTXOs do not match';
   final offered = {
     for (final c in (side['offered'] as List).cast<Map>()) key(c),
   };
@@ -302,10 +302,10 @@ String? checkTrade(Map tx, List<Map> coins, Map side) {
     if (offered.remove(key(ti))) continue;
     if ((side['walletOwns'] as Set).contains(key(ti)) ||
         ours(coins[i]['script'])) {
-      return 'a coin of ours was not offered';
+      return 'a UTXO of ours was not offered';
     }
   }
-  if (offered.isNotEmpty) return 'the trade leaves out coins we offered';
+  if (offered.isNotEmpty) return 'the trade leaves out UTXOs we offered';
   for (final o in outs) {
     if (o['asset'] == null ||
         o['value'] == null ||
