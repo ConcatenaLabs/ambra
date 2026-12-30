@@ -244,6 +244,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<NoteOrder> dco_decode_list_note_order(dynamic raw);
 
   @protected
+  List<PayLockAside> dco_decode_list_pay_lock_aside(dynamic raw);
+
+  @protected
   List<PayLockCandidate> dco_decode_list_pay_lock_candidate(dynamic raw);
 
   @protected
@@ -316,6 +319,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PairingMessage dco_decode_pairing_message(dynamic raw);
+
+  @protected
+  PayLockAside dco_decode_pay_lock_aside(dynamic raw);
 
   @protected
   PayLockCandidate dco_decode_pay_lock_candidate(dynamic raw);
@@ -658,6 +664,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<NoteOrder> sse_decode_list_note_order(SseDeserializer deserializer);
 
   @protected
+  List<PayLockAside> sse_decode_list_pay_lock_aside(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<PayLockCandidate> sse_decode_list_pay_lock_candidate(
     SseDeserializer deserializer,
   );
@@ -740,6 +751,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PairingMessage sse_decode_pairing_message(SseDeserializer deserializer);
+
+  @protected
+  PayLockAside sse_decode_pay_lock_aside(SseDeserializer deserializer);
 
   @protected
   PayLockCandidate sse_decode_pay_lock_candidate(SseDeserializer deserializer);
@@ -1150,6 +1164,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_pay_lock_aside(
+    List<PayLockAside> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_pay_lock_candidate(
     List<PayLockCandidate> self,
     SseSerializer serializer,
@@ -1259,6 +1279,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     PairingMessage self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_pay_lock_aside(PayLockAside self, SseSerializer serializer);
 
   @protected
   void sse_encode_pay_lock_candidate(

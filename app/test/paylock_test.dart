@@ -29,7 +29,17 @@ class World implements PayLockBtc, PayLockSeq, PayLockKit, PayLockStore, PayLock
   List<PayLockPaid> paidTo = [];
   Set<String> refundsMined = {};
   Map<String, dynamic>? posted;
-  List<String>? heldAtPay;
+  List<String>? heldAtPay, asideAtPay, heldAtAside;
+  String refusal = 'lock_failed no coins';
+  @override
+  final maker = '02ab';
+  @override
+  Future<List<PayLockAsideCoin>> setAside(String terms, String maker, List<String> held) async {
+    heldAtAside = held;
+    if (held.contains('u1:0')) throw Exception(kSetAside);
+    did.add('set aside');
+    return [(coin: 'u1:0', sig: 'by $maker')];
+  }
 
   late final engine = PayLockEngine(btc: this, seq: this, kit: this, store: this, services: const [PayLockServiceAt('http://svc')], ask: _ask, walletId: () => wallet, poll: const Duration(milliseconds: 1));
 
@@ -61,7 +71,7 @@ class World implements PayLockBtc, PayLockSeq, PayLockKit, PayLockStore, PayLock
 
   @override
   Future<Map<String, dynamic>> recv(List<String> types, Duration timeout) async {
-    if (types.contains('pay_lock_locked') && lockFails) throw Exception('The maker failed the lift: lock_failed no coins');
+    if (types.contains('pay_lock_locked') && lockFails) throw Exception('The maker failed the lift: $refusal');
     if (types.contains('pay_lock_locked')) return {'type': 'pay_lock_locked', 'pay_lock': {'txid': _lock, 'vout': 0}};
     final r = reply;
     return r is Map<String, dynamic> ? r : throw r;
@@ -123,9 +133,10 @@ class World implements PayLockBtc, PayLockSeq, PayLockKit, PayLockStore, PayLock
   @override
   Future<void> ensure(int sats, List<String> held) async => poor ? throw PayLockException('Your confirmed BTC does not cover this') : null;
   @override
-  Future<PayLockSigned> pay(String terms, List<String> held) async {
+  Future<PayLockSigned> pay(String terms, List<String> held, List<String> aside) async {
     did.add('sign payment');
     heldAtPay = held;
+    asideAtPay = aside;
     return (hex: 'pay', txid: _pay, inputs: ['${'22' * 32}:0'], cancelHex: 'cancel', cancelTxid: _cancel);
   }
 
@@ -250,6 +261,54 @@ void main() {
       await expectLater(w.buy(), throwsA(isA<PayLockException>()));
       expect(w.did, isNot(contains('sign payment')));
     }
+  });
+
+  test('a seller that asks is told which UTXOs will pay before it locks, and those pay', () async {
+    final w = World()..reply = {'type': 'pay_lock_terms', 'pay_lock': {'terms': _terms(), 'notice': true}};
+    expect((await w.buy())!['status'], PL.done);
+    Map accept(World w) => w.sent.firstWhere((m) => m['type'] == 'pay_lock_accept')['pay_lock'] as Map;
+    expect(accept(w), {'coins': [{'txid': 'u1', 'vout': 0, 'sig': 'by 02ab'}]});
+    expect(w.at('save agreed') < w.at('send pay_lock_accept'), isTrue);
+    expect(w.asideAtPay, ['u1:0']);
+    expect(w.heldAtPay, isNot(contains('u1:0')), reason: 'its own UTXOs are not held from it');
+    final old = World();
+    await old.buy();
+    expect(accept(old), isEmpty);
+  });
+
+  test("a seller's refusal is said in words the user can act on, and the BTC is free again", () async {
+    for (final (code, words) in [('utxo_busy', 'set aside for another swap'), ('utxo_unpaid', 'not paid in time'), ('utxo_unknown', 'held for longer'), ('utxo_spent', 'one confirmation'), ('other', 'could not lock')]) {
+      final w = World()
+        ..reply = {'type': 'pay_lock_terms', 'pay_lock': {'terms': _terms(), 'notice': true}}
+        ..lockFails = true
+        ..refusal = '$code said the maker';
+      await expectLater(w.buy(), throwsA(predicate((e) => '$e'.contains(words) && '$e'.toLowerCase().contains('nothing was spent'))), reason: code);
+      expect(describePayLock(((jsonDecode(w.saved) as List).single as Map).cast()).text, contains(code == 'other' ? 'did not go through' : words));
+      expect(w.at('sign payment'), -1);
+      final next = World()..saved = w.saved..reply = w.reply;
+      await next.buy();
+      expect(next.heldAtAside, isEmpty);
+    }
+  });
+
+  test('UTXOs of an open purchase, or of one given up after the seller locked, are not offered again', () async {
+    Map<String, dynamic> record(Map<String, dynamic> over) => {'id': 'other', 'wallet': 'w2', 'role': 'buyer', 'index': 1, 'terms': _terms(), 'status': PL.agreed, 'aside': ['u1:0'], ...over};
+    World after(Map<String, dynamic> over) => World()
+      ..reply = {'type': 'pay_lock_terms', 'pay_lock': {'terms': _terms(), 'notice': true}}
+      ..saved = jsonEncode([record(over)]);
+    final at = DateTime.now().add(const Duration(hours: 5)).millisecondsSinceEpoch;
+    await expectLater(after({}).buy(), throwsA(predicate((e) => '$e'.contains('still open'))));
+    await expectLater(after({'status': PL.cancelled, 'aside_until': at}).buy(), throwsA(predicate((e) => '$e'.contains('did not pay') && '$e'.contains('other BTC'))));
+    expect((await after({'status': PL.cancelled, 'aside_until': 1}).buy())!['status'], PL.done);
+    expect((await after({'status': PL.done}).buy())!['status'], PL.done);
+    // Given up here: a day after the deadline, six blocks away.
+    final w = World()
+      ..reply = {'type': 'pay_lock_terms', 'pay_lock': {'terms': _terms(), 'notice': true}}
+      ..payable = {'payable': false, 'reasons': ['no']};
+    Timer(const Duration(milliseconds: 30), () => w.tip = 103);
+    await expectLater(w.buy(), throwsA(anything));
+    final until = ((jsonDecode(w.saved) as List).single as Map)['aside_until'] as int;
+    expect((until - DateTime.now().millisecondsSinceEpoch) / 60000, closeTo(24 * 60 + 30, 1));
   });
 
   test('a payment that cannot be written down is not sent', () async {
@@ -394,7 +453,7 @@ class _NoClaim implements PayLockBtc {
         #txStatus => w.txStatus(i.positionalArguments[0] as String),
         #outspend => w.outspend(i.positionalArguments[0] as String, i.positionalArguments[1] as int),
         #ensure => w.ensure(0, const []),
-        #pay => w.pay('', const []),
+        #pay => w.pay('', const [], const []),
         _ => super.noSuchMethod(i),
       };
 }

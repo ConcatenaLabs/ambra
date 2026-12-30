@@ -352,10 +352,52 @@ fn swap_inputs_most() -> usize {
 /// The coins that pay `sats` to a payment lock's receiving address (P2WSH) at `fee_rate`: confirmed
 /// ones that are not `held` (`txid:vout`, of a payment signed and not sent), few enough that the
 /// claim proves the payment within its fees.
+/// The error that says the BTC is there and set aside for the wallet's other swaps.
+pub const SET_ASIDE: &str = "set-aside";
+
+/// Picks the UTXOs that will pay `terms` and signs, with the key of each, that they are set
+/// aside for that lock and `maker`: `(txid:vout, signature)`. It moves no bitcoin.
+pub fn swap_set_aside(
+    params: &ChainAddressParams,
+    mnemonic: &str,
+    t4_api: &str,
+    terms: &lwk_wollet::btc::paylock::PayLockTerms,
+    maker: &str,
+    fee_rate: f64,
+    held: &[String],
+) -> Result<Vec<(String, String)>, String> {
+    let secp = Secp256k1::new();
+    let account = account(mnemonic, params)?;
+    let coins = gather_with(&secp, &account, params, mnemonic, t4_api)?.coins;
+    // Half as much again for the fee, which may rise before the payment is signed.
+    let sel = swap_select(&coins, terms.price_sat, rate_of(fee_rate) * 1.5, held).or_else(|_| swap_select(&coins, terms.price_sat, fee_rate, held))?;
+    sel.coins.iter().map(|c| signed_notice(&secp, &account, params, terms, maker, c).map(|s| (c.outpoint.to_string(), s))).collect()
+}
+
+fn signed_notice(secp: &Secp256k1<All>, account: &Xpriv, params: &ChainAddressParams, terms: &lwk_wollet::btc::paylock::PayLockTerms, maker: &str, c: &Coin) -> Result<String, String> {
+    use lwk_wollet::btc::notice;
+    let k = key(secp, account, params, c.internal, c.index)?;
+    let spk = k.address.script_pubkey();
+    let message = notice::message(terms, &c.outpoint, maker).map_err(|e| e.to_string())?;
+    let mut tx = notice::unsigned(&message, &spk);
+    let hash = SighashCache::new(&tx).p2wpkh_signature_hash(0, &spk, Amount::ZERO, EcdsaSighashType::All).map_err(|e| e.to_string())?;
+    let sig = secp.sign_ecdsa(&Message::from_digest(hash.to_byte_array()), &k.sk);
+    let sig = lwk_wollet::bitcoin::ecdsa::Signature { signature: sig, sighash_type: EcdsaSighashType::All };
+    tx.input[0].witness = Witness::p2wpkh(&sig, &k.pk.0);
+    let sig = notice::signature(&tx).map_err(|e| e.to_string())?;
+    notice::verify(&message, &spk, &sig).map_err(|e| e.to_string())?;
+    Ok(sig)
+}
+
 fn swap_select(coins: &[Coin], sats: u64, fee_rate: f64, held: &[String]) -> Result<Selection, String> {
-    let free: Vec<Coin> = coins.iter().filter(|c| !held.contains(&c.outpoint.to_string())).cloned().collect();
+    let is_held = |c: &&Coin| held.contains(&c.outpoint.to_string());
+    let free: Vec<Coin> = coins.iter().filter(|c| !is_held(c)).cloned().collect();
     let short = "Your confirmed BTC does not cover this amount and the network fee. Bitcoin you received a moment ago can be used after its first confirmation.";
-    let sel = select(&free, sats, fee_rate, 34, 22).map_err(|_| short.to_string())?;
+    let sel = select(&free, sats, fee_rate, 34, 22).map_err(|_| {
+        // With what other swaps hold it would pay: the app says when that is free again.
+        let all = select(coins, sats, fee_rate, 34, 22).is_ok();
+        if all { SET_ASIDE.to_string() } else { short.to_string() }
+    })?;
     if sel.coins.len() > swap_inputs_most() {
         return Err("Your BTC is split into too many pieces (UTXOs) for one swap. Swap a smaller amount, or send all your BTC to your own address to join them and swap after one confirmation.".into());
     }
@@ -385,11 +427,15 @@ pub fn swap_payment(
     terms: &lwk_wollet::btc::paylock::PayLockTerms,
     fee_rate: f64,
     held: &[String],
+    aside: &[String],
 ) -> Result<SwapPayment, String> {
     let secp = Secp256k1::new();
     let account = account(mnemonic, params)?;
     let got = gather_with(&secp, &account, params, mnemonic, t4_api)?;
-    let sel = swap_select(&got.coins, terms.price_sat, fee_rate, held)?;
+    // The UTXOs set aside for it; others when they are gone or the fee outgrew them, since the
+    // seller has locked by now.
+    let own: Vec<Coin> = got.coins.iter().filter(|c| aside.contains(&c.outpoint.to_string())).cloned().collect();
+    let sel = swap_select(&own, terms.price_sat, fee_rate, held).or_else(|_| swap_select(&got.coins, terms.price_sat, fee_rate, held))?;
     signed_swap(&secp, &account, params, terms, &sel, got.change_next)
 }
 
@@ -450,7 +496,7 @@ mod tests {
         assert!(swap_select(&coins, 80_000, 1.0, &[]).unwrap_err().contains("too many pieces (UTXOs)"));
         assert!(swap_select(&coins, 200_000, 1.0, &[]).unwrap_err().contains("does not cover"));
         let held = [coins[0].outpoint.to_string()];
-        assert!(swap_select(&coins[..1], 5_000, 1.0, &held).unwrap_err().contains("does not cover"));
+        assert!(swap_select(&coins[..1], 5_000, 1.0, &held).unwrap_err() == SET_ASIDE);
     }
 
     #[test]
@@ -672,5 +718,34 @@ mod tests {
         assert!(select(&confirmed, u64::MAX, 2.0, 34, 22).is_err());
         let unconfirmed = vec![coin(0, u64::MAX, false), coin(1, 1, false)];
         assert!(unconfirmed_sats(&unconfirmed).is_err());
+    }
+
+    /// The UTXOs a purchase names are the wallet's own, signed for one lock and one maker, and what other
+    /// swaps hold is told apart from bitcoin that is not there.
+    #[test]
+    fn a_swap_sets_its_utxos_aside() {
+        use lwk_wollet::btc::{notice, paylock::PayLockTerms};
+        let key32 = |b: u8| lwk_wollet::elements::secp256k1_zkp::Keypair::from_secret_key(
+            &lwk_wollet::elements::secp256k1_zkp::Secp256k1::new(),
+            &lwk_wollet::elements::secp256k1_zkp::SecretKey::from_slice(&[b; 32]).unwrap(),
+        ).x_only_public_key().0;
+        let secp = Secp256k1::new();
+        let mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let params = ChainAddressParams::testnet();
+        let acc = account(mnemonic, &params).unwrap();
+        let k = key(&secp, &acc, &params, false, 0).unwrap();
+        let rk = lwk_wollet::bitcoin::PublicKey::new(k.pk.0);
+        let asset = "11".repeat(32).parse().unwrap();
+        let terms = PayLockTerms::new(asset, 1_000, 50_000, key32(1), key32(2), rk, 100, 106).unwrap();
+        let coin = Coin { outpoint: format!("{}:1", "ab".repeat(32)).parse().unwrap(), value: 60_000, internal: false, index: 0, confirmed: true };
+        let maker = format!("02{}", "cd".repeat(32));
+        let sig = signed_notice(&secp, &acc, &params, &terms, &maker, &coin).unwrap();
+        let m = notice::message(&terms, &coin.outpoint, &maker).unwrap();
+        notice::verify(&m, &k.address.script_pubkey(), &sig).unwrap();
+        let other = notice::message(&terms, &coin.outpoint, &format!("03{}", "cd".repeat(32))).unwrap();
+        assert!(notice::verify(&other, &k.address.script_pubkey(), &sig).is_err());
+        let held = [coin.outpoint.to_string()];
+        assert_eq!(swap_select(&[coin.clone()], 50_000, 1.0, &held).unwrap_err(), SET_ASIDE);
+        assert!(swap_select(&[coin], 70_000, 1.0, &held).unwrap_err().contains("does not cover"));
     }
 }

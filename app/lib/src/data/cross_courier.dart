@@ -30,6 +30,7 @@ class CrossCourier {
   final WebSocket _ws;
   final String _myPriv; // taker ephemeral session priv (hex)
   final String _makerPub; // maker identity pubkey (hex)
+  String get makerPubHex => _makerPub.toLowerCase();
   String sessionId = '';
 
   final _buffer = <Map<String, dynamic>>[];

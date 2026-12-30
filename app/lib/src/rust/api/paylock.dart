@@ -123,7 +123,26 @@ Future<void> paylockCanPay({
   held: held,
 );
 
-/// Builds and signs the payment the terms ask for, from confirmed coins that are not `held`, its
+/// Picks the UTXOs that will pay `terms` and signs that they are set aside for that lock and for
+/// `maker`, the key the offer is signed with. Signing it moves no bitcoin.
+Future<List<PayLockAside>> paylockSetAside({
+  required String mnemonic,
+  required String t4Api,
+  required String terms,
+  required String maker,
+  required double feeRate,
+  required List<String> held,
+}) => RustLib.instance.api.crateApiPaylockPaylockSetAside(
+  mnemonic: mnemonic,
+  t4Api: t4Api,
+  terms: terms,
+  maker: maker,
+  feeRate: feeRate,
+  held: held,
+);
+
+/// Builds and signs the payment the terms ask for, from the UTXOs set `aside` for it or, when they
+/// no longer pay, from confirmed coins that are not `held`, its
 /// `nLockTime` at the floor so that no reorganization mines it where it opens nothing. Checked
 /// against the terms before it is returned.
 Future<PayLockPayment> paylockPay({
@@ -132,12 +151,14 @@ Future<PayLockPayment> paylockPay({
   required String terms,
   required double feeRate,
   required List<String> held,
+  required List<String> aside,
 }) => RustLib.instance.api.crateApiPaylockPaylockPay(
   mnemonic: mnemonic,
   t4Api: t4Api,
   terms: terms,
   feeRate: feeRate,
   held: held,
+  aside: aside,
 );
 
 /// The seller's move of a confirmed payment to this wallet's own Bitcoin address, as hex.
@@ -236,6 +257,25 @@ Future<PayLockSale?> paylockSaleOfClaim({
   atoms: atoms,
   blockTime: blockTime,
 );
+
+/// A UTXO set aside for one lock (`txid:vout`), with its owner's signature.
+class PayLockAside {
+  final String coin;
+  final String sig;
+
+  const PayLockAside({required this.coin, required this.sig});
+
+  @override
+  int get hashCode => coin.hashCode ^ sig.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PayLockAside &&
+          runtimeType == other.runtimeType &&
+          coin == other.coin &&
+          sig == other.sig;
+}
 
 /// An output this wallet paid in the clear to a taproot script: it may be a lock of its own.
 class PayLockCandidate {

@@ -69,6 +69,26 @@ class PL {
   static const lost = 'lost'; // buyer: the payment confirmed after the deadline
 }
 
+/// What the core's error says when the BTC is there and set aside for the wallet's other swaps.
+const kSetAside = 'set-aside';
+
+/// How long after its deadline sellers refuse the UTXOs of a purchase nobody paid (their own setting: a
+/// day unless they changed it).
+const _asideAfter = Duration(hours: 24);
+
+/// Why the seller did not lock, for the user. [said] is the courier's error, which names the maker's code.
+String? payLockRefusedWhy(String said) {
+  for (final e in const {
+    'utxo_busy': 'The seller sees this BTC set aside for another swap that is still open. Try again when that swap ends, or swap with other BTC. Nothing was spent.',
+    'utxo_unpaid': 'An earlier swap with this BTC was not paid in time, so sellers do not accept it again for a day. You can swap with other BTC. Nothing was spent.',
+    'utxo_unknown': 'Many swaps are going unpaid right now, and the seller could not tell where this BTC came from. Try again later, or swap with BTC you have held for longer. Nothing was spent.',
+    'utxo_spent': 'The seller does not see this BTC as available. If you have just received or moved it, wait for one confirmation and try again. Nothing was spent.',
+  }.entries) {
+    if (said.contains(e.key)) return e.value;
+  }
+  return null;
+}
+
 const _ended = {PL.done, PL.refunded, PL.cancelled, PL.lost};
 
 /// One swap, as it is stored: the web wallet's record.
@@ -104,6 +124,8 @@ typedef PayLockPaid = ({String txid, int vout, int value, bool confirmed, int? h
 typedef PayLockPoint = ({String txid, int vout});
 typedef PayLockScript = ({String spk, String receiveAddress, String receiveSpk});
 typedef PayLockSigned = ({String hex, String txid, List<String> inputs, String cancelHex, String cancelTxid});
+/// A UTXO (`txid:vout`) set aside for one lock, and its owner's signature.
+typedef PayLockAsideCoin = ({String coin, String sig});
 typedef PayLockBuilt = ({String hex, String txid, int vout});
 typedef PayLockSwapKeys = ({String buyer, String seller, String receiveKey});
 
@@ -118,11 +140,17 @@ abstract class PayLockBtc {
   Future<List<PayLockPaid>> paymentsTo(PayLockScript to);
   Future<PayLockOutspend> outspend(String txid, int vout);
 
-  /// Throws, in words for the user, when the confirmed coins that are not [held] cannot pay [sats].
+  /// Throws, in words for the user, when the confirmed coins that are not [held] cannot pay [sats];
+  /// with [kSetAside] when they would with the held ones.
   Future<void> ensure(int sats, List<String> held);
 
-  /// Signs the payment of [terms] and its cancel, from coins that are not [held]. Sends nothing.
-  Future<PayLockSigned> pay(String terms, List<String> held);
+  /// Signs the payment of [terms] and its cancel, from the UTXOs set [aside] for it or others that are
+  /// not [held]. Sends nothing.
+  Future<PayLockSigned> pay(String terms, List<String> held, List<String> aside);
+
+  /// Picks the UTXOs that will pay [terms], none of them [held], and signs that they are set aside for
+  /// that lock and for [maker]. Moves nothing.
+  Future<List<PayLockAsideCoin>> setAside(String terms, String maker, List<String> held);
 
   /// Signs the move of a payment out of the lock's receiving script. Sends nothing.
   Future<String> collect(int index, String terms, PayLockPaid paid);
@@ -163,6 +191,8 @@ abstract class PayLockKit {
 
 /// A sealed session with the maker (cross_courier.dart).
 abstract class PayLockSession {
+  /// The key the maker's offer is signed with, hex.
+  String get maker;
   Future<void> send(Map<String, dynamic> msg);
 
   /// The next message of one of [types].
@@ -434,7 +464,7 @@ class PayLockEngine {
       log('paylock: no fee in this asset: $e');
       throw PayLockUnsupported();
     }
-    if (buyer) await btc.ensure(sats, _heldCoins());
+    if (buyer) await _orSetAside(() => btc.ensure(sats, _heldCoins()));
     final index = _freshIndex();
     final k = await kit.keys(index);
     await session.send({
@@ -481,12 +511,78 @@ class PayLockEngine {
       'index': index,
       'terms': t,
       'created': now().millisecondsSinceEpoch,
+      if (buyer && pl is Map && pl['notice'] == true) 'asked': true,
     };
   }
 
+  /// Says when BTC set aside for the wallet's other swaps can be used, if that is what is missing.
+  Future<T> _orSetAside<T>(Future<T> Function() f) async {
+    try {
+      return await f();
+    } catch (e) {
+      if (!'$e'.contains(kSetAside)) rethrow;
+      final times = _aside().values;
+      if (times.isEmpty || times.contains(0)) {
+        throw PayLockException('Your BTC is set aside for a swap that is still open. Try again when it ends, or swap a smaller amount.');
+      }
+      final at = DateTime.fromMillisecondsSinceEpoch(times.reduce(max));
+      final when = '${at.day}/${at.month} at ${'${at.hour}'.padLeft(2, '0')}:${'${at.minute}'.padLeft(2, '0')}';
+      throw PayLockException('You did not pay for an earlier swap in time, so sellers do not accept the same BTC again until $when. You can swap with other BTC.');
+    }
+  }
+
+  /// The UTXOs set aside for this wallet's purchases, and until when sellers refuse them for another
+  /// (ms): 0 while the purchase is open, a day after the deadline of one that locked an asset and was not
+  /// paid (what its cancel returned, too).
+  Map<String, int> _aside([String? except]) {
+    final busy = <String, int>{};
+    for (final r in _all) {
+      if (r['role'] != 'buyer' || r['id'] == except || r['aside'] == null) continue;
+      final until = payLockEnded(r) ? (r['aside_until'] as int? ?? -1) : 0;
+      if (until != 0 && until <= now().millisecondsSinceEpoch) continue;
+      for (final c in _strings(r['aside'])) {
+        busy[c] = until;
+      }
+      if (until != 0 && r['payment'] != null) busy['${_payment(r)['cancel_txid']}:0'] = until;
+    }
+    return busy;
+  }
+
+  /// A purchase given up after the seller locked: its UTXOs wait.
+  Future<void> _giveUp(PayLockRecord s) async {
+    if (s['lock'] != null && s['aside'] != null) {
+      var left = 6;
+      try {
+        left = max(0, _deadline(s) - await btc.tipHeight());
+      } catch (_) {}
+      s['aside_until'] = now().add(Duration(minutes: left * 10) + _asideAfter).millisecondsSinceEpoch;
+    }
+    await _save(s, PL.cancelled);
+  }
+
+  /// Writes the purchase down. A seller that asks is told, before it locks, which UTXOs will pay, each
+  /// signed by its key: one UTXO holds one lock at a time.
+  Future<List<PayLockAsideCoin>?> _tellCoins(PayLockRecord s, PayLockSession session) async {
+    if (s.remove('asked') != true) {
+      await _save(s, PL.agreed);
+      return null;
+    }
+    final List<PayLockAsideCoin> got;
+    try {
+      got = await _orSetAside(() => btc.setAside(_terms(s), session.maker, _heldCoins()));
+    } catch (_) {
+      await session.fail('cancelled', 'the buyer has no bitcoin to pay with');
+      rethrow;
+    }
+    s['aside'] = [for (final c in got) c.coin];
+    await _save(s, PL.agreed);
+    return got;
+  }
+
   /// The coins of payments signed here that the chain may not show as spent yet.
-  List<String> _heldCoins() => [
+  List<String> _heldCoins([String? own]) => [
         ..._held,
+        ..._aside(own).keys,
         for (final r in _all)
           if (!payLockEnded(r) && r['payment'] != null) ..._strings(_payment(r)['inputs']),
       ];
@@ -506,8 +602,16 @@ class PayLockEngine {
     final s = await _agree(buyer: true, session: session, asset: asset, atoms: atoms, sats: sats, confirm: confirm, termsWithin: termsWithin);
     if (s == null) return null;
     return _own(s['id'] as String, () async {
-      await _save(s, PL.agreed);
-      await session.send({'type': 'pay_lock_accept', 'pay_lock': <String, dynamic>{}});
+      final coins = await _tellCoins(s, session);
+      await session.send({
+        'type': 'pay_lock_accept',
+        'pay_lock': <String, dynamic>{
+          if (coins != null)
+            'coins': [
+              for (final c in coins) {'txid': c.coin.split(':').first, 'vout': int.parse(c.coin.split(':').last), 'sig': c.sig},
+            ],
+        },
+      });
       onStart?.call(s);
       await _awaitLock(s, session);
       return _drive(s, session);
@@ -522,7 +626,7 @@ class PayLockEngine {
         told = (m['pay_lock'] as Map?) ?? const {};
       }, onError: (Object e) {
         dead = true;
-        if ('$e'.contains('failed the lift')) s['refused'] = payLockWords(e); // the maker's own refusal (cross_courier.dart)
+        if ('$e'.contains('failed the lift')) s['refused'] = '$e'; // the maker's own refusal (cross_courier.dart)
       }));
     }
     while (s['lock'] == null) {
@@ -536,8 +640,10 @@ class PayLockEngine {
           if (l != null) s['lock'] = l;
         } catch (_) {}
         if (s['lock'] == null && s['refused'] != null) {
+          final why = payLockRefusedWhy('${s['refused']}');
+          if (why != null) s['refused_why'] = why; // the card says it: the review has closed by now
           await _save(s, PL.cancelled);
-          throw PayLockException('The maker could not lock the asset - nothing was spent.');
+          throw PayLockException(why ?? 'The maker could not lock the asset - nothing was spent.');
         }
         if (s['lock'] == null && await _tooLate(s)) {
           await _save(s, PL.cancelled);
@@ -614,7 +720,7 @@ class PayLockEngine {
       s['why'] = why.first; // for whoever wants the detail; the screen says it plainly
       log('paylock ${s['id']}: not paid yet: ${why.first}');
       if (await _tooLate(s)) {
-        await _save(s, PL.cancelled);
+        await _giveUp(s);
         if (session != null) await session.fail('lock_refused', 'the buyer did not pay');
         throw PayLockException('The purchase was not made: ${why.join('; ')}. Nothing was spent.');
       }
@@ -633,7 +739,7 @@ class PayLockEngine {
     final top = await kit.topFee(going, atoms);
     final claims = top > fee && top <= cap ? [going, await sign(top)] : [going];
     // Its nLockTime is the floor: no reorganization can mine the payment where it opens nothing.
-    final p = await btc.pay(terms, _heldCoins());
+    final p = await btc.pay(terms, _heldCoins(s['id'] as String), _strings(s['aside'] ?? const []));
     _held.addAll(p.inputs);
     try {
       // Signing took time, and a payment sent cannot be taken back once mined: look again.
@@ -670,7 +776,7 @@ class PayLockEngine {
       if (_halted(s)) throw PayLockHalted();
       if (await _tooLate(s)) {
         if (s['handed'] != true) {
-          await _save(s, PL.cancelled);
+          await _giveUp(s);
           throw PayLockException('Too close to the deadline to pay - nothing was spent.');
         }
         break; // a service may have it and have sent it: the watch below takes it back in time
@@ -716,7 +822,7 @@ class PayLockEngine {
         return;
       }
       s['refund_txid'] = spent.txid;
-      return _save(s, (await btc.txStatus(payTxid)).confirmed ? PL.lost : PL.cancelled);
+      return (await btc.txStatus(payTxid)).confirmed ? _save(s, PL.lost) : _giveUp(s);
     }
     final (st, tip) = await (btc.txStatus(payTxid), btc.tipHeight()).wait;
     if (st.confirmed) {
@@ -732,7 +838,7 @@ class PayLockEngine {
       final o = await btc.outspend(i.substring(0, at), int.parse(i.substring(at + 1)));
       if (o.known && o.spent && o.confirmed && o.txid != payTxid) {
         if (o.txid == p['cancel_txid']) s['returned'] = o.txid;
-        return _save(s, PL.cancelled);
+        return _giveUp(s);
       }
     }
     if (tip >= _deadline(s) - kCancelMargin) {
@@ -984,7 +1090,7 @@ String payLockWords(Object? e) => '$e'
     PL.refunded => over('Nobody paid: your asset is back in your wallet'),
     PL.cancelled => over(s['returned'] != null
         ? 'The payment did not confirm in time, so your wallet took it back. Only the network fee was spent'
-        : 'The swap did not go through. Nothing was paid'),
+        : s['refused_why'] as String? ?? 'The swap did not go through. Nothing was paid'),
     PL.lost => over('The payment confirmed after the deadline, so it did not buy the asset. Only the seller can return it'),
     _ => on(''),
   };

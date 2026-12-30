@@ -102,11 +102,11 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 # The www host keeps the override source distinct from arca's SWK source.
 # Pin the wallet crates and vendored Sequentia elements to the same release.
 [patch.crates-io]
-lwk_common = { git = "https://www.github.com/ConcatenaLabs/SWK", rev = "4c2507280678190417fd16fa15849db95260f9b7" }
-lwk_signer = { git = "https://www.github.com/ConcatenaLabs/SWK", rev = "4c2507280678190417fd16fa15849db95260f9b7" }
-lwk_wollet = { git = "https://www.github.com/ConcatenaLabs/SWK", rev = "4c2507280678190417fd16fa15849db95260f9b7" }
-lwk_contracts = { git = "https://www.github.com/ConcatenaLabs/SWK", rev = "4c2507280678190417fd16fa15849db95260f9b7" }
-elements   = { git = "https://www.github.com/ConcatenaLabs/SWK", rev = "4c2507280678190417fd16fa15849db95260f9b7" }
+lwk_common = { git = "https://www.github.com/ConcatenaLabs/SWK", rev = "35ade5a47f3309e10af4b9541d292d38925af165" }
+lwk_signer = { git = "https://www.github.com/ConcatenaLabs/SWK", rev = "35ade5a47f3309e10af4b9541d292d38925af165" }
+lwk_wollet = { git = "https://www.github.com/ConcatenaLabs/SWK", rev = "35ade5a47f3309e10af4b9541d292d38925af165" }
+lwk_contracts = { git = "https://www.github.com/ConcatenaLabs/SWK", rev = "35ade5a47f3309e10af4b9541d292d38925af165" }
+elements   = { git = "https://www.github.com/ConcatenaLabs/SWK", rev = "35ade5a47f3309e10af4b9541d292d38925af165" }
 
 # Bark (`src/ark_btc.rs`) says what it does through `log`, as does the core itself, on every
 # target: on Android it goes to logcat, tagged `bark`, at info and above.
@@ -114,6 +114,6 @@ elements   = { git = "https://www.github.com/ConcatenaLabs/SWK", rev = "4c250728
 android_logger = "0.14"
 
 [patch."https://github.com/ConcatenaLabs/SWK"]
-lwk_common = { git = "https://www.github.com/ConcatenaLabs/SWK", rev = "4c2507280678190417fd16fa15849db95260f9b7" }
-lwk_signer = { git = "https://www.github.com/ConcatenaLabs/SWK", rev = "4c2507280678190417fd16fa15849db95260f9b7" }
-elements = { git = "https://www.github.com/ConcatenaLabs/SWK", rev = "4c2507280678190417fd16fa15849db95260f9b7" }
+lwk_common = { git = "https://www.github.com/ConcatenaLabs/SWK", rev = "35ade5a47f3309e10af4b9541d292d38925af165" }
+lwk_signer = { git = "https://www.github.com/ConcatenaLabs/SWK", rev = "35ade5a47f3309e10af4b9541d292d38925af165" }
+elements = { git = "https://www.github.com/ConcatenaLabs/SWK", rev = "35ade5a47f3309e10af4b9541d292d38925af165" }

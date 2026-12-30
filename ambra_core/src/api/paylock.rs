@@ -112,13 +112,29 @@ pub fn paylock_can_pay(mnemonic: String, t4_api: String, sats: u64, fee_rate: f6
     crate::btc_confirmed::swap_payment_coins(&btc_params(), &mnemonic, &t4_api, sats, fee_rate, &held).map(|_| ()).map_err(err)
 }
 
-/// Builds and signs the payment the terms ask for, from confirmed coins that are not `held`, its
-/// `nLockTime` at the floor so that no reorganization mines it where it opens nothing. Checked
-/// against the terms before it is returned.
-pub fn paylock_pay(mnemonic: String, t4_api: String, terms: String, fee_rate: f64, held: Vec<String>) -> Result<PayLockPayment> {
+/// A UTXO set aside for one lock (`txid:vout`), with its owner's signature.
+pub struct PayLockAside {
+    pub coin: String,
+    pub sig: String,
+}
+
+/// Picks the UTXOs that will pay `terms` and signs that they are set aside for that lock and for
+/// `maker`, the key the offer is signed with. Signing it moves no bitcoin.
+pub fn paylock_set_aside(mnemonic: String, t4_api: String, terms: String, maker: String, fee_rate: f64, held: Vec<String>) -> Result<Vec<PayLockAside>> {
     let v: serde_json::Value = serde_json::from_str(&terms).map_err(rerr)?;
     let t = pl::PayLockTerms::from_json(&v).map_err(rerr)?;
-    let p = crate::btc_confirmed::swap_payment(&btc_params(), &mnemonic, &t4_api, &t, fee_rate, &held).map_err(err)?;
+    let got = crate::btc_confirmed::swap_set_aside(&btc_params(), &mnemonic, &t4_api, &t, &maker, fee_rate, &held).map_err(err)?;
+    Ok(got.into_iter().map(|(coin, sig)| PayLockAside { coin, sig }).collect())
+}
+
+/// Builds and signs the payment the terms ask for, from the UTXOs set `aside` for it or, when they
+/// no longer pay, from confirmed coins that are not `held`, its
+/// `nLockTime` at the floor so that no reorganization mines it where it opens nothing. Checked
+/// against the terms before it is returned.
+pub fn paylock_pay(mnemonic: String, t4_api: String, terms: String, fee_rate: f64, held: Vec<String>, aside: Vec<String>) -> Result<PayLockPayment> {
+    let v: serde_json::Value = serde_json::from_str(&terms).map_err(rerr)?;
+    let t = pl::PayLockTerms::from_json(&v).map_err(rerr)?;
+    let p = crate::btc_confirmed::swap_payment(&btc_params(), &mnemonic, &t4_api, &t, fee_rate, &held, &aside).map_err(err)?;
     core::check_payment(&terms, &p.hex).map_err(err)?;
     Ok(PayLockPayment { hex: p.hex, txid: p.txid, fee_sats: p.fee, inputs: p.inputs, cancel_hex: p.cancel_hex, cancel_txid: p.cancel_txid })
 }
