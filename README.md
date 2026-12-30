@@ -271,6 +271,18 @@ module that implements it.
   (`seqdexBuildSwapRequest` / `seqdexSignAccept`, which verifies the maker's co-signed PSET before
   signing, transparent by default with an opt-in blinded receive). The review sheet states finality
   honestly: it confirms in about one block and is final once its Bitcoin anchor is buried.
+- **BTC on the chain with the payment lock** (`app/lib/src/data/paylock.dart`,
+  `app/lib/src/screens/paylock_screen.dart`), in developer mode, where the build names a completion
+  service (`--dart-define=AMBRA_PAYLOCK=<addresses, comma-separated; a path is one on the node>`) and
+  the maker speaks it; else the hash-locked ways below. The seller locks the asset for one buyer, the
+  buyer makes an ordinary Bitcoin payment, and proof of that payment opens the lock; if nobody pays
+  in about two hours the asset goes back. The review says that the confirmation is final and holds
+  the price for two and a half minutes. After it the swap goes on by itself: the app stays open for a
+  minute or two, until the payment is sent, and a card on the Swap tab (both modes) says when it may
+  be closed. A sale leaves its signed refund and a sealed note with the services before the asset is
+  locked, so the recovery phrase alone brings back the asset, or the bitcoin it was sold for
+  (`app/lib/src/data/paylock_recover.dart`). It is the web wallet's swap, message for message
+  (its `docs/MESSAGES.md` explains each), and one phrase finds its sales in either wallet.
 - **Cross-chain buy**: buy a Sequentia asset by locking BTC in a testnet4 HTLC
   (`app/lib/src/screens/xchain_swap_screen.dart`). The preimage reveal is hard-gated on
   verifying the Sequentia leg's Bitcoin anchor; in-flight swaps persist across restarts
@@ -1399,6 +1411,13 @@ flutter test test/lsp_client_test.dart        # pure-Dart, mocked HTTP, runs any
 FAUCET_DIR=/path/to/sequentia-faucet flutter test test/faucet_once_test.dart   # against a real faucet, no coins
 flutter test                                  # all host tests; see the caveat below
 ```
+
+The payment lock on real nodes (`app/tool/paylock_ambra.py`): the app's engine, courier and core take
+part in swaps against SeqDEX's maker and a completion service, on five committee members and Bitcoin
+Core. The network and the cases are the web wallet's `tooling/paylock_webwallet.py`: a purchase and a
+sale, the app closed at each step, the service or the maker gone, a payment that does not confirm,
+and a sale found again from the phrase, in this wallet and in the web wallet. It needs a core built
+with `--features test-chain`; the script's header lists the rest.
 
 Caveat: host tests that call the Rust core (`test/widget_test.dart`,
 `test/seqln_device_key_test.dart`, `test/classic_signing_test.dart`, and

@@ -214,9 +214,25 @@ fn build_signed(
     sel: &Selection,
     change_index: u32,
 ) -> Result<Transaction, String> {
-    let keys = sel.coins.iter().map(|c| key(secp, account, params, c.internal, c.index)).collect::<Result<Vec<_>, _>>()?;
-    let input = sel
-        .coins
+    let mut output = vec![TxOut { value: Amount::from_sat(amount), script_pubkey: dest.script_pubkey() }];
+    if sel.change > 0 {
+        let change = key(secp, account, params, true, change_index)?;
+        output.push(TxOut { value: Amount::from_sat(sel.change), script_pubkey: change.address.script_pubkey() });
+    }
+    signed(secp, account, params, &sel.coins, output, LockTime::ZERO)
+}
+
+/// The transaction of `coins` to `output`, signed: version 2, every input replaceable.
+fn signed(
+    secp: &Secp256k1<All>,
+    account: &Xpriv,
+    params: &ChainAddressParams,
+    coins: &[Coin],
+    output: Vec<TxOut>,
+    lock_time: LockTime,
+) -> Result<Transaction, String> {
+    let keys = coins.iter().map(|c| key(secp, account, params, c.internal, c.index)).collect::<Result<Vec<_>, _>>()?;
+    let input = coins
         .iter()
         .map(|c| TxIn {
             previous_output: c.outpoint,
@@ -225,16 +241,11 @@ fn build_signed(
             witness: Witness::new(),
         })
         .collect();
-    let mut output = vec![TxOut { value: Amount::from_sat(amount), script_pubkey: dest.script_pubkey() }];
-    if sel.change > 0 {
-        let change = key(secp, account, params, true, change_index)?;
-        output.push(TxOut { value: Amount::from_sat(sel.change), script_pubkey: change.address.script_pubkey() });
-    }
-    let mut tx = Transaction { version: Version::TWO, lock_time: LockTime::ZERO, input, output };
+    let mut tx = Transaction { version: Version::TWO, lock_time, input, output };
     let mut witnesses = Vec::with_capacity(keys.len());
     {
         let mut cache = SighashCache::new(&tx);
-        for (i, (c, k)) in sel.coins.iter().zip(keys.iter()).enumerate() {
+        for (i, (c, k)) in coins.iter().zip(keys.iter()).enumerate() {
             let hash = cache
                 .p2wpkh_signature_hash(i, &k.address.script_pubkey(), Amount::from_sat(c.value), EcdsaSighashType::All)
                 .map_err(|e| e.to_string())?;
@@ -331,6 +342,89 @@ pub fn hex_and_txid(tx: &Transaction) -> (String, String) {
     (serialize_hex(tx), tx.compute_txid().to_string())
 }
 
+/// What a payment-lock swap's payment may weigh without its witness: the claim's fees are priced
+/// for no more (`pl::check_own_payment`). With a change output that is seven coins.
+fn swap_inputs_most() -> usize {
+    // version, counts, lock time: 10. A P2WSH output 43, a P2WPKH change 31, an input 41.
+    (lwk_wollet::btc::paylock::MAX_OWN_PAYMENT_BYTES - 10 - 43 - 31) / 41
+}
+
+/// The coins that pay `sats` to a payment lock's receiving address (P2WSH) at `fee_rate`: confirmed
+/// ones that are not `held` (`txid:vout`, of a payment signed and not sent), few enough that the
+/// claim proves the payment within its fees.
+fn swap_select(coins: &[Coin], sats: u64, fee_rate: f64, held: &[String]) -> Result<Selection, String> {
+    let free: Vec<Coin> = coins.iter().filter(|c| !held.contains(&c.outpoint.to_string())).cloned().collect();
+    let short = "Your confirmed BTC does not cover this amount and the network fee. Bitcoin you received a moment ago can be used after its first confirmation.";
+    let sel = select(&free, sats, fee_rate, 34, 22).map_err(|_| short.to_string())?;
+    if sel.coins.len() > swap_inputs_most() {
+        return Err("Your BTC is split into too many pieces (UTXOs) for one swap. Swap a smaller amount, or send all your BTC to your own address to join them and swap after one confirmation.".into());
+    }
+    Ok(sel)
+}
+
+pub fn swap_payment_coins(params: &ChainAddressParams, mnemonic: &str, t4_api: &str, sats: u64, fee_rate: f64, held: &[String]) -> Result<Selection, String> {
+    swap_select(&gather(params, mnemonic, t4_api)?.coins, sats, fee_rate, held)
+}
+
+/// A payment-lock swap's payment and the transaction that takes it back, both signed.
+pub struct SwapPayment {
+    pub hex: String,
+    pub txid: String,
+    pub fee: u64,
+    pub inputs: Vec<String>,
+    pub cancel_hex: String,
+    pub cancel_txid: String,
+}
+
+/// Builds and signs the payment of `terms`, its lock time at the floor, and its cancel at three
+/// times its fee (so it is mined in the blocks left to it), to the change address after its own.
+pub fn swap_payment(
+    params: &ChainAddressParams,
+    mnemonic: &str,
+    t4_api: &str,
+    terms: &lwk_wollet::btc::paylock::PayLockTerms,
+    fee_rate: f64,
+    held: &[String],
+) -> Result<SwapPayment, String> {
+    let secp = Secp256k1::new();
+    let account = account(mnemonic, params)?;
+    let got = gather_with(&secp, &account, params, mnemonic, t4_api)?;
+    let sel = swap_select(&got.coins, terms.price_sat, fee_rate, held)?;
+    signed_swap(&secp, &account, params, terms, &sel, got.change_next)
+}
+
+fn signed_swap(
+    secp: &Secp256k1<All>,
+    account: &Xpriv,
+    params: &ChainAddressParams,
+    terms: &lwk_wollet::btc::paylock::PayLockTerms,
+    sel: &Selection,
+    change_next: u32,
+) -> Result<SwapPayment, String> {
+    use lwk_wollet::btc::paylock as pl;
+    let mut outs = vec![TxOut { value: Amount::from_sat(terms.price_sat), script_pubkey: terms.receive_script_pubkey() }];
+    if sel.change > 0 {
+        let change = key(secp, account, params, true, change_next)?.address.script_pubkey();
+        outs.push(TxOut { value: Amount::from_sat(sel.change), script_pubkey: change });
+    }
+    let floor = LockTime::from_height(terms.floor).map_err(|e| e.to_string())?;
+    let pay = signed(secp, account, params, &sel.coins, outs, floor)?;
+    let values: Vec<u64> = sel.coins.iter().map(|c| c.value).collect();
+    let raw = lwk_wollet::bitcoin::consensus::encode::serialize(&pay);
+    let back = key(secp, account, params, true, change_next + 1)?.address.script_pubkey();
+    let fee = (sel.fee * 3).max(pl::cancel_fee_floor(&raw, &values, back.clone()).map_err(|e| e.to_string())?);
+    let undo = pl::cancel_template(&raw, &values, back, fee, terms.deadline).map_err(|e| e.to_string())?;
+    let undo = signed(secp, account, params, &sel.coins, undo.output, undo.lock_time)?;
+    let ((hex, txid), (cancel_hex, cancel_txid)) = (hex_and_txid(&pay), hex_and_txid(&undo));
+    Ok(SwapPayment { hex, txid, fee: sel.fee, inputs: sel.coins.iter().map(|c| c.outpoint.to_string()).collect(), cancel_hex, cancel_txid })
+}
+
+/// The script of the wallet's next change address: where a swap's bitcoin is moved to.
+pub fn change_script(params: &ChainAddressParams, mnemonic: &str, t4_api: &str) -> Result<ScriptBuf, String> {
+    let scan = lwk_wollet::btc::wallet::scan(params, mnemonic, t4_api.trim_end_matches('/')).map_err(|e| format!("{e:?}"))?;
+    Ok(key(&Secp256k1::new(), &account(mnemonic, params)?, params, true, scan.change_next)?.address.script_pubkey())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,6 +440,43 @@ mod tests {
             internal: n % 2 == 1,
             index: n as u32,
         }
+    }
+
+    #[test]
+    fn a_swap_payment_takes_few_coins_and_none_that_is_held() {
+        let coins: Vec<Coin> = (1..=12).map(|n| coin(n, 10_000, true)).collect();
+        assert_eq!(swap_inputs_most(), 7);
+        assert_eq!(swap_select(&coins, 50_000, 1.0, &[]).unwrap().coins.len(), 6);
+        assert!(swap_select(&coins, 80_000, 1.0, &[]).unwrap_err().contains("too many pieces (UTXOs)"));
+        assert!(swap_select(&coins, 200_000, 1.0, &[]).unwrap_err().contains("does not cover"));
+        let held = [coins[0].outpoint.to_string()];
+        assert!(swap_select(&coins[..1], 5_000, 1.0, &held).unwrap_err().contains("does not cover"));
+    }
+
+    #[test]
+    fn a_swap_payment_is_locked_at_the_floor_and_its_cancel_replaces_it() {
+        use lwk_wollet::bitcoin::consensus::encode::deserialize_hex;
+        let params = ChainAddressParams::testnet();
+        let (secp, account) = (Secp256k1::new(), account(MNEMONIC, &params).unwrap());
+        let (buyer, _, _) = crate::paylock::keys(MNEMONIC, 1).unwrap();
+        let (_, seller, receive_key) = crate::paylock::keys(MNEMONIC, 2).unwrap();
+        let t = json!({"asset": "2a515539da5e6a60caa7766ecd65bac0c10d15717ddd2088844ba58f4d04b9de", "atoms": 5, "price_sat": 40_000,
+            "buyer": buyer, "seller": seller, "receive_key": receive_key, "floor": 100, "deadline": 110, "refund_at": 110});
+        let terms = lwk_wollet::btc::paylock::PayLockTerms::from_json(&t).unwrap();
+        // Seven coins with change: the heaviest payment taken.
+        let coins: Vec<Coin> = (1..=7).map(|n| coin(n, 6_500, true)).collect();
+        let sel = swap_select(&coins, 40_000, 1.0, &[]).unwrap();
+        assert_eq!(sel.coins.len(), 7);
+        assert!(sel.change > 0);
+        let p = signed_swap(&secp, &account, &params, &terms, &sel, 3).unwrap();
+        crate::paylock::check_payment(&t.to_string(), &p.hex).unwrap();
+        let (pay, back): (Transaction, Transaction) = (deserialize_hex(&p.hex).unwrap(), deserialize_hex(&p.cancel_hex).unwrap());
+        assert_eq!((pay.lock_time.to_consensus_u32(), back.lock_time.to_consensus_u32()), (100, 108));
+        assert!(pay.input.iter().chain(&back.input).all(|i| i.sequence == Sequence(0xffff_fffd) && i.witness.len() == 2));
+        assert_eq!(pay.input.iter().map(|i| i.previous_output).collect::<Vec<_>>(), back.input.iter().map(|i| i.previous_output).collect::<Vec<_>>());
+        assert_eq!(back.output.len(), 1);
+        assert_eq!(back.output[0].script_pubkey, key(&secp, &account, &params, true, 4).unwrap().address.script_pubkey());
+        assert!(45_500 - back.output[0].value.to_sat() >= 3 * p.fee);
     }
 
     /// A board's funding address is P2TR: 34 bytes of script.

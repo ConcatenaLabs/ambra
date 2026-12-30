@@ -11,6 +11,7 @@ import 'btc_state.dart';
 import 'leaf_service.dart';
 import 'lightning_service.dart';
 import 'openamp_service.dart';
+import 'paylock_service.dart';
 import 'payment_name_service.dart';
 import 'record_mirror.dart';
 import 'stakes.dart';
@@ -26,6 +27,7 @@ Future<void> forgetOpenWallet() async {
   // node/signer setups for the departing wallet abort immediately.
   final lnStop = LightningService.instance.stop();
   OpenAmpService.instance.forget();
+  PayLockService.instance.stop();
   StakeHoldings.instance.clear();
   try {
     await LeafService.instance.forget();
